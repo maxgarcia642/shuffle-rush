@@ -1,3 +1,51 @@
+# SHUFFLE RUSH v2.4.0 — Finishing pass (Claude, Dec 23, 2026: rhythm, stage, uploads, menu, phones)
+
+v2.4.0 puts v2.3.0 on this repo's flat layout, keeps the safety fixes that only `main` had, and then works through what the game is meant to be: notes that are always on the beat, a show that moves with the song, and uploads you can play as or against. Each line names the check that proves it.
+
+## v2.4 — what changed
+| Area | What it does now | Files | Proof |
+|---|---|---|---|
+| Notes on the beat | Music, notes and beat share one tempo. A run that speeds up speeds up the song too (128 BPM up to 1.5×, then notes in double time). Every note lands on a beat, takes at least 0.6 s to fall, and stays on the beat after a slow frame. | `GameScene.js`, `Conductor.js` | `rhythm.test.mjs`, `game.test.mjs`, C16 |
+| Finding the beat | New detector: tempo and first beat right on 20 of 20 test songs (the old one: 12 of 20). Below 35% confidence the game offers TAP TEMPO, also in the pause menu, and remembers your answer per song. | `BeatDetector.js`, `TapTempo.js` | `rhythm.test.mjs`, C3 |
+| Presses count when you make them | The browser hands a press over with the next frame: 23–33 ms late at 60 frames a second, over 200 ms on a slow phone. The game now uses the time of the press itself. | `Conductor.js`, `GameScene.js`, `Calibration.js` | `game.test.mjs`, F5 |
+| The stage | Speakers, beams, halftone waves, a live equalizer, lightning in fever, confetti for a record, and dancers that move on the beat. About a fifth of v2.3's work per frame: 2.5 ms instead of 12. | `StageFX.js`, `StageArt.js`, `Dancer.js`, `Lightning.js`, `Callouts.js` | G6, G7, `stage.test.mjs` |
+| Slow devices | Without WebGL, or after three seconds below 25 frames a second, the biggest lights go out and the notes stay smooth. | `Quality.js` | `stage.test.mjs`, C1–C16 (all on the Canvas renderer) |
+| Play as, play against | Any picture, GIF or video in the Dancer Lab can be YOU or RIVAL. GIFs move, videos loop, and a video can bring its own sound. Broken files get a plain message. | `ImageUploadScene.js`, `Uploads.js`, `GifFrames.js` | U1–U7, `uploads.test.mjs` |
+| Draw your own dancer | A 50×50 pixel editor with up to 12 frames, onion skin and live preview, and dancer packs to share as one file. | `PixelEditor.js`, `DancerPack.js` | U7, `uploads.test.mjs` |
+| Menu and credits | Your dancers perform on the menu, on the beat of the menu song. | `MenuShow.js` | F4, G10 |
+| Themes and backdrops | Nine themes (new: CANDY CHROME, LIME SODA, MIDNIGHT RAVE) and three new backdrops (FLOW, NET, GRID). NEON RUSH stays the default and looks as before. | `ThemeManager.js`, `Backdrop.js` | B2, N4, `stage.test.mjs` |
+| Phones | Three thumb pads under the stage when you hold the phone upright. | `TouchPads.js` | F6 |
+| Works without `assets/` | This repo leaves out the licensed songs and dancer art. A fresh clone now draws its own dancers and plays its own songs instead of a silent, empty stage. | `StandIns.js`, `DrawnDancer.js`, `Synth.js`, `Zzfx.js` | N1–N3 |
+| One bad frame | A frame that throws no longer stops the game for good. | `main.js` | N3 |
+
+New registry keys: `playAs`, `playAgainst` (which upload is YOU and RIVAL; empty by default) and `liteShow` (not saved). Every older key, scene key and asset path is unchanged. Scoring is unchanged too, so `ScoreRules.js` and the `submit-score` function don't need a redeploy.
+
+## v2.4 — please do this once
+**Calibrate again** (Settings → MORE) if you calibrated in v2.3. The old offset contained about 30 ms of browser delay that the game now removes itself.
+
+## v2.4 — open-source work used
+Lightning and ZzFX are used as code; the NET and FLOW backdrops follow ideas from Vanta and granim.js. Names, licences and links are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## v2.4 — found, fixed
+1. **The first song never started** in a real browser: the code asked whether the scene was active while Phaser was still creating it.
+2. **Notes drifted off the beat** whenever the tempo went up, because the song kept its old speed.
+3. **The Dancer Lab went blank now and then** when two thumbnails of the same video were made at once.
+4. **Made-up chimes clipped** (1.46 times full volume). They now stay below it.
+5. **Without a graphics chip a frame took 88 ms.** Now about 40.
+
+## v2.4 — how it was tested
+- `node tests/all.mjs` → **277 of 277** in seven suites.
+- `runtime-test/` → **79 of 79** in headless Chromium, with placeholder songs and dancers.
+- By eye: every screen on desktop and phone size, nine themes, seven backdrops.
+
+## v2.4 — honest limits
+- **Not tried on a real phone, or in Safari or Firefox.** Touch was tested with an emulated phone in Chromium.
+- **Not tried with the real songs and dancer art,** which aren't in this repo. The new detector has only heard made-up songs.
+- **The iPhone's ringer switch** may still mute the game in Safari.
+- **Not re-run for this version:** the SQL, Deno and supabase-js suites. Their code didn't change.
+
+---
+
 # SHUFFLE RUSH v2.3.0 — Recode Notes (Claude, Dec 7, 2026: server-checked online board, chart mode, three bug fixes)
 
 v2.3.0 does R2–R4 of the v4 finishing pass: the online board, server-side score checking and the chart groundwork. It also covers the parts of R1 a workspace can do. Each line below names the check that proves it. Real devices, Safari and Firefox are still open; see "honest limits".

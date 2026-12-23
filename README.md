@@ -4,8 +4,8 @@
 
 **Dodge the Beat.  Personalize the Party.  Rush the Rhythm.**
 
-[![Play on Itch.io](https://img.shields.io/badge/Play%20on-Itch.io-FA5C5C?style=for-the-badge&logo=itch. io&logoColor=white)](https://maxgarcia642.itch.io/shufflerush)
-[![Play on Rosebud. ai](https://img.shields.io/badge/Play%20on-Rosebud.ai-FF69B4?style=for-the-badge)](https://rosebud.ai/p/e4544eb3-6b9b-46a7-a62f-8d4e0b6c78f8)
+[![Play on Itch.io](https://img.shields.io/badge/Play%20on-Itch.io-FA5C5C?style=for-the-badge&logo=itch.io&logoColor=white)](https://maxgarcia642.itch.io/shufflerush)
+[![Play on Rosebud.ai](https://img.shields.io/badge/Play%20on-Rosebud.ai-FF69B4?style=for-the-badge)](https://rosebud.ai/p/e4544eb3-6b9b-46a7-a62f-8d4e0b6c78f8)
 [![Website](https://img.shields.io/badge/Contact-maxgarcia642.github.io-blue?style=for-the-badge)](https://maxgarcia642.github.io)
 
 *A Y2K-inspired rhythm game celebrating the iconic iPod silhouette commercials of the early 2000s*
@@ -29,16 +29,19 @@ Thank you for playing and being part of my first step into game development! �
 ### 🕺 YOUR DANCER, YOUR RULES
 Why play as someone else when you can be the star? Use the **Dancer Lab** to: 
 
-- **Custom Pixel Art**: Draw your own silhouette dancers directly in-game
-- **GIF Integration**: Upload your favorite animated GIFs and watch them come to life on the dance floor (if it works out)
-- **Dynamic Glows**: Every move pulses with high-fidelity "Silhouette Glow" effects, upscaled for a crisp, professional look
+- **Play as, or against, your own uploads**: pictures, animated GIFs and looping videos. Tap **YOU** or **RIVAL** on a card
+- **Draw and animate**: a pixel editor with fill, undo and up to 12 frames; two or more frames become a looping dancer
+- **Packs**: save all your dancers and songs to one file, and open somebody else's
 
 ### 🎵 CHOOSE YOUR VIBE
-The beat never stops. Battle through a curated playlist of high-energy rave and electronic tracks, or upload your own MP3s to experience your favorite music in a whole new way! 
+The beat never stops. Battle through a curated playlist of high-energy rave and electronic tracks, or upload your own songs. The game finds the beat of each song and drops every note on it; if it gets a song wrong, **TAP TEMPO** in the pause menu lets you show it the beat. 
 
 ### ⚡ CORE GAMEPLAY
 - **Skill-Based Combat**: It's not just about hitting notes, but...  Well, actually it sorta is.  You still got this, though!
-- **Persistent Universe**: Your custom characters, animations, and music tracks stay with you every time you return to the Lab (likely won't upon refresh, though)
+- **The song speeds up with you**: notes, music and stage share one tempo, and it climbs as you defeat rivals and build combos
+- **Persistent Universe**: Your dancers, animations, videos and songs stay in your browser, also after a refresh ([details](PERSISTENCE_README.md))
+- **Nine themes and six moving backdrops**, six power-ups, ghost races against your best run, and charts you record yourself
+- **For everybody**: shapes as well as colours for the lanes, reduced motion, never more than three flashes a second, no-fail and relaxed timing, touch pads on phones
 - **Endless High-Score Chasing**: Compete for the top spot on the Hall of Fame leaderboard
 - **Y2K Aesthetic**: Experience a visually polished world of vibrant gradients, liquid waves, and Frutiger Metro energy
 
@@ -57,107 +60,65 @@ The beat never stops. Battle through a curated playlist of high-energy rave and 
 
 ### Tech Stack
 - **Engine**: [Phaser 3](https://phaser.io/) (v3.70.0) - A fast, robust 2D game framework
-- **Language**: JavaScript (ES6 Modules)
-- **Compression**: LZ-String for efficient localStorage persistence
+- **Language**: JavaScript (ES modules, no build step)
+- **Storage**: IndexedDB for uploads and settings
 - **Architecture**: Scene-based modular design
 
 ### Key Systems
 
-#### 🎨 **Custom Character System** (`ImageUploadScene.js`)
-The crown jewel of the game - a complete in-browser character creation studio featuring:
-- Pixel art drawing canvas with multiple brush sizes
-- GIF upload and frame extraction
-- Real-time silhouette processing with glow effects
-- Image upscaling for crisp visuals
-- Full character persistence system
+| Part | Files |
+|---|---|
+| One clock for music, notes and beat; every press is judged at the moment it was made | `Conductor.js`, `GameScene.js` |
+| Finding the beat of a song, or being shown it | `BeatDetector.js`, `TapTempo.js` |
+| The stage, its lights and its dancers | `StageArt.js`, `StageFX.js`, `Backdrop.js`, `Dancer.js`, `Callouts.js`, `Lightning.js`, `Juice.js` |
+| Fewer lights on slow devices, so the notes stay smooth | `Quality.js` |
+| Menu and credits | `MenuScene.js`, `CreditsScene.js`, `MenuShow.js` |
+| Dancer Lab: uploads, pixel editor, packs | `ImageUploadScene.js`, `Uploads.js`, `GifFrames.js`, `VideoActor.js`, `PixelEditor.js`, `DancerPack.js` |
+| Themes, settings, calibration | `ThemeManager.js`, `SettingsScene.js`, `Calibration.js`, `SafetyFX.js` |
+| Saving | `main.js`, `MediaLibrary.js`, `SafeStorage.js` |
+| Leaderboard, ghosts, charts | `LeaderboardService.js`, `ScoreRules.js`, `Charts.js`, `supabase/` |
+| Stand-ins for missing files | `StandIns.js`, `DrawnDancer.js`, `Synth.js`, `Zzfx.js` |
 
-#### 🎵 **Audio Analysis** (`BeatDetector.js`)
-- Real-time beat detection using Web Audio API
-- Frequency analysis for dynamic visual effects
-- Support for custom MP3 uploads
-
-#### 🎯 **Rhythm Combat** (`GameScene.js`, `Player.js`, `Enemy.js`)
-- Timing-based note hitting system
-- Enemy AI synchronized to beat detection
-- Score tracking and combo systems
-- Dynamic difficulty scaling
-
-#### 💾 **Smart Persistence** (`main.js`)
-- Compressed localStorage using LZ-String
-- Graceful quota handling (no crashes from storage limits!)
-- Automatic compression for large data (>100KB)
-- Persistent custom dancers, songs, and high scores
-
-#### 📱 **Responsive Design**
-- Automatic scaling and centering with Phaser's Scale Manager
-- Mobile-friendly controls and UI
-- See [`MOBILE_UPLOAD_GUIDE. md`](MOBILE_UPLOAD_GUIDE.md) for mobile upload instructions
-
-### File Structure
-```
-shuffle-rush/
-├── index.html              # Entry point
-├── main.js                 # Game configuration & storage system
-├── MenuScene.js           # Main menu with Y2K aesthetics
-├── GameScene.js           # Core gameplay loop (107KB of rhythm magic!)
-├── ImageUploadScene.js    # Character creator/Dancer Lab (136KB!)
-├── CreditsScene. js        # Credits and acknowledgments
-├── Player.js              # Player character logic
-├── Enemy.js               # Enemy behavior and AI
-├── BeatDetector.js        # Audio analysis system
-├── RhythmSystem.js        # Rhythm mechanics
-├── UIManager.js           # UI components
-├── StageManager.js        # Stage/level management
-└── AdManager.js           # Ad integration
-```
+No build step: the browser loads these files as they are. Phaser comes from a CDN (see the import map in `index.html`).
 
 ---
 
-## ⚠️ Important Notes
+## 📦 Assets
 
-### Missing Assets Folder
-**The `assets/` folder is not included in this repository due to large file sizes. ** This includes:
-- Background images and UI elements
-- Default dancer sprites
-- Sound effects
-- Music tracks
-- Font files
+**The `assets/` folder is not in this repository.** It holds the dancers, the sound effects and the licensed songs, and lives with the game on Rosebud.
 
-The game is designed to work with asset files hosted separately. If you're interested in **remixing or modifying this game**, please reach out via my website: 
+The game runs without it: whatever file is missing is replaced by a drawn dancer or a made-up song or sound, and the browser console says so once. To play with the real ones, copy `assets/` from the Rosebud export next to `index.html`.
 
-👉 **[maxgarcia642.github.io](https://maxgarcia642.github.io)**
-
-I'd love to help you get started with your own version! 
+Want to remix the game with the real assets? Write to me: 👉 **[maxgarcia642.github.io](https://maxgarcia642.github.io)**
 
 ---
 
 ## 🚀 Getting Started
 
-1. Clone the repository: 
 ```bash
 git clone https://github.com/maxgarcia642/shuffle-rush.git
 cd shuffle-rush
+python -m http.server 8000      # or: npx http-server
 ```
 
-2. Serve the files with a local web server (required for ES6 modules):
+Open `http://localhost:8000`. Opening `index.html` directly doesn't work: browsers load ES modules from a server only.
+
+### Tests
+
 ```bash
-# Using Python 3
-python -m http.server 8000
-
-# Or using Node.js http-server
-npx http-server
+node tests/all.mjs              # game rules, timing, uploads, stage, score check: needs only Node
 ```
 
-3. Open `http://localhost:8000` in your browser
-
-**Note**: You'll need the assets folder to run the full game. Contact me for access if you're interested in development! 
+The browser suite plays the real game in headless Chromium: see [`runtime-test/README.md`](runtime-test/README.md).
 
 ---
 
 ## 📚 Documentation
 
-- [`PERSISTENCE_README.md`](PERSISTENCE_README.md) - Details on the persistence system
-- [`MOBILE_UPLOAD_GUIDE.md`](MOBILE_UPLOAD_GUIDE.md) - Guide for uploading custom content on mobile devices
+- [`PERSISTENCE_README.md`](PERSISTENCE_README.md) - what is saved, and where
+- [`MOBILE_UPLOAD_GUIDE.md`](MOBILE_UPLOAD_GUIDE.md) - uploading on a phone
+- [`SHUFFLE_RUSH_V2_NOTES.md`](SHUFFLE_RUSH_V2_NOTES.md) - what changed in each version, and how it was tested
+- [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) - code and ideas from others, with their licences
 
 ---
 
@@ -185,7 +146,7 @@ For access to assets or collaboration opportunities, please contact me through:
 
 ## 📄 License
 
-See the [LICENSE](LICENSE) file for details.
+MIT, see [LICENSE](LICENSE). Parts by others: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 

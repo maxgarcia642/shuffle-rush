@@ -1,257 +1,31 @@
-# Shuffle Rush - Mobile Upload Guide
+# Shuffle Rush — uploading on a phone
 
-## 📱 Mobile File Upload Behavior
+Open the **Dancer Lab** from the menu.
 
-### Upload Images Button
-**Opens:** Photo Library / Camera Roll
-- **iOS**: Opens native Photos app picker
-- **Android**: Opens Gallery/Photos app
-- **Allows**: Camera capture option (via `capture="environment"`)
-- **Accepts**: All image formats (PNG, JPG, GIF, WebP, etc.)
-- **Multiple Selection**: ✅ Yes
+| Button | Takes | Limit per file |
+|---|---|---|
+| UPLOAD IMAGES | pictures (PNG, JPG, WebP …), GIFs, videos (MP4, WebM, MOV) | 10 MB, GIF 15 MB, video 80 MB |
+| UPLOAD MUSIC | songs (MP3, WAV, OGG, M4A, AAC, FLAC) | 40 MB |
+| OPEN A PACK | a pack somebody saved with SAVE AS PACK | — |
 
-**Desktop Behavior:**
-- Opens file browser filtered to images only
-- Can select from any folder
+You can pick several files at once. Files that don't fit are left out, and the game says which and why.
 
----
+Then tap **YOU** or **RIVAL** on a card to choose who dances. Tap it again to go back to a random dancer.
 
-### Add Music Button
-**Opens:** File Manager / Document Picker
-- **iOS**: Opens Files app (can access iCloud, Downloads, etc.)
-- **Android**: Opens file picker (can access Downloads, Music, Documents)
-- **Accepts**: Audio files (MP3, WAV, OGG, M4A, etc.) **AND** Images
-- **Multiple Selection**: ✅ Yes
+## iPhone and iPad
 
-**Desktop Behavior:**
-- Opens file browser with audio + image filter
-- User can switch to "All Files" if needed
+- iOS shows every file, not only pictures or songs, because the Files app hides some songs when a page asks for songs only. Picking the wrong kind does no harm.
+- Songs have to be in the **Files** app. Songs from Apple Music are protected and can't be picked.
+- Safari may delete the data of a site after 7 days without a visit. Share → **Add to Home Screen** keeps it (upload in the Home Screen app then, it has its own storage), or save a pack.
 
-**Why Audio + Images?**
-Mobile file pickers often work better when they allow multiple content types. Users can:
-1. Select music files from their Downloads folder
-2. Select images from the same picker if needed
-3. Mix and match in one upload session
+## Android
 
----
+- UPLOAD IMAGES opens the gallery or the file picker, depending on the phone.
+- Songs are usually in Downloads or Music.
 
-## 🔄 Smart File Processing
+## If something goes wrong
 
-The "Add Music" button now intelligently handles mixed uploads:
-
-### Example Scenarios:
-
-**Scenario 1:** User selects 2 MP3 files
-- Result: `2 TRACKS ADDED!`
-
-**Scenario 2:** User selects 1 image + 1 audio file
-- Result: `1 TRACKS + 1 IMAGES ADDED!`
-
-**Scenario 3:** User selects 3 images (from music picker)
-- Result: `3 IMAGES ADDED!`
-
-**Scenario 4:** Mixed batch of 2 audio + 3 images
-- Result: `2 TRACKS + 3 IMAGES ADDED!`
-
----
-
-## 📂 Mobile OS Behaviors
-
-### iOS (iPhone/iPad)
-**Upload Images:**
-- Opens native Photos app
-- Shows all photos and videos
-- Allows camera capture
-- Multi-select via tap-and-hold
-
-**Add Music:**
-- Opens Files app
-- Shows iCloud Drive, On My iPhone, Downloads
-- Can browse Music folder if synced
-- Shows both audio and image files
-
-### Android
-**Upload Images:**
-- Opens default Gallery/Photos app
-- Shows camera option at top
-- Grid view of all photos
-- Multi-select via long-press
-
-**Add Music:**
-- Opens native file picker
-- Shows internal storage and SD card
-- Can browse Downloads, Music, Documents
-- List or grid view depending on device
-
-### Desktop
-**Both Buttons:**
-- Standard file browser dialog
-- Can filter by file type
-- Can switch to "All Files" view
-- Drag-and-drop still supported
-
----
-
-## ⚙️ Technical Implementation
-
-### File Input Attributes
-
-**Upload Images:**
-```html
-<input 
-  type="file" 
-  accept="image/*" 
-  capture="environment" 
-  multiple 
-/>
-```
-- `accept="image/*"` → Triggers photo library on mobile
-- `capture="environment"` → Suggests rear camera if available
-- `multiple` → Allows batch selection
-
-**Add Music:**
-```html
-<input 
-  type="file" 
-  accept="audio/*,image/*" 
-  multiple 
-/>
-```
-- `accept="audio/*,image/*"` → Opens file manager with both types
-- `multiple` → Batch upload support
-- No `capture` → File browser only (no camera)
-
-### File Type Detection
-```javascript
-files.forEach(file => {
-  const isAudio = file.type.startsWith('audio/');
-  const isImage = file.type.startsWith('image/');
-  
-  if (isAudio) {
-    // Process as music track
-    this.addCustomTrack(base64Data, fileName);
-  } else if (isImage) {
-    // Process as dancer image
-    this.addCustomTexture(base64Data);
-  }
-});
-```
-
----
-
-## 🎯 User Experience Flow
-
-### Mobile User Journey:
-
-1. **Opens Dancer Lab**
-2. **Clicks "Add Music"**
-   - Mobile file picker opens
-   - User browses to Downloads folder
-   - Sees their MP3 file + some photos
-   - Selects 1 MP3 + 1 photo
-   - Clicks "Done"
-3. **App processes both:**
-   - MP3 → Added to custom tracks (appears in gameplay playlist)
-   - Photo → Added to custom dancers (dances in menu + gameplay)
-4. **Feedback:** `1 TRACKS + 1 IMAGES ADDED!`
-5. **Gallery refreshes automatically**
-
-### Desktop User Journey:
-
-1. **Opens Dancer Lab**
-2. **Clicks "Upload Images"**
-   - File browser opens (filtered to images)
-   - User selects multiple PNGs
-   - Clicks "Open"
-3. **App processes images:**
-   - All added to dancer gallery
-4. **Feedback:** `3 IMAGES ADDED!`
-
----
-
-## 🚨 Error Handling
-
-### File Size Limits:
-- **Images**: 1GB per file
-- **Audio**: 1GB per file
-- **Batch Total**: 5GB max per upload session
-
-### Rejected Files:
-If any files exceed limits or are unsupported:
-- Valid files are processed
-- Rejected files show error message
-- Example: `2 files rejected (size limits exceeded)`
-
-### Unsupported Types:
-If user selects a PDF, video, or other non-audio/image file:
-- File is rejected
-- Shows: `filename.pdf: unsupported file type`
-
----
-
-## 🔒 Browser Support
-
-### Full Support:
-- ✅ iOS Safari 13+
-- ✅ Android Chrome 80+
-- ✅ Desktop Chrome/Firefox/Edge/Safari
-
-### Limitations:
-- ⚠️ Very old browsers may not support `multiple` attribute
-- ⚠️ `capture` attribute is ignored on desktop (no camera)
-- ⚠️ File pickers vary by device manufacturer (Samsung, Pixel, etc.)
-
----
-
-## 💡 Tips for Users
-
-### Best Practices:
-
-1. **For Music:**
-   - Use MP3 format for best compatibility
-   - Keep files under 10MB for faster uploads
-   - Download music to device first (not streaming links)
-
-2. **For Images:**
-   - PNG with transparency works great for dancers
-   - JPG also supported
-   - Compress large photos before upload (< 5MB recommended)
-
-3. **Batch Uploads:**
-   - Select multiple files at once
-   - Progress bar shows upload status
-   - Wait for "ADDED!" confirmation before closing
-
-4. **Storage:**
-   - All uploads persist forever (localStorage)
-   - Clear space via "Clear All" if needed
-   - Refresh page anytime - files stay
-
----
-
-## 🐛 Troubleshooting
-
-**"Nothing happens when I click upload"**
-- Check if browser permissions are enabled
-- Try refreshing the page
-- Ensure you're not in a restricted iframe
-
-**"File picker shows wrong files"**
-- This is OS-dependent
-- Use device's file browser app to move files to correct folder
-- On Android: Move to Downloads or Music
-- On iOS: Move to iCloud Drive or Files app
-
-**"Upload takes too long"**
-- Large files (>50MB) may take time to encode
-- Progress bar shows status
-- Don't close the app during upload
-
-**"Files disappeared after refresh"** (Should not happen!)
-- Check browser console for localStorage errors
-- Ensure browser allows localStorage (not disabled)
-- Try clearing cache and re-uploading
-
----
-
-**Shuffle Rush now has intelligent, mobile-optimized file uploads!** 📱🎵✨
+- **"unsupported file type":** the game can't read that kind of file. Convert it to one from the table.
+- **"exceeds … limit":** the file is too big. Shorten the video or save the picture smaller.
+- **An upload is gone after closing the page:** the browser had no room, or the page was in private browsing. Delete uploads you no longer need and try again.
+- **The notes don't fit your song:** pause while it plays, then **TAP TEMPO**, and tap along.

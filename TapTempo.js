@@ -66,11 +66,11 @@ export default class TapTempo {
     put(s.add.rectangle(cx, height / 2, width, height, 0x05010f, 0.94), 3200).setInteractive();   // over the pause and music buttons (3000)
     put(s.add.text(cx, 84, 'TAP TEMPO', { fontSize: '56px', fontFamily: 'Impact, Arial', color: '#ffffff', stroke: '#9d00ff', strokeThickness: 8 }).setOrigin(0.5));
     say(138, 20, '#cfc4ff', `♪ ${this.track.title}`);
-    this.ring = put(s.add.circle(cx, 370, 150).setStrokeStyle(6, 0x00ffff, 0.9));
-    this.pad = put(s.add.circle(cx, 370, 130, 0x9d00ff, 0.9).setStrokeStyle(5, 0xffffff)).setInteractive({ useHandCursor: true });
-    this.padText = put(s.add.text(cx, 370, 'TAP', { fontSize: '54px', fontFamily: 'Impact, Arial', color: '#ffffff', align: 'center' }).setOrigin(0.5), 3202);
+    this.ring = put(s.add.circle(cx, 350, 145).setStrokeStyle(6, 0x00ffff, 0.9));
+    this.pad = put(s.add.circle(cx, 350, 130, 0x9d00ff, 0.9).setStrokeStyle(5, 0xffffff)).setInteractive({ useHandCursor: true });
+    this.padText = put(s.add.text(cx, 350, 'TAP', { fontSize: '54px', fontFamily: 'Impact, Arial', color: '#ffffff', align: 'center' }).setOrigin(0.5), 3202);
     this.pad.on('pointerdown', () => this._tap());
-    this.hint = say(560, 22, '#ffffff', 'Tap the circle, or any key, in time with the music.');
+    this.hint = say(576, 22, '#ffffff', 'Tap the circle, or any key, in time with the music.');
     const btn = (x, label, color, onClick) => put(GlassUI.button(s, x, 660, 220, 54, label, { color, fontSize: '20px', onClick }));
     this.saveBtn = btn(cx - 250, 'SAVE', 0x00aa55, () => this._save()).setAlpha(0.35);
     btn(cx, 'FIND IT FOR ME', 0x0077cc, () => this._automatic());

@@ -10,6 +10,8 @@ import PowerupManager from './Powerups.js';
 import MediaLibrary from './MediaLibrary.js';
 import VideoActor from './VideoActor.js';
 import Backdrop from './Backdrop.js';
+import StageFX from './StageFX.js';
+import Callouts from './Callouts.js';
 import GlassUI from './GlassUI.js';
 import Leaderboard, { ReplayRecorder, rulesHash } from './LeaderboardService.js';
 import { installCameraSafety } from './SafetyFX.js';
@@ -24,50 +26,6 @@ const MIN_FALL_MS = 600;
 export default class GameScene extends Phaser.Scene {
   constructor() {
     super({ key: 'GameScene' });
-  }
-  
-  upscaleBuiltInDancers() {
-    // List of all built-in dancer keys
-    const builtInDancers = [
-      'dancer-1', 'dancer-3', 'dancer-8', 'dancer-9', 'dancer-11', 'dancer-12',
-      'dancer-13', 'dancer-14', 'dancer-16', 'dancer-17', 'dancer-18', 'dancer-19',
-      'dancer-20', 'dancer-22', 'dancer-25', 'dancer-29', 'dancer-30', 'dancer-32',
-      'dancer-33', 'dancer-34', 'dancer-35', 'dancer-36', 'dancer-37', 'dancer-38',
-      'dancer-39', 'dancer-40'
-    ];
-    
-    const minHeight = 1000;
-    
-    builtInDancers.forEach(key => {
-      if (!this.textures.exists(key)) return;
-      
-      const texture = this.textures.get(key);
-      const source = texture.getSourceImage();
-      
-      // Check if upscaling is needed
-      if (source.height >= minHeight) return;
-      
-      const scaleFactor = minHeight / source.height;
-      const targetWidth = Math.round(source.width * scaleFactor);
-      const targetHeight = minHeight;
-      
-      console.log(`📏 Upscaling ${key}: ${source.height}px → ${targetHeight}px`);
-      
-      // Create canvas for upscaling
-      const canvas = document.createElement('canvas');
-      canvas.width = targetWidth;
-      canvas.height = targetHeight;
-      const ctx = canvas.getContext('2d');
-      
-      // High-quality upscaling
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
-      
-      // Replace texture with upscaled version
-      this.textures.remove(key);
-      this.textures.addCanvas(key, canvas);
-    });
   }
   
   restoreGIFAnimations() {
@@ -183,9 +141,6 @@ export default class GameScene extends Phaser.Scene {
     // Detect mobile device for difficulty adjustment
     this.isMobile = !this.sys.game.device.os.desktop;
     
-    // Upscale built-in dancer assets if needed
-    this.upscaleBuiltInDancers();
-    
     // Restore GIF animations for this scene
     this.restoreGIFAnimations();
     
@@ -238,43 +193,11 @@ export default class GameScene extends Phaser.Scene {
       0xffffff  // White
     ];
     this.currentColorIndex = 0;
-    // v2.2 Block 4: theme the layers built before the main applyToGameScene call below
-    // (speaker rings, geometric chaos). NEON RUSH keeps the v1 palette for them.
-    if (ThemeManager.currentId !== 'neonRush') ThemeManager.applyToGameScene(this);
-    
-    // 1. BLACK VOID BACKGROUND
+
+    // Black void; the show itself is StageFX, below
     this.add.rectangle(width / 2, height / 2, width, height, 0x000000).setDepth(-100);
-    
-    // 2. HALFTONE DOT GRID
-    this.createHalftoneGrid();
-    
-    // 3. CONCENTRIC SPEAKER RINGS (The "Explosive" center)
-    this.createSpeakerRings();
-    
-    // 4. GEOMETRIC CHAOS (Arrows, Triangles)
-    this.createGeometricChaos();
-    
-    // Center glow (keeping for depth but tweaking)
-    this.centerGlow = this.add.circle(width / 2, height / 2, width * 0.4, 0xff00ff, 0.1);
-    this.centerGlow.setBlendMode(Phaser.BlendModes.ADD);
-    this.centerGlow.setDepth(-10);
-    
-    this.tweens.add({
-      targets: this.centerGlow,
-      scale: { from: 0.8, to: 1.2 },
-      alpha: { from: 0.1, to: 0.3 },
-      duration: 500, // Fast beat pulse
-      yoyo: true,
-      repeat: -1
-    });
-    // Change neon accents rapidly
-    this.time.addEvent({
-      delay: 500, // FAST changes
-      callback: () => this.cycleNeonColors(),
-      loop: true
-    });
-    
-    // Simple rhythm system - 120 BPM (Initialize BEFORE particle effects that use it)
+
+    // Simple rhythm system - 120 BPM
     if (this.rhythmSystem) this.rhythmSystem.destroy();   // v2.1: never leave a previous conductor alive
     this.rhythmSystem = new RhythmSystem(this, 120);
     // ── v2 systems: theme, juice, powerups, video layers ──
@@ -306,33 +229,12 @@ export default class GameScene extends Phaser.Scene {
       this.videoGuest?.destroy();
     });
     
-    // Add radial gradient overlay
-    this.createRadialGradient();
-    
-    // Add rotating light beams
-    this.createLightBeams();
-    
-    // Add pulsing vignette
-    this.createVignette();
-    
-    // Add energetic equalizer background
-    this.createEqualizer();
-    // Add floating particle effects
-    this.createParticleEffects();
-    
-    // Add screen border glow
-    this.createScreenBorderGlow();
-    
-    // Add shooting stars
-    this.createShootingStars();
-    
-    // Add energy waves
-    this.createEnergyWaves();
-    
-    // Create Pause Button
+    this.player = this.enemy = null;                 // from the last run: this scene object is reused
+    this.stage = new StageFX(this);
+    this.callouts = new Callouts(this, width / 2, 100);
+
+    this._cornerButtons = [];
     this.createPauseButton();
-    
-    // Create Music Toggle Button
     this.createMusicToggleButton();
     
     // Low Health Warning Effect
@@ -342,11 +244,14 @@ export default class GameScene extends Phaser.Scene {
     this.player = new Player(this, width * 0.25, height * 0.52);
     this.enemy = new Enemy(this, width * 0.75, height * 0.52, 100);
     // Simple UI
-    this.scoreText = this.add.text(20, 20, 'SCORE: 0', {
+    this.scoreText = this.add.text(20, 18, 'SCORE: 0', {
       fontSize: '32px',
       fontFamily: 'Arial',
-      color: '#ffffff'
-    });
+      fontStyle: 'bold',
+      color: '#ffffff',
+      stroke: '#000000',
+      strokeThickness: 5
+    }).setDepth(20);
     this.scoreText.setInteractive({ useHandCursor: true });
     this.scoreText.on('pointerover', () => {
         this.tweens.add({ targets: this.scoreText, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
@@ -356,12 +261,9 @@ export default class GameScene extends Phaser.Scene {
         this.tweens.add({ targets: this.scoreText, scale: 1, duration: 150, ease: 'Back.easeOut' });
     });
     
-    this.instructionsText = this.add.text(width / 2, height - 40, 'Press the SHOWN KEY or TAP THE HOLE when the circles reach the bottom!', {
-      fontSize: '22px', // Slightly smaller to fit the longer text
-      fontFamily: 'Arial',
-      color: '#ffffff'
-    });
-    this.instructionsText.setOrigin(0.5);
+    const outline = { fontFamily: 'Arial', stroke: '#000000', strokeThickness: 4 };
+    this.instructionsText = this.add.text(width / 2, height - 42, this.isMobile ? 'TAP the shape when the note lands in it!' : 'Press the key on the note (or tap the shape) when it lands!', { ...outline, fontSize: '22px', color: '#ffffff' });
+    this.instructionsText.setOrigin(0.5).setDepth(20);
     this.instructionsText.setInteractive({ useHandCursor: true });
     this.instructionsText.on('pointerover', () => {
         this.tweens.add({ targets: this.instructionsText, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
@@ -379,7 +281,7 @@ export default class GameScene extends Phaser.Scene {
       stroke: '#000000',
       strokeThickness: 4
     });
-    this.enemyCountText.setOrigin(0.5);
+    this.enemyCountText.setOrigin(0.5).setDepth(20).setY(34);
     this.enemyCountText.setInteractive({ useHandCursor: true });
     this.enemyCountText.on('pointerover', () => {
         this.tweens.add({ targets: this.enemyCountText, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
@@ -390,12 +292,8 @@ export default class GameScene extends Phaser.Scene {
     });
     
     // Keyboard shortcuts hint
-    const shortcutsHint = this.add.text(20, height - 40, '[;] Playlist, [`] RIP', {
-      fontSize: '16px',
-      fontFamily: 'Arial',
-      color: '#aaaaaa',
-      alpha: 0.7
-    });
+    const shortcutsHint = this.add.text(width / 2, height - 17, '[–] next song   [;] playlist   [=] pause   [`] give up', { ...outline, fontSize: '15px', color: '#cfcfe6' })
+      .setOrigin(0.5).setAlpha(0.7).setDepth(20).setVisible(!this.isMobile);
     shortcutsHint.setInteractive({ useHandCursor: true });
     shortcutsHint.on('pointerover', () => {
         this.tweens.add({ targets: shortcutsHint, alpha: 1, scale: 1.05, duration: 150, ease: 'Back.easeOut' });
@@ -511,28 +409,16 @@ export default class GameScene extends Phaser.Scene {
     this.streakCount = 0; // Track current streak length
     this.nextSpawnBeat = 0; // Initialize spawn tracking
     this.isDying = false; // Reset death state
-    
-    // Fever Text Effect
-    this.feverText = this.add.text(width / 2, height * 0.35, 'FEVER MODE!', {
-      fontSize: '80px',
-      fontFamily: 'Impact, Arial',
-      color: '#ff00ff',
-      stroke: '#ffffff',
-      strokeThickness: 8,
-      shadow: { blur: 20, color: '#ff00ff', fill: true }
-    });
-    this.feverText.setOrigin(0.5);
-    this.feverText.setVisible(false);
-    this.feverText.setAlpha(0);
-    // Combo Text
-    this.comboText = this.add.text(width - 20, 20, '', {
-      fontSize: '48px',
+
+    // Combo, under the score (it used to hide behind the song and pause buttons)
+    this.comboText = this.add.text(20, 84, '', {
+      fontSize: '40px',
       fontFamily: 'Impact, Arial',
       color: '#ffff00',
-      stroke: '#ff0000',
-      strokeThickness: 6
+      stroke: '#000000',
+      strokeThickness: 7
     });
-    this.comboText.setOrigin(1, 0);
+    this.comboText.setOrigin(0, 0).setDepth(20);
     this.comboText.setVisible(false);
     // Target zone indicators (3 Lanes)
     this.laneConfig = [
@@ -557,27 +443,7 @@ export default class GameScene extends Phaser.Scene {
       this.laneConfig.forEach((lane, i) => { const c = ThemeManager.current.lanes[i]; if (c != null) lane.color = c; });
     }
     
-    this.targetZones = [];
-    
-    this.laneConfig.forEach(lane => {
-        const zone = this.add.circle(lane.x, height * 0.85, 50);
-        zone.setStrokeStyle(4, lane.color);
-        zone.setFillStyle(lane.color, 0.1);
-        
-        this.tweens.add({
-          targets: zone,
-          alpha: { from: 0.5, to: 1 },
-          scale: { from: 0.95, to: 1.05 },
-          duration: 300,
-          yoyo: true,
-          repeat: -1
-        });
-        
-        this.targetZones.push(zone);
-    });
-    // Keep reference to center for backward compatibility if needed, 
-    // though we should use specific lane coords for effects
-    this.targetZone = this.targetZones[1]; 
+    this.targetZones = this.stage.buildLanes(this.laneConfig, height * 0.2, height * 0.85);
     this.detectedBPMs = this.detectedBPMs || new Map(); // song key → { bpm, offset, confidence }; kept across restarts
     this.rhythmSystem.start();
     this.rhythmSystem.on('beat', (info) => this.onBeat(info));
@@ -654,31 +520,19 @@ export default class GameScene extends Phaser.Scene {
 
   /** Everything on stage that moves with the beat. */
   _stageBeat() {
-    // 1. Camera Beat Punch (Zoom effect)
-    const zoomAmount = this.feverMode ? 1.02 : 1.01;
-    this.cameras.main.setZoom(zoomAmount);
-    this.tweens.add({
-        targets: this.cameras.main,
-        zoom: 1.0,
-        duration: 150,
-        ease: 'Sine.easeOut'
-    });
-    
-    // Pulse Speaker Rings on Beat
-    this.pulseSpeakerRings();
+    if (!this.stage.calm) {                            // the camera leans in on the beat
+      this.cameras.main.setZoom(this.feverMode ? 1.02 : 1.01);
+      this.tweens.add({ targets: this.cameras.main, zoom: 1.0, duration: 150, ease: 'Sine.easeOut' });
+    }
+    this.stage.onBeat();
     this.juice?.onBeat();
     this.backdrop?.onBeat();
-    
-    // Scramble Geometric Chaos
-    this.scrambleGeometricChaos();
-    
-    // 2. Animate Equalizer
-    this.updateEqualizer();
-    // Fever Mode Effects (Run every beat)
-    if (this.feverMode) {
-      this.cycleNeonColors();
-      this.cameras.main.shake(100, 0.005);
-    }
+    if (this.feverMode) this.cameras.main.shake(100, 0.004);
+  }
+  /** Which beat of the song we are in, and how far through it: the dancers move to this. */
+  _songBeat() {
+    const len = this.rhythmSystem.beatInterval * this.subdivide / 1000;
+    return { n: this.stage.beats, phase: this.stage.sinceBeat / len };
   }
 
   /** The random note generator: at most one note per beat. */
@@ -754,30 +608,8 @@ export default class GameScene extends Phaser.Scene {
     const { height } = this.scale;
     const lane = this.laneConfig[laneIdx];
     if (!lane) return null;
-    const isFever = this.feverMode;
-    const markerColor = isFever ? 0xffffff : lane.color; // White in fever, or lane color
-    
-    // Create Container for Marker + Text
-    const markerContainer = this.add.container(lane.x, height * 0.2).setVisible(false);   // _renderMarkers shows it
-    
-    const circle = this.add.circle(0, 0, isFever ? 50 : 40, markerColor);
-    circle.setStrokeStyle(4, 0xffffff);
-    
-    let displaySymbol = selectedKey;
-    if (selectedKey === 'UP') displaySymbol = '↑';
-    else if (selectedKey === 'DOWN') displaySymbol = '↓';
-    else if (selectedKey === 'LEFT') displaySymbol = '←';
-    else if (selectedKey === 'RIGHT') displaySymbol = '→';
-    else if (selectedKey === 'SPACE') displaySymbol = '␣';
-    
-    const text = this.add.text(0, 0, displaySymbol, {
-        fontSize: '28px',
-        fontFamily: 'Arial',
-        color: '#000000',
-        fontStyle: 'bold'
-    }).setOrigin(0.5);
-    
-    markerContainer.add([circle, text]);
+    const isFever = this.feverMode;                    // white and bigger in fever; the shape still tells the lane
+    const markerContainer = this.stage.note(lane.x, height * 0.2, laneIdx, isFever ? 0xffffff : lane.color, selectedKey, isFever).setVisible(false);   // _renderMarkers shows it
     const markerData = {
       sprite: markerContainer,
       targetTime,
@@ -785,6 +617,7 @@ export default class GameScene extends Phaser.Scene {
       spawnY: height * 0.2,
       targetY: height * 0.85,
       requiredKey: selectedKey,
+      lane: laneIdx,
       laneX: lane.x,
       laneColor: lane.color,
       hit: false
@@ -919,14 +752,16 @@ export default class GameScene extends Phaser.Scene {
       this.updateComboVisuals();
       
       this.scoreText.setText(`SCORE: ${this.score}`);
-      this.showFeedback(feedback, 0x00ff00);
+      this.callouts?.judge(closestMarker.laneX, height * 0.85 - 74, feedback, this.rhythmSystem.nowMs() - closestMarker.targetTime);
       this._recordJudgment(closestMarker, feedback);
       
       // Play successful hit sound
       this.sound.play('successful-hit', { volume: 0.25 * this._sfx() });
       
       // Visual Impact - Use the lane position of the hit marker
-      this.createShockwave(closestMarker.laneX, height * 0.85, closestMarker.laneColor);
+      this.stage?.shockwave(closestMarker.laneX, height * 0.85, closestMarker.laneColor);
+      this.stage?.flashLane(closestMarker.lane);
+      if (this.feverMode && this.enemy?.sprite) this.stage?.bolt(closestMarker.laneX, height * 0.85, this.enemy.sprite.x, this.enemy.sprite.y, closestMarker.laneColor);
       this.juice?.burst(closestMarker.laneX, height * 0.85, closestMarker.laneColor);
       if (feedback === 'PERFECT!') this.juice?.hitstop(60, 0.3);
       
@@ -959,7 +794,8 @@ export default class GameScene extends Phaser.Scene {
       if (!keepCombo) { this.combo = 0; } else { this.showFeedback('COMBO KEPT!', 0xb967ff); }
       this.totalMisses++;
       this.updateComboVisuals();
-      this.showFeedback('MISS', 0xff0000);
+      this.callouts?.judge(markerData.laneX, markerData.targetY - 74, 'MISS');
+      this.stage?.flashLane(markerData.lane, true);
       this._recordJudgment(markerData, 'MISS');
       
       // Play miss sound
@@ -974,7 +810,7 @@ export default class GameScene extends Phaser.Scene {
                   // (the visual attack still plays; only the HP penalty is skipped).
                   if (!this.noFail) this.player.takeDamage(5); // Extra damage penalty
                   this.enemy.attack(); // Visual attack
-                  this.showFeedback('COUNTER ATTACK!', 0xff0000, 0x000000);
+                  this.showFeedback('COUNTER ATTACK!', 0xff5544);
                   
                   // Play counter-attack sound
                   this.sound.play('counterattack', { volume: 0.85 * this._sfx() });
@@ -983,7 +819,7 @@ export default class GameScene extends Phaser.Scene {
                   this.cameras.main.shake(400, 0.025);
                   this.cameras.main.flash(300, 255, 0, 0); // Red screen flash
                   if (this.enemy && this.enemy.sprite) {
-                      this.createShockwave(this.enemy.sprite.x, this.enemy.sprite.y, 0xff0000);
+                      this.stage?.shockwave(this.enemy.sprite.x, this.enemy.sprite.y, 0xff3344);
                   }
               }
           }
@@ -1008,31 +844,11 @@ export default class GameScene extends Phaser.Scene {
       if (index > -1) this.beatMarkers.splice(index, 1);
   }
 
-  showFeedback(text, color, strokeColor = 0xffffff) {
-    const colorHex = '#' + color.toString(16).padStart(6, '0');
-    const strokeHex = '#' + strokeColor.toString(16).padStart(6, '0');
-    const feedbackText = this.add.text(
-      this.scale.width / 2,
-      this.scale.height * 0.4,
-      text,
-      {
-        fontSize: '48px',
-        fontFamily: 'Impact, Arial',
-        color: colorHex,
-        stroke: strokeHex,
-        strokeThickness: 4
-      }
-    );
-    feedbackText.setOrigin(0.5).setDepth(this.isDying ? 2100 : 1200);   // over the stage; over GAME OVER once that is up
-    this.tweens.add({
-      targets: feedbackText,
-      y: feedbackText.y - 80,
-      alpha: 0,
-      scale: 1.5,
-      duration: 600,
-      ease: 'Cubic.easeOut',
-      onComplete: () => feedbackText.destroy()
-    });
+  /** Announce something, above the lanes. big = a moment of the run: a defeat, fever, a new record. */
+  showFeedback(text, color, big = false) {
+    if (!this.callouts) return;
+    this.callouts.line.setDepth(this.isDying ? 2100 : 1200);           // over GAME OVER once that is up
+    this.callouts.say(text, color, { big });
   }
   
   spawnNewEnemy() {
@@ -1047,32 +863,8 @@ export default class GameScene extends Phaser.Scene {
     const flashColor = Phaser.Display.Color.ValueToColor(this.neonColors[this.currentColorIndex]);
     this.cameras.main.flash(200, flashColor.r, flashColor.g, flashColor.b);
     
-    // Show enemy defeated text
-    const defeatedText = this.add.text(
-      width / 2,
-      height * 0.4,
-      'ENEMY DEFEATED!',
-      {
-        fontSize: '56px',
-        fontFamily: 'Impact, Arial',
-        color: '#00ff00',
-        stroke: '#000000',
-        strokeThickness: 6
-      }
-    );
-    defeatedText.setOrigin(0.5);
-    defeatedText.setScale(0);
-    
-    this.tweens.add({
-      targets: defeatedText,
-      scale: 1.2,
-      alpha: 0,
-      y: defeatedText.y - 100,
-      duration: 1000,
-      ease: 'Cubic.easeOut',
-      onComplete: () => defeatedText.destroy()
-    });
-    
+    this.showFeedback('ENEMY DEFEATED!', 0x4dff88, true);
+        
     // Increase BPM for next enemy (gets faster!)
     const tempo = this._raiseTempo();
     
@@ -1081,31 +873,7 @@ export default class GameScene extends Phaser.Scene {
     
     // Destroy old enemy with proper cleanup
     this.time.delayedCall(500, () => {
-      if (this.enemy) {
-        // Stop all tweens on enemy sprites to prevent conflicts
-        this.tweens.killTweensOf([this.enemy.sprite, this.enemy.glow, this.enemy.healthBar, this.enemy.healthBarBg]);
-        
-        // Stop the bop tween specifically
-        if (this.enemy.bopTween) {
-          this.enemy.bopTween.stop();
-          this.enemy.bopTween = null;
-        }
-        
-        // Stop the glow pulse tween
-        if (this.enemy.glowPulseTween) {
-          this.enemy.glowPulseTween.stop();
-          this.enemy.glowPulseTween = null;
-        }
-        
-        // Now safely destroy
-        this.enemy.sprite.destroy();
-        this.enemy.glow.destroy();
-        this.enemy.healthBar.destroy();
-        this.enemy.healthBarBg.destroy();
-        if (this.enemy.missBar) this.enemy.missBar.destroy();
-        if (this.enemy.missBarBg) this.enemy.missBarBg.destroy();
-        if (this.enemy.missIcon) this.enemy.missIcon.destroy();
-      }
+      if (this.enemy) this.enemy.destroy();
       
       // Spawn new enemy
       this.enemy = new Enemy(this, width * 0.75, height * 0.52, newHealth);
@@ -1120,33 +888,8 @@ export default class GameScene extends Phaser.Scene {
       const enemyColor = Phaser.Utils.Array.GetRandom(availableColors);
       this.enemy.setThemeColor(enemyColor);
       
-      // Show new BPM indicator
       if (!tempo || this.isDying) return;              // already as fast as this song goes
-      const bpmText = this.add.text(
-        width / 2,
-        height * 0.35,
-        `${tempo.doubleTime ? 'DOUBLE TIME!' : 'TEMPO UP!'}\n${tempo.bpm} BPM`,
-        {
-          fontSize: '48px',
-          fontFamily: 'Impact, Arial',
-          color: '#ff00ff',
-          stroke: '#ffffff',
-          strokeThickness: 4,
-          align: 'center'
-        }
-      );
-      bpmText.setOrigin(0.5);
-      bpmText.setAlpha(0);
-      
-      this.tweens.add({
-        targets: bpmText,
-        alpha: 1,
-        scale: { from: 0.5, to: 1.2 },
-        duration: 600,
-        ease: 'Back.easeOut',
-        yoyo: true,
-        onComplete: () => bpmText.destroy()
-      });
+      this.showFeedback(`${tempo.doubleTime ? 'DOUBLE TIME' : 'TEMPO UP'}!  ${tempo.bpm} BPM`, 0xff66ff, true);
     });
   }
   
@@ -1159,27 +902,9 @@ export default class GameScene extends Phaser.Scene {
       this.feverMode = true;
       this._applyTempo();              // a tenth faster, from wherever the run is (was: always 150 BPM)
       
-      // Fever Visual Explosion
-      this.feverText.setVisible(true);
-      this.feverText.setScale(0);
-      this.feverText.setAlpha(1);
-      
-      this.tweens.add({
-        targets: this.feverText,
-        scale: 1.2,
-        duration: 400,
-        ease: 'Back.easeOut',
-        yoyo: true,
-        hold: 1000,
-        onComplete: () => {
-           this.tweens.add({
-             targets: this.feverText,
-             alpha: 0,
-             duration: 300
-           });
-        }
-      });
-      
+      this.showFeedback('FEVER MODE!', 0xff4dff, true);
+      this.stage?.shockwave(this.scale.width / 2, this.scale.height / 2, 0xff4dff);
+            
     } else if (this.combo < FEVER_THRESHOLD && this.feverMode) {
       // EXIT FEVER MODE
       this.feverMode = false;
@@ -1315,735 +1040,36 @@ export default class GameScene extends Phaser.Scene {
     } catch (e) { console.warn('video layers unavailable:', e); }
   }
 
-  /** v2.2 Block P: ambient cost follows PARTICLES. FULL/MAX = v1 exactly; LOW = wider grid;
-   *  OFF = one static Graphics layer (no per-dot objects, no tweens). */
-  _ambientDensity() { const d = Number(this.registry.get('particleDensity')); return Number.isFinite(d) ? d : 1; }
-
-  createHalftoneGrid() {
-    const { width, height } = this.scale;
-    const density = this._ambientDensity();
-    this.halftoneDots = [];
-    this.halftoneGraphics = null;
-    if (density <= 0) {
-      const g = this.add.graphics().setDepth(-90);
-      g.fillStyle(ThemeManager.current.bgTop, 0.45);
-      for (let x = 0; x < width + 40; x += 40) for (let y = 0; y < height + 40; y += 40) g.fillCircle(x, y, 2.5);
-      this.halftoneGraphics = g;
-      return;
-    }
-    const spacing = density >= 1 ? 40 : 56;
-
-    for (let x = 0; x < width + spacing; x += spacing) {
-      for (let y = 0; y < height + spacing; y += spacing) {
-        const dot = this.add.circle(x, y, 2, ThemeManager.current.bgTop);
-        dot.setDepth(-90);
-        dot.originalX = x;
-        dot.originalY = y;
-        this.halftoneDots.push(dot);
-      }
-    }
-    
-    // Warp the grid
-    this.tweens.add({
-      targets: this.halftoneDots,
-      scale: { from: 1, to: 1.5 },
-      alpha: { from: 0.3, to: 0.6 },
-      duration: 2000,
-      yoyo: true,
-      repeat: -1,
-      delay: (target) => Math.random() * 1000
-    });
-  }
-  createSpeakerRings() {
-    const { width, height } = this.scale;
-    this.speakerRings = [];
-    
-    for (let i = 0; i < 8; i++) {
-        const ring = this.add.graphics();
-        ring.setDepth(-50 + i);
-        ring.baseRadius = 100 + (i * 80);
-        this.speakerRings.push(ring);
-    }
-    
-    this.updateSpeakerRingsColor();
-  }
-  
-  updateSpeakerRingsColor() {
-    this.speakerRings.forEach((ring, i) => {
-        ring.clear();
-        const color = this.neonColors[(this.currentColorIndex + i) % this.neonColors.length];
-        ring.lineStyle(15 - i, color, 0.6); // Thicker vector lines
-        ring.strokeCircle(this.scale.width / 2, this.scale.height / 2, ring.baseRadius);
-        ring.setBlendMode(Phaser.BlendModes.ADD);
-    });
-  }
-  
-  pulseSpeakerRings() {
-    if (!this.speakerRings) return;
-    
-    this.speakerRings.forEach((ring, i) => {
-        const targetRadius = ring.baseRadius * 1.1;
-        
-        this.tweens.add({
-            targets: ring,
-            scale: 1.1,
-            alpha: 1,
-            duration: 100,
-            yoyo: true,
-            onUpdate: () => {
-                // Redraw on scale not strictly needed for graphics container, but good for clarity
-            }
-        });
-    });
-  }
-  createGeometricChaos() {
-    const { width, height } = this.scale;
-    this.geoShapes = [];
-    
-    // Create random triangles, arrows, crosses
-    for (let i = 0; i < 15; i++) {
-        const shape = this.add.graphics();
-        this.drawRandomGeoShape(shape);
-        shape.x = Phaser.Math.Between(0, width);
-        shape.y = Phaser.Math.Between(0, height);
-        shape.setDepth(-40);
-        shape.setBlendMode(Phaser.BlendModes.ADD);
-        this.geoShapes.push(shape);
-        
-        // Random drift
-        this.tweens.add({
-            targets: shape,
-            x: shape.x + Phaser.Math.Between(-100, 100),
-            y: shape.y + Phaser.Math.Between(-100, 100),
-            rotation: Phaser.Math.FloatBetween(-2, 2),
-            duration: Phaser.Math.Between(3000, 6000),
-            yoyo: true,
-            repeat: -1,
-            ease: 'Sine.easeInOut'
-        });
-    }
-  }
-  
-  drawRandomGeoShape(graphics) {
-    graphics.clear();
-    const type = Phaser.Math.Between(0, 3);
-    const color = Phaser.Utils.Array.GetRandom(this.neonColors);
-    graphics.lineStyle(4, color, 0.8);
-    
-    if (type === 0) { // Triangle
-        graphics.strokeTriangle(0, 0, 40, 80, -40, 80);
-    } else if (type === 1) { // Cross
-        graphics.lineBetween(-30, 0, 30, 0);
-        graphics.lineBetween(0, -30, 0, 30);
-    } else if (type === 2) { // Jagged Arrow
-        graphics.beginPath();
-        graphics.moveTo(-40, 0);
-        graphics.lineTo(20, 0);
-        graphics.lineTo(0, -20);
-        graphics.moveTo(20, 0);
-        graphics.lineTo(0, 20);
-        graphics.strokePath();
-    } else { // Circle with dot
-        graphics.strokeCircle(0, 0, 30);
-        graphics.fillStyle(color, 1);
-        graphics.fillCircle(0, 0, 5);
-    }
-  }
-  
-  scrambleGeometricChaos() {
-    if (!this.geoShapes) return;
-    // On beat, sometimes jump shapes to new positions
-    this.geoShapes.forEach(shape => {
-        if (Math.random() > 0.7) {
-            shape.x = Phaser.Math.Between(0, this.scale.width);
-            shape.y = Phaser.Math.Between(0, this.scale.height);
-            this.drawRandomGeoShape(shape); // Redraw new color/shape
-        }
-    });
-  }
-  cycleNeonColors() {
-    this.currentColorIndex = (this.currentColorIndex + 1) % this.neonColors.length;
-    
-    // Update center glow
-    const newColor = this.neonColors[this.currentColorIndex];
-    this.tweens.add({
-        targets: this.centerGlow,
-        fillColor: newColor,
-        duration: 200
-    });
-    
-    // Update Radial Gradient Tint
-    if (this.radialGlow && this.radialGlow.redraw) {
-        this.radialGlow.redraw(newColor);
-    }
-    
-    // Update Light Beams (Scramble their colors)
-    if (this.lightBeams) {
-        this.lightBeams.forEach(beam => {
-            if (beam.redraw) {
-                beam.redraw(Phaser.Utils.Array.GetRandom(this.neonColors));
-            }
-        });
-    }
-    
-    // Update Border Glows
-    if (this.borderGlows) {
-        this.borderGlows.forEach(glow => {
-            glow.setFillStyle(newColor, glow.alpha);
-        });
-    }
-    
-    // Update Rings
-    this.updateSpeakerRingsColor();
-    
-    // Randomize entities
-    const playerColor = Phaser.Utils.Array.GetRandom(this.neonColors);
-    const enemyColor = Phaser.Utils.Array.GetRandom(this.neonColors);
-    
-    if (this.player) this.player.setThemeColor(playerColor);
-    if (this.enemy) this.enemy.setThemeColor(enemyColor);
-  }
-  
-  createParticleEffects() {
-    const { width, height } = this.scale;
-    const density = this._ambientDensity();
-    if (density <= 0) {
-      // v2.2 Block P (OFF): a few static sparkles on ONE Graphics object — no tweens at all.
-      const g = this.add.graphics().setDepth(-1).setBlendMode(Phaser.BlendModes.ADD);
-      for (let i = 0; i < 18; i++) {
-        g.fillStyle(Phaser.Utils.Array.GetRandom(this.neonColors), 0.5);
-        g.fillCircle(Phaser.Math.Between(0, width), Phaser.Math.Between(0, height), Phaser.Math.Between(2, 4));
-      }
-      this.ambientStatic = g;
-      this.createBeatRings();
-      return;
-    }
-    const sparkles = density >= 1 ? 50 : 25;          // FULL/MAX = v1 · LOW = half
-    const circles = density >= 1 ? 10 : 5;
-    
-    // MORE Floating sparkle particles (increased from 30 to 50)
-    for (let i = 0; i < sparkles; i++) {
-      const particle = this.add.circle(
-        Phaser.Math.Between(0, width),
-        Phaser.Math.Between(0, height),
-        Phaser.Math.Between(2, 5),
-        Phaser.Utils.Array.GetRandom(this.neonColors), // Random NEON color
-        Phaser.Math.FloatBetween(0.4, 0.9)
-      );
-      particle.setBlendMode(Phaser.BlendModes.ADD);
-      particle.setDepth(-1);
-      
-      // Twinkle
-      this.tweens.add({
-        targets: particle,
-        alpha: { from: 0.2, to: 0.8 },
-        scale: { from: 0.5, to: 1.3 },
-        duration: Phaser.Math.Between(1000, 2000),
-        yoyo: true,
-        repeat: -1,
-        delay: Phaser.Math.Between(0, 1000)
-      });
-      
-      // Float
-      this.tweens.add({
-        targets: particle,
-        y: particle.y + Phaser.Math.Between(-70, 70),
-        x: particle.x + Phaser.Math.Between(-40, 40),
-        duration: Phaser.Math.Between(3000, 5000),
-        yoyo: true,
-        repeat: -1,
-        ease: 'Sine.easeInOut'
-      });
-    }
-    
-    // MORE Rotating beat circles (increased from 5 to 10)
-    for (let i = 0; i < circles; i++) {
-      const beatCircle = this.add.image(
-        Phaser.Math.Between(50, width - 50),
-        Phaser.Math.Between(50, height - 50),
-        'beat-circle'
-      );
-      beatCircle.setScale(Phaser.Math.FloatBetween(0.02, 0.05));
-      beatCircle.setAlpha(Phaser.Math.FloatBetween(0.1, 0.25));
-      beatCircle.setTint(Phaser.Math.Between(0, 1) ? ThemeManager.current.glow : ThemeManager.current.beam);
-      beatCircle.setBlendMode(Phaser.BlendModes.ADD);
-      beatCircle.setDepth(-1);
-      
-      this.tweens.add({
-        targets: beatCircle,
-        rotation: Math.PI * 2,
-        duration: Phaser.Math.Between(10000, 18000),
-        repeat: -1,
-        ease: 'Linear'
-      });
-      
-      this.tweens.add({
-        targets: beatCircle,
-        y: beatCircle.y + Phaser.Math.Between(-80, 80),
-        x: beatCircle.x + Phaser.Math.Between(-50, 50),
-        duration: Phaser.Math.Between(5000, 8000),
-        yoyo: true,
-        repeat: -1,
-        ease: 'Sine.easeInOut'
-      });
-      
-      this.tweens.add({
-        targets: beatCircle,
-        scale: beatCircle.scaleX * 1.4,
-        alpha: { from: beatCircle.alpha, to: beatCircle.alpha * 0.4 },
-        duration: Phaser.Math.Between(2500, 4000),
-        yoyo: true,
-        repeat: -1
-      });
-    }
-    
-    // Add explosive ring particles on beats
-    this.createBeatRings();
-  }
-  
-  createBeatRings() {
-    // These will spawn on every beat
-    this.rhythmSystem.on('beat', () => {
-      const { width, height } = this.scale;
-      
-      for (let i = 0; i < 3; i++) {
-        const color = this.neonColors[this.currentColorIndex];
-        const ring = this.add.circle(width / 2, height / 2, 0, color, 0.2); // Added fill with low alpha
-        ring.setStrokeStyle(4, color, 0.8);
-        ring.setDepth(-1);
-        ring.setBlendMode(Phaser.BlendModes.ADD);
-        
-        this.tweens.add({
-          targets: ring,
-          radius: 400 + (i * 100),
-          alpha: { from: 0.6, to: 0 },
-          duration: 800 + (i * 200),
-          ease: 'Cubic.easeOut',
-          delay: i * 100,
-          onComplete: () => ring.destroy()
-        });
-      }
-    });
-  }
-  
-  createShootingStars() {
-    // Create multiple shooting stars continuously
-    for (let i = 0; i < 8; i++) {
-      this.time.delayedCall(Phaser.Math.Between(0, 3000), () => {
-        this.createShootingStar();
-      });
-    }
-  }
-  
-  createShootingStar() {
-    const { width, height } = this.scale;
-    const startX = Phaser.Math.Between(-50, width + 50);
-    const startY = Phaser.Math.Between(-50, height / 3);
-    
-    const color = Phaser.Utils.Array.GetRandom(this.neonColors);
-    const star = this.add.circle(startX, startY, 3, color);
-    star.setBlendMode(Phaser.BlendModes.ADD);
-    star.setDepth(-1);
-    
-    // Trail effect
-    const trail = this.add.graphics();
-    trail.lineStyle(2, color, 0.5);
-    trail.setBlendMode(Phaser.BlendModes.ADD);
-    trail.setDepth(-1);
-    
-    this.tweens.add({
-      targets: star,
-      x: startX + Phaser.Math.Between(-300, 300),
-      y: startY + Phaser.Math.Between(200, 500),
-      alpha: 0,
-      duration: Phaser.Math.Between(800, 1500),
-      ease: 'Cubic.easeIn',
-      onUpdate: () => {
-        trail.clear();
-        trail.lineStyle(2, color, star.alpha * 0.5);
-        trail.lineBetween(startX, startY, star.x, star.y);
-      },
-      onComplete: () => {
-        star.destroy();
-        trail.destroy();
-        // Create another one
-        this.time.delayedCall(Phaser.Math.Between(1500, 4000), () => {
-          if (this.scene.isActive()) {
-            this.createShootingStar();
-          }
-        });
-      }
-    });
-  }
-  
-  createEnergyWaves() {
-    const { width, height } = this.scale;
-    
-    // Create pulsing energy rings from center
-    this.time.addEvent({
-      delay: 1500,
-      callback: () => {
-        for (let i = 0; i < 2; i++) {
-          const color = Phaser.Utils.Array.GetRandom(this.neonColors);
-          const ring = this.add.circle(width / 2, height / 2, 50, color, 0);
-          ring.setStrokeStyle(3, color, 0.6);
-          ring.setBlendMode(Phaser.BlendModes.ADD);
-          ring.setDepth(-1);
-          
-          this.tweens.add({
-            targets: ring,
-            radius: 500,
-            alpha: 0,
-            duration: 1500,
-            ease: 'Cubic.easeOut',
-            delay: i * 300,
-            onComplete: () => ring.destroy()
-          });
-        }
-      },
-      loop: true
-    });
-    
-    // Create diagonal energy beams that sweep across
-    this.time.addEvent({
-      delay: 2500,
-      callback: () => {
-        const beam = this.add.rectangle(
-          Phaser.Math.Between(-100, width + 100),
-          -50,
-          80,
-          height * 2,
-          Phaser.Utils.Array.GetRandom(this.neonColors),
-          0.15
-        );
-        beam.setBlendMode(Phaser.BlendModes.ADD);
-        beam.setDepth(-1);
-        beam.setRotation(Phaser.Math.FloatBetween(-0.3, 0.3));
-        
-        this.tweens.add({
-          targets: beam,
-          y: height + 50,
-          alpha: 0,
-          duration: 2000,
-          ease: 'Sine.easeInOut',
-          onComplete: () => beam.destroy()
-        });
-      },
-      loop: true
-    });
-  }
-  
-  createRadialGradient() {
-    const { width, height } = this.scale;
-    this.radialGlow = this.add.graphics();
-    this.radialGlow.setDepth(-2);
-    
-    // Custom redraw function to handle color changes
-    this.radialGlow.redraw = (color) => {
-        this.radialGlow.clear();
-        for (let i = 3; i > 0; i--) {
-            this.radialGlow.fillStyle(color, 0.06 * i);
-            this.radialGlow.fillCircle(width / 2, height / 2, (width * 0.7) * i / 3);
-        }
-    };
-    
-    // Initial color
-    this.radialGlow.redraw(this.neonColors[0]);
-    
-    this.tweens.add({
-      targets: this.radialGlow,
-      alpha: { from: 0.4, to: 0.8 },
-      duration: 2000,
-      yoyo: true,
-      repeat: -1,
-      ease: 'Sine.easeInOut'
-    });
-  }
-  
-  createLightBeams() {
-    const { width, height } = this.scale;
-    
-    // MORE light beams (increased from 6 to 10)
-    this.lightBeams = [];
-    for (let i = 0; i < 10; i++) {
-      const beam = this.add.graphics();
-      beam.setDepth(-1);
-      
-      const angle = (Math.PI * 2 / 10) * i;
-      const length = Math.max(width, height);
-      
-      // Attach redraw function to beam for color updating
-      beam.redraw = (color) => {
-          beam.clear();
-          beam.fillStyle(color, 0.08);
-          beam.beginPath();
-          beam.moveTo(width / 2, height / 2);
-          beam.lineTo(
-            width / 2 + Math.cos(angle) * length,
-            height / 2 + Math.sin(angle) * length
-          );
-          beam.lineTo(
-            width / 2 + Math.cos(angle + 0.4) * length,
-            height / 2 + Math.sin(angle + 0.4) * length
-          );
-          beam.closePath();
-          beam.fillPath();
-      };
-      // Initial draw
-      beam.redraw(Phaser.Utils.Array.GetRandom(this.neonColors));
-      beam.setBlendMode(Phaser.BlendModes.ADD);
-      this.lightBeams.push(beam);
-      
-      this.tweens.add({
-        targets: beam,
-        angle: 360,
-        duration: 20000 + (i * 1500),
-        repeat: -1,
-        ease: 'Linear'
-      });
-    }
-  }
-  
-  createVignette() {
-    const { width, height } = this.scale;
-    const vignette = this.add.graphics();
-    vignette.setDepth(998);
-    
-    vignette.fillGradientStyle(0x000000, 0x000000, 0x000000, 0x000000, 0.5, 0, 0, 0.5);
-    vignette.fillRect(0, 0, width, height);
-    
-    this.tweens.add({
-      targets: vignette,
-      alpha: { from: 0.5, to: 0.7 },
-      duration: 2000,
-      yoyo: true,
-      repeat: -1,
-      ease: 'Sine.easeInOut'
-    });
-  }
-  
-  createScreenBorderGlow() {
-    const { width, height } = this.scale;
-    
-    const initialColor = this.neonColors[0];
-    
-    const topGlow = this.add.rectangle(width / 2, 0, width, 10, initialColor, 0.5);
-    topGlow.setBlendMode(Phaser.BlendModes.ADD);
-    topGlow.setDepth(999);
-    
-    const bottomGlow = this.add.rectangle(width / 2, height, width, 10, initialColor, 0.5);
-    bottomGlow.setBlendMode(Phaser.BlendModes.ADD);
-    bottomGlow.setDepth(999);
-    
-    const leftGlow = this.add.rectangle(0, height / 2, 10, height, initialColor, 0.5);
-    leftGlow.setBlendMode(Phaser.BlendModes.ADD);
-    leftGlow.setDepth(999);
-    
-    const rightGlow = this.add.rectangle(width, height / 2, 10, height, initialColor, 0.5);
-    rightGlow.setBlendMode(Phaser.BlendModes.ADD);
-    rightGlow.setDepth(999);
-    
-    this.borderGlows = [topGlow, bottomGlow, leftGlow, rightGlow];
-    
-    this.borderGlows.forEach((glow, i) => {
-      this.tweens.add({
-        targets: glow,
-        alpha: { from: 0.3, to: 0.7 },
-        duration: 1200 + (i * 150),
-        yoyo: true,
-        repeat: -1,
-        ease: 'Sine.easeInOut'
-      });
-    });
-  }
-  
-  createEqualizer() {
-    const { width, height } = this.scale;
-    this.equalizerBars = [];
-    const barCount = 20;
-    const barWidth = width / barCount;
-    
-    for (let i = 0; i < barCount; i++) {
-        const bar = this.add.rectangle(
-            i * barWidth + barWidth / 2,
-            height,
-            barWidth * 0.8,
-            100,
-            ThemeManager.currentId === 'neonRush' ? 0xffffff : ThemeManager.current.beam,   // v2.2 Block 4
-            0.15
-        );
-        bar.setOrigin(0.5, 1);
-        bar.setBlendMode(Phaser.BlendModes.ADD);
-        this.equalizerBars.push(bar);
-    }
-  }
-  updateEqualizer() {
-    this.equalizerBars.forEach((bar, index) => {
-        // Randomize height based on "music" (simulated)
-        const targetHeight = Phaser.Math.Between(100, 400);
-        
-        this.tweens.add({
-            targets: bar,
-            height: targetHeight,
-            alpha: Phaser.Math.FloatBetween(0.1, 0.3),
-            duration: 100,
-            ease: 'Sine.easeOut',
-            yoyo: true
-        });
-        
-        // Color cycle bars based on position (v2.2 Block 4: NEON RUSH keeps the v1 rainbow;
-        // other themes cycle their own palette so the equalizer re-skins too)
-        let color;
-        if (ThemeManager.currentId === 'neonRush') {
-          const hue = (this.time.now * 0.05 + index * 10) % 360;
-          color = Phaser.Display.Color.HSVToRGB(hue / 360, 1, 1).color;
-        } else {
-          const pal = ThemeManager.current.neon;
-          color = pal[(index + Math.floor(this.time.now / 400)) % pal.length];
-        }
-        bar.setFillStyle(color, bar.alpha);
-    });
-  }
-  createShockwave(x, y, colorOverride = null) {
-      const color = colorOverride !== null ? colorOverride : this.neonColors[this.currentColorIndex];
-      const circle = this.add.circle(x, y, 10, color, 0);
-      circle.setStrokeStyle(10, color);
-      circle.setDepth(100);
-      
-      this.tweens.add({
-          targets: circle,
-          radius: 300,
-          alpha: { from: 1, to: 0 },
-          strokeWidth: { from: 10, to: 0 },
-          duration: 400,
-          ease: 'Cubic.easeOut',
-          onComplete: () => circle.destroy()
-      });
-  }
-  
   createPauseButton() {
-    const { width } = this.scale;
-    
-    // Pause button (top right)
-    this.pauseButton = this.add.circle(width - 40, 40, 25, 0xffffff, 0.8);
-    this.pauseButton.setStrokeStyle(3, 0x000000);
-    this.pauseButton.setInteractive({ useHandCursor: true });
-    this.pauseButton.setDepth(3000); // Increased depth to stay above overlays
-    
-    // Pause icon (two vertical bars)
-    const bar1 = this.add.rectangle(width - 47, 40, 6, 20, 0x000000);
-    bar1.setDepth(3001);
-    const bar2 = this.add.rectangle(width - 33, 40, 6, 20, 0x000000);
-    bar2.setDepth(3001);
-    
-    this.pauseIcon = [bar1, bar2];
-    
-    // Instruction text below button
-    const pauseInstruction = this.add.text(width - 40, 80, 'Press = to\nPause Game', {
-      fontSize: '11px',
-      fontFamily: 'Arial',
-      color: '#ffffff',
-      align: 'center'
-    });
-    pauseInstruction.setOrigin(0.5);
-    pauseInstruction.setDepth(3001);
-    
-    // Hover effect
-    this.pauseButton.on('pointerover', () => {
-      this.tweens.add({
-        targets: this.pauseButton,
-        scale: 1.15,
-        duration: 150,
-        ease: 'Back.easeOut'
-      });
-      this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
-    });
-    
-    this.pauseButton.on('pointerout', () => {
-      this.tweens.add({
-        targets: this.pauseButton,
-        scale: 1,
-        duration: 150,
-        ease: 'Back.easeOut'
-      });
-    });
-    
-    // Click to pause
-    this.pauseButton.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
-      this.togglePause();
-    });
+    this.pauseButton = this._roundButton(this.scale.width - 40, 0xffffff, 'pause', '#ffffff', () => this.togglePause());
+    this.pauseIcon = [-7, 7].map(dx => this.add.rectangle(this.scale.width - 40 + dx, 40, 6, 20, 0x000000).setDepth(3001));
+    this._cornerButtons.push(...this.pauseIcon);
   }
-  
+  /** The ring skips to the next song, the ♫ in it opens the playlist (and pauses). */
   createMusicToggleButton() {
-    const { width } = this.scale;
-    
-    // Music toggle button (to the left of pause button)
-    this.musicToggleButton = this.add.circle(width - 120, 40, 25, 0xffff00, 0.8);
-    this.musicToggleButton.setStrokeStyle(3, 0x000000);
-    this.musicToggleButton.setInteractive({ useHandCursor: true });
-    this.musicToggleButton.setDepth(3000); // Increased depth to stay above overlays
-    
-    // Music note icon
-    const musicNote = this.add.text(width - 120, 40, '♫', {
-      fontSize: '32px',
-      fontFamily: 'Arial',
-      color: '#000000',
-      fontStyle: 'bold'
-    });
-    musicNote.setOrigin(0.5);
-    musicNote.setDepth(3001);
-    
-    // Instruction text below button
-    const instructionText = this.add.text(width - 120, 80, 'Press - to\nchange song', {
-      fontSize: '11px',
-      fontFamily: 'Arial',
-      color: '#ffff00',
-      align: 'center'
-    });
-    instructionText.setOrigin(0.5);
-    instructionText.setDepth(3001);
-    
-    // Hover effect
-    this.musicToggleButton.on('pointerover', () => {
-      this.tweens.add({
-        targets: this.musicToggleButton,
-        scale: 1.15,
-        duration: 150,
-        ease: 'Back.easeOut'
-      });
+    const x = this.scale.width - 120;
+    this.musicToggleButton = this._roundButton(x, 0xffff00, 'songs', '#ffff00', () => this.toggleMusicMode());
+    const note = this.add.text(x, 40, '♫', { fontSize: '32px', fontFamily: 'Arial', color: '#000000', fontStyle: 'bold' }).setOrigin(0.5).setDepth(3001).setInteractive({ useHandCursor: true });
+    note.on('pointerdown', () => {
       this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
-    });
-    
-    this.musicToggleButton.on('pointerout', () => {
-      this.tweens.add({
-        targets: this.musicToggleButton,
-        scale: 1,
-        duration: 150,
-        ease: 'Back.easeOut'
-      });
-    });
-    
-    // Click to toggle music mode
-    this.musicToggleButton.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
-      this.toggleMusicMode();
-    });
-    
-    // Playlist display toggle (click music note icon to show/hide playlist)
-    musicNote.setInteractive({ useHandCursor: true });
-    musicNote.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
-      // Pause game when opening playlist if not already paused
-      if (!this.isPaused) {
-        this.togglePause();
-      }
+      if (!this.isPaused) this.togglePause();
       this.togglePlaylistDisplay();
     });
-    
+    this._cornerButtons.push(note);
     this.playlistDisplayVisible = false;
   }
-  
+  /** A round button in the top right corner; above the menus (3000), and gone once the run is over. */
+  _roundButton(x, colour, label, textColour, onClick) {
+    const button = this.add.circle(x, 40, 25, colour, 0.8).setStrokeStyle(3, 0x000000).setInteractive({ useHandCursor: true }).setDepth(3000);
+    const text = this.add.text(x, 77, label, { fontSize: '14px', fontFamily: 'Arial', fontStyle: 'bold', color: textColour, stroke: '#000000', strokeThickness: 3 }).setOrigin(0.5).setDepth(3001);
+    const grow = (scale) => this.tweens.add({ targets: button, scale, duration: 150, ease: 'Back.easeOut' });
+    button.on('pointerover', () => { grow(1.15); this.sound.play('menu-click', { volume: 0.2 * this._sfx() }); });
+    button.on('pointerout', () => grow(1));
+    button.on('pointerdown', () => { this.sound.play('menu-click', { volume: 0.3 * this._sfx() }); onClick(); });
+    (this._cornerButtons = this._cornerButtons || []).push(button, text);
+    return button;
+  }
+
   toggleMusicMode() {
     if (this.isDying || this._tapTempo) return;
     if (this.isPaused) { this.showPlaylistDisplay(); return; }   // paused: pick one, nothing starts behind the menu
@@ -2237,9 +1263,9 @@ export default class GameScene extends Phaser.Scene {
       const { width } = this.scale;
       
       // Position moved down to 150 to sit below the pause button
-      const container = this.add.container(width, 150);
-      
-      const bg = this.add.rectangle(0, 0, 320, 80, 0x000000, 0.7);
+      const container = this.add.container(width, 150), room = 278;
+
+      const bg = this.add.rectangle(0, 0, room, 70, 0x000000, 0.7);
       bg.setStrokeStyle(2, 0x00ffff);
       bg.setOrigin(1, 0.5);
       
@@ -2249,7 +1275,7 @@ export default class GameScene extends Phaser.Scene {
           displayTitle = displayTitle.substring(0, 27) + '...';
       }
       
-      const titleText = this.add.text(-20, -15, '♪ ' + displayTitle, {
+      const titleText = this.add.text(-14, -14, '♪ ' + displayTitle, {
           fontSize: '20px',
           fontFamily: 'Arial',
           color: '#00ffff',
@@ -2262,11 +1288,12 @@ export default class GameScene extends Phaser.Scene {
           displayArtist = displayArtist.substring(0, 22) + '...';
       }
       
-      const artistText = this.add.text(-20, 15, displayArtist, {
+      const artistText = this.add.text(-14, 14, displayArtist, {
           fontSize: '16px',
           fontFamily: 'Arial',
           color: '#cccccc'
       }).setOrigin(1, 0.5);
+      for (const t of [titleText, artistText]) t.setScale(Math.min(1, (room - 28) / t.width));
       
       container.add([bg, titleText, artistText]);
       container.setDepth(2000);
@@ -2294,7 +1321,7 @@ export default class GameScene extends Phaser.Scene {
       // Slide in
       this.tweens.add({
           targets: container,
-          x: width - 20,
+          x: width - 14,
           duration: 1000,
           ease: 'Power2',
           onComplete: () => {
@@ -2338,7 +1365,7 @@ export default class GameScene extends Phaser.Scene {
     });
     
     // Resume button
-    const resumeButton = this.add.ellipse(width / 2, height * 0.45, 280, 70, 0x00ff00);
+    const resumeButton = this.add.ellipse(width / 2, height * 0.45, 280, 70, 0x00ff00).setSmoothness(96);
     resumeButton.setInteractive({ useHandCursor: true });
     resumeButton.setDepth(1501);
     
@@ -2363,7 +1390,7 @@ export default class GameScene extends Phaser.Scene {
       this.togglePause();
     });
     // Restart button
-    const restartButton = this.add.ellipse(width / 2, height * 0.575, 280, 70, 0x00ffff);
+    const restartButton = this.add.ellipse(width / 2, height * 0.575, 280, 70, 0x00ffff).setSmoothness(96);
     restartButton.setInteractive({ useHandCursor: true });
     restartButton.setDepth(1501);
     
@@ -2389,7 +1416,7 @@ export default class GameScene extends Phaser.Scene {
     });
     
     // Main Menu button
-    const menuButton = this.add.ellipse(width / 2, height * 0.70, 280, 70, 0xff0066);
+    const menuButton = this.add.ellipse(width / 2, height * 0.70, 280, 70, 0xff0066).setSmoothness(96);
     menuButton.setInteractive({ useHandCursor: true });
     menuButton.setDepth(1501);
     
@@ -2682,8 +1709,8 @@ export default class GameScene extends Phaser.Scene {
     this.lowHealthOverlay.setAlpha(0);
     
     // Warning Text
-    this.lowHealthText = this.add.text(width / 2, height * 0.2, '⚠ LOW HEALTH ⚠', {
-        fontSize: '48px',
+    this.lowHealthText = this.add.text(width / 2, 63, '⚠ LOW HEALTH ⚠', {
+        fontSize: '24px',
         fontFamily: 'Impact, Arial',
         color: '#ff0000',
         stroke: '#ffffff',
@@ -2805,8 +1832,10 @@ export default class GameScene extends Phaser.Scene {
       this.cameras.main.flash(500, 255, 0, 0); // Red flash
       this.cameras.main.shake(500, 0.02);
       
+      this.callouts?.clear();
+      this.player.fall();                               // from here on the tweens below move the dancer, not the beat
       const playerSprite = this.player.sprite;
-      const playerGlow = this.player.glow;
+      const playerGlow = this.player.glow, calm = this.stage?.calm;
       
       // Ensure player is on top for the finale
       playerSprite.setDepth(2000);
@@ -2818,8 +1847,7 @@ export default class GameScene extends Phaser.Scene {
           targets: [playerSprite, playerGlow],
           y: playerSprite.y - 150,
           rotation: 0.5,
-          scale: 1.3,
-          tint: 0xff0000,
+          scale: this.player.size * 1.5,
           duration: 1500,
           ease: 'Sine.easeInOut'
       });
@@ -2827,43 +1855,28 @@ export default class GameScene extends Phaser.Scene {
       // --- PHASE 2: Destabilization (1.5s - 3.0s) ---
       // Rapid shaking and flickering to simulate data corruption
       this.time.delayedCall(1500, () => {
-          // Shake side to side violently
-          this.tweens.add({
+          if (!calm) this.tweens.add({
               targets: [playerSprite, playerGlow],
-              x: '+=15', 
+              x: '+=15',
               yoyo: true,
               duration: 50,
-              repeat: 28 // ~1.5 seconds of shaking
+              repeat: 14 // 1.5 seconds of shaking
           });
-          
-          // Flicker visibility
+
+          // Flicker: under three times a second (WCAG 2.3.1)
           this.tweens.add({
               targets: [playerSprite, playerGlow],
-              alpha: 0.3,
+              alpha: 0.35,
               yoyo: true,
-              duration: 80,
-              repeat: 18
+              duration: 180,
+              repeat: 3
           });
       });
       
       // --- PHASE 3: The Shatter (3.0s - 4.0s) ---
       // Explode into particles and vanish
       this.time.delayedCall(3000, () => {
-          // Create explosion particles
-          for (let i = 0; i < 40; i++) {
-              const p = this.add.circle(playerSprite.x, playerSprite.y, Phaser.Math.Between(4, 8), 0xff0000);
-              p.setDepth(2001);
-              
-              this.tweens.add({
-                  targets: p,
-                  x: playerSprite.x + Phaser.Math.Between(-300, 300),
-                  y: playerSprite.y + Phaser.Math.Between(-300, 300),
-                  alpha: 0,
-                  scale: 0,
-                  duration: 1000,
-                  ease: 'Expo.easeOut'
-              });
-          }
+          this.juice?.burst(playerSprite.x, playerSprite.y, 0xff3344, 40, { reach: 420, ms: 1000, size: 0.45, depth: 2001 });
           
           // Collapse into a singularity (shrink to 0 with fast spin)
           this.tweens.add({
@@ -2903,6 +1916,7 @@ export default class GameScene extends Phaser.Scene {
       
       // Play game over sound
       this.sound.play('game-over', { volume: 0.5 * this._sfx() });
+      this._cornerButtons.forEach(b => b.setVisible(false));      // nothing left to pause
       
       // Dark overlay
       const overlay = this.add.rectangle(width / 2, height / 2, width, height, 0x000000, 0.85);
@@ -2962,7 +1976,7 @@ export default class GameScene extends Phaser.Scene {
           });
       }
       
-      const restartButton = this.add.ellipse(width / 2, height * 0.65, 280, 70, 0x00ff00);
+      const restartButton = this.add.ellipse(width / 2, height * 0.65, 280, 70, 0x00ff00).setSmoothness(96);
       restartButton.setInteractive({ useHandCursor: true });
       restartButton.setDepth(2001);
       const restartText = this.add.text(width / 2, height * 0.65, 'TRY AGAIN', {
@@ -2986,7 +2000,7 @@ export default class GameScene extends Phaser.Scene {
       this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
       this.scene.restart();
       });
-      const menuButton = this.add.ellipse(width / 2, height * 0.8, 280, 70, 0xff0066);
+      const menuButton = this.add.ellipse(width / 2, height * 0.8, 280, 70, 0xff0066).setSmoothness(96);
       menuButton.setInteractive({ useHandCursor: true });
       menuButton.setDepth(2001);
       const menuText = this.add.text(width / 2, height * 0.8, 'MAIN MENU', {
@@ -3039,7 +2053,7 @@ export default class GameScene extends Phaser.Scene {
           repeat: -1
       });
       
-      let playerName = 'PLAYER';
+      let playerName = store.get('shuffleRushPlayerName') || 'PLAYER';
       const nameDisplay = this.add.text(rightX, height * 0.52, playerName, {
           fontSize: '32px',
           fontFamily: 'Impact, Arial',
@@ -3131,7 +2145,8 @@ export default class GameScene extends Phaser.Scene {
               const val = inputElement.value.toUpperCase().substring(0, 10).trim();
               playerName = val === '' ? 'PLAYER' : val;
               nameDisplay.setText(playerName);
-              
+              if (val) store.set('shuffleRushPlayerName', playerName);
+
               // Cleanup
               if (document.body.contains(inputElement)) {
                   document.body.removeChild(inputElement);
@@ -3202,67 +2217,10 @@ export default class GameScene extends Phaser.Scene {
 }
 
 celebrateHighScore() {
-      const { width, height } = this.scale;
-      
-      // SCREEN SHAKE
-      this.cameras.main.shake(800, 0.015);
-      
-      // CONFETTI EXPLOSION
-      this.createConfetti();
-      
-      // "NEW HIGH SCORE!" text explosion
-      const celebrationText = this.add.text(
-          width / 2,
-          height * 0.25,
-          '★ NEW HIGH SCORE! ★',
-          {
-              fontSize: '64px',
-              fontFamily: 'Impact, Arial',
-              color: '#ffff00',
-              stroke: '#ff0000',
-              strokeThickness: 6,
-              shadow: {
-                  offsetX: 0,
-                  offsetY: 0,
-                  color: '#ffff00',
-                  blur: 20,
-                  fill: true
-              }
-          }
-      );
-      celebrationText.setOrigin(0.5);
-      celebrationText.setScale(0);
-      celebrationText.setDepth(1500);
-      
-      // Text animation
-      this.tweens.add({
-          targets: celebrationText,
-          scale: 1.3,
-          duration: 400,
-          ease: 'Back.easeOut',
-          onComplete: () => {
-              // Pulse effect
-              this.tweens.add({
-                  targets: celebrationText,
-                  scale: { from: 1.3, to: 1.5 },
-                  duration: 400,
-                  yoyo: true,
-                  repeat: 2,
-                  onComplete: () => {
-                      // Fade out
-                      this.tweens.add({
-                          targets: celebrationText,
-                          alpha: 0,
-                          y: celebrationText.y - 50,
-                          duration: 600,
-                          ease: 'Cubic.easeIn',
-                          onComplete: () => celebrationText.destroy()
-                      });
-                  }
-              });
-          }
-      });
-      
+      this.cameras.main.shake(500, 0.008);              // was 0.8 s at twice this: the next notes were a blur
+      this.showFeedback('★ NEW HIGH SCORE! ★', 0xffee33, true);
+      this.stage?.confetti(this.scale.width / 2, this.scale.height * 0.3);
+            
       // Flash effect with bright colors
       this.cameras.main.flash(300, 255, 255, 0);
   }
@@ -3271,116 +2229,14 @@ celebrateHighScore() {
       const tempo = this._raiseTempo();
       if (!tempo) return;
       
-      // Visual feedback
-      const { width, height } = this.scale;
-      const bpmText = this.add.text(
-        width / 2,
-        height * 0.3,
-        `${tempo.doubleTime ? 'DOUBLE TIME!' : 'SPEED UP!'}\n${tempo.bpm} BPM`,
-        {
-          fontSize: '64px',
-          fontFamily: 'Impact, Arial',
-          color: '#00ffff', // Cyan for speed
-          stroke: '#000000',
-          strokeThickness: 6,
-          align: 'center',
-          shadow: { color: '#00ffff', blur: 10, fill: true }
-        }
-      );
-      bpmText.setOrigin(0.5);
-      bpmText.setAlpha(0);
-      bpmText.setDepth(2000);
-      
-      this.tweens.add({
-        targets: bpmText,
-        alpha: 1,
-        scale: { from: 0.5, to: 1.2 },
-        angle: { from: -5, to: 5 },
-        duration: 400,
-        ease: 'Back.easeOut',
-        yoyo: true,
-        hold: 800,
-        onComplete: () => bpmText.destroy()
-      });
-      
+      this.showFeedback(`${tempo.doubleTime ? 'DOUBLE TIME' : 'SPEED UP'}!  ${tempo.bpm} BPM`, 0x66ffff, true);
+            
       // Sound effect visual (Screen flash)
       this.cameras.main.flash(200, 0, 255, 255);
   }
   _saveHighScore() {
     if (this.score > store.int('shuffleRushHighScore')) store.set('shuffleRushHighScore', this.score);
   }
-  createConfetti() {
-      const { width, height } = this.scale;
-      const confettiColors = [
-          0xff0066, // Hot Pink
-          0x00ffff, // Cyan
-          0xffff00, // Yellow
-          0xff00ff, // Magenta
-          0x00ff00, // Green
-          0xff9900  // Orange
-      ];
-      
-      // Create 100 confetti pieces
-      for (let i = 0; i < 100; i++) {
-          const startX = width / 2 + Phaser.Math.Between(-200, 200);
-          const startY = height * 0.3;
-          
-          const confetti = this.add.rectangle(
-              startX,
-              startY,
-              Phaser.Math.Between(8, 15),
-              Phaser.Math.Between(8, 15),
-              Phaser.Utils.Array.GetRandom(confettiColors)
-          );
-          confetti.setDepth(1400);
-          confetti.setRotation(Phaser.Math.FloatBetween(0, Math.PI * 2));
-          
-          // Explosion outward then fall down
-          const angle = Phaser.Math.FloatBetween(0, Math.PI * 2);
-          const velocity = Phaser.Math.Between(200, 500);
-          const targetX = startX + Math.cos(angle) * velocity;
-          const targetY = height + 100;
-          
-          // Outward explosion
-          this.tweens.add({
-              targets: confetti,
-              x: targetX,
-              y: startY + Math.sin(angle) * velocity * 0.5,
-              rotation: Phaser.Math.FloatBetween(-Math.PI * 4, Math.PI * 4),
-              duration: Phaser.Math.Between(600, 1000),
-              ease: 'Cubic.easeOut',
-              onComplete: () => {
-                  // Fall down with gravity
-                  this.tweens.add({
-                      targets: confetti,
-                      y: targetY,
-                      rotation: confetti.rotation + Phaser.Math.FloatBetween(-Math.PI * 2, Math.PI * 2),
-                      duration: Phaser.Math.Between(1500, 2500),
-                      ease: 'Cubic.easeIn',
-                      onComplete: () => confetti.destroy()
-                  });
-                  
-                  // Side-to-side drift while falling
-                  this.tweens.add({
-                      targets: confetti,
-                      x: confetti.x + Phaser.Math.Between(-150, 150),
-                      duration: Phaser.Math.Between(1000, 2000),
-                      ease: 'Sine.easeInOut',
-                      yoyo: true
-                  });
-              }
-          });
-          
-          // Fade out
-          this.tweens.add({
-              targets: confetti,
-              alpha: 0,
-              duration: Phaser.Math.Between(2500, 3500),
-              delay: 500
-          });
-      }
-  }
-  
   // ── v2.2: replay recording, ghost race, leaderboard submit ──────────────────────
   _currentRules() { return rulesHash({ timingMode: this.registry.get('timingMode') || 'normal', noFail: !!this.registry.get('noFail') }); }
 
@@ -3448,10 +2304,16 @@ celebrateHighScore() {
       .catch(e => console.warn('leaderboard: submit failed', e));
   }
 
-  update() {
+  update(time, delta) {
     this._updateChartSpawns();
     this._renderMarkers();
     this._updateGhost();
+    if (this.isPaused || !this.stage) return;
+    const slow = this.tweens.timeScale;                // hit-stop
+    this.stage.update(delta, slow * (this.isDying ? 0.35 : 1));
+    const beat = this._songBeat();
+    this.player?.update(delta * slow, beat); this.enemy?.update(delta * slow, beat);
+    this.callouts.update(delta);
   }
 
   // ── v2.3: charts (see Charts.js) ─────────────────────────────────────────────────
@@ -3544,7 +2406,7 @@ celebrateHighScore() {
     // what the player HEARD: the song position minus the calibration offset
     if (!rec.tap(songMs - (this.rhythmSystem.userLatencyMs || 0), lane, key)) return;
     const { height } = this.scale;
-    this.createShockwave(this.laneConfig[lane].x, height * 0.85, this.laneConfig[lane].color);
+    this.stage?.shockwave(this.laneConfig[lane].x, height * 0.85, this.laneConfig[lane].color); this.stage?.flashLane(lane);
     if (!this._recText || !this._recText.active) {
       this._recText = this.add.text(20, 100, '', { fontSize: '18px', fontFamily: 'Arial Black, Arial, sans-serif', color: '#ff6688', stroke: '#000000', strokeThickness: 4 }).setDepth(3000);
     }

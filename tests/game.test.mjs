@@ -25,10 +25,10 @@ function scene(over = {}) {
     destroy() { this.destroyed = true; }, setRate(r) { this.rate = r; }, once(_, fn) { this._done = fn; } }; return x; };
   Object.assign(s, { sys: { isActive: () => true }, add: any, tweens: any, cameras: any, physics: any, input: any, events: any, scene: { isActive: () => true }, scale: { width: 1024, height: 768 }, registry: { get: () => undefined }, cache: { audio: { exists: k => k !== 'missing' } },
     time: { delayedCall: (ms, fn) => { const j = { ms, fn, remove() { this.gone = true; } }; timers.push(j); return j; }, addEvent: () => any },
-    sound: { add: sound, play: (k) => played.push('sfx:' + k) }, _sfx: () => 1, juice: any, replay: null, powerups: null, player: any, enemy: { health: 1e9, takeDamage() {}, dance() {}, setComboIntensity() {}, heal() {} }, scoreText: any, comboText: any, feverText: any, enemyCountText: any, pauseMenuElements: null,
+    sound: { add: sound, play: (k) => played.push('sfx:' + k) }, _sfx: () => 1, juice: any, replay: null, powerups: null, player: any, enemy: { health: 1e9, takeDamage() {}, dance() {}, setComboIntensity() {}, heal() {} }, scoreText: any, comboText: any, enemyCountText: any, stage: any, callouts: any, pauseMenuElements: null,
     rhythmSystem: { bpm: 120, userLatencyMs: 0, get beatInterval() { return 60000 / this.bpm; }, now: () => 100, nowMs: () => 100000, setBPM(b) { this.bpm = b; }, syncToPhaserSound(...a) { this.synced = a; }, start() {}, stop() {} },
     chartMode: 'off', chartRun: null, chartIndex: [], isMobile: false, beatMarkers: [], beatCount: 0, nextSpawnBeat: 0, score: 0, combo: 0, totalHits: 0, totalMisses: 0, enemiesDefeated: 0, currentBPM: 120, songRate: 1, subdivide: 1, _gridReady: true, timingScale: 1, isDying: false, isPaused: false, _bestBefore: 0,
-    detectedBPMs: new Map(), playlist: [], laneConfig: [0, 1, 2].map(i => ({ x: i, color: 0, keys: ['A'] })), showNowPlaying() {}, showPauseMenu() {}, hidePauseMenu() {}, createShockwave() {}, showFeedback: (x) => said.push(x) }, over);
+    detectedBPMs: new Map(), playlist: [], laneConfig: [0, 1, 2].map(i => ({ x: i, color: 0, keys: ['A'] })), showNowPlaying() {}, showPauseMenu() {}, hidePauseMenu() {}, showFeedback: (x) => said.push(x) }, over);
   return Object.assign(s, { timers, played, said });
 }
 const note = (s, dt = 0) => { const m = { sprite: any, targetTime: 100000 + dt, travelTime: 1000, spawnY: 0, targetY: 1, requiredKey: 'A', laneX: 0, laneColor: 0, hit: false }; s.beatMarkers.push(m); return m; };

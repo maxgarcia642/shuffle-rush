@@ -100,8 +100,8 @@ console.log('── whole runs on a virtual clock: does each note land on the so
         pause() { this._pos = this.seek; this.isPlaying = false; this.isPaused = true; }, resume() { this._at = now / 1000; this.isPlaying = true; this.isPaused = false; }, stop() {}, destroy() {}
       };
       const s = Object.create(GameScene.prototype);
-      Object.assign(s, { sys: any, add: any, tweens: any, cameras: any, physics: any, time: any, sound: any, registry: { get: () => undefined }, scale: { width: 1024, height: 768 }, player: any, enemy: any, comboText: any, feverText: any,
-        juice: any, backdrop: any, isMobile: mobile, beatMarkers: [], beatCount: 0, nextSpawnBeat: 0, chartMode: 'off', chartRun: null, combo: 0, currentBPM: 120, songRate: 1, subdivide: 1, _gridReady: true, currentTrack: track, currentTrackKey: 'x', timingScale: 1,
+      Object.assign(s, { sys: any, add: any, tweens: any, cameras: any, physics: any, time: any, sound: any, registry: { get: () => undefined }, scale: { width: 1024, height: 768 }, player: any, enemy: any, comboText: any,
+        juice: any, backdrop: any, stage: any, callouts: any, isMobile: mobile, beatMarkers: [], beatCount: 0, nextSpawnBeat: 0, chartMode: 'off', chartRun: null, combo: 0, currentBPM: 120, songRate: 1, subdivide: 1, _gridReady: true, currentTrack: track, currentTrackKey: 'x', timingScale: 1,
         laneConfig: [0, 1, 2].map(i => ({ x: i, color: 0, keys: ['A'] })), showFeedback() {}, _stageBeat() {}, showPauseMenu() {}, hidePauseMenu() {}, detectedBPMs: new Map(), slow: 1 });
       s.powerups = { travelScale: () => s.slow, windowScale: () => 1 };
       // a note placed in double time belongs to the half-beat, even if the run has slowed to whole beats when it lands

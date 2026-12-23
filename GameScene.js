@@ -2164,7 +2164,7 @@ export default class GameScene extends Phaser.Scene {
    */
   async playSpecificTrack(track) {
     const token = (this._trackToken = {});
-    const current = () => token === this._trackToken && !!this.sys && this.sys.isActive();
+    const current = () => token === this._trackToken;  // a newer song, or leaving the scene, makes it false
     this._dropTrack();
     this._clearMarkers();                              // the old song's notes would be off the new beat
     this.currentTrackKey = track.key;
@@ -2215,7 +2215,7 @@ export default class GameScene extends Phaser.Scene {
   }
 
   playRandomTrack() {
-    if (this.isDying || !this.sys || !this.sys.isActive()) return;
+    if (this.isDying) return;                          // (no isActive() here: the first song starts from create(), before that is true)
     const ready = this.playlist.filter(t => this.cache.audio.exists(t.key));
     let choices = ready.filter(t => t.key !== this.currentTrackKey);
     if (!choices.length) choices = ready;              // a one-song playlist plays its song again (it used to fall silent)

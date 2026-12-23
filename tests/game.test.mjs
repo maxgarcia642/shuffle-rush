@@ -4,6 +4,8 @@ let pass = 0, fail = 0;
 function t(name, cond, detail = '') {
   if (cond) { pass++; console.log(`  ✓ ${name}`); } else { fail++; console.log(`  ✗ ${name} ${detail}`); }
 }
+/** What Phaser answers while create() runs. */
+const CREATING = { isActive: () => false };
 const wait = (ms) => new Promise(r => setTimeout(r, ms));
 const say = console.log, warn = console.warn;
 const quiet = async (fn) => { console.log = console.warn = () => {}; try { return await fn(); } finally { console.log = say; console.warn = warn; } };
@@ -53,6 +55,15 @@ await quiet(async () => {
   const none = scene({ playlist: [{ key: 'missing', title: 'M', artist: '-' }] }); none.playRandomTrack(); none.timers.at(-1).fn(); none.timers.at(-1).fn();
   console.log = say;
   t('no music at all: says so once, keeps looking, notes still come', none.said.length === 1 && none.timers.length === 3 && none._gridReady === true, JSON.stringify(none.said));
+});
+
+await quiet(async () => {
+  const s = scene({ sys: CREATING, playlist: [{ key: 'first', title: 'First', artist: '-' }] });
+  s.playRandomTrack(); s.sys = { isActive: () => true }; await wait(20);
+  console.log = say; t('the first song starts from create(), before Phaser calls the scene active', s.played.join() === 'first' && s.songGrid && s.songGrid.bpm === 128, s.played.join()); console.log = () => {};
+  const gone = scene({ playlist: [] }); grids.late = { bpm: 99, offset: 0, ms: 30 };
+  gone.playSpecificTrack({ key: 'late', title: 'L', artist: '-' }); gone._trackToken = null; gone._dropTrack(); await wait(60);
+  console.log = say; t('leaving the scene while a song is being analysed: nothing happens afterwards', gone.songGrid === null && gone.currentTrack === null);
 });
 
 say('── tempo in the run ──');

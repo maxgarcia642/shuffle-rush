@@ -182,10 +182,8 @@ export default class MenuScene extends Phaser.Scene {
     const { width, height } = this.scale;
     
     // Dynamic color-changing background (iPod commercial style)
-    // Block 4: palette comes from the active theme (neonRush.menuColors is the
-    // shipped Hot Pink/Green/Orange/Blue/Magenta set — default look unchanged).
     ThemeManager.init(this.registry);
-    this.colors = ThemeManager.current.menuColors.map(c => ({ ...c }));
+    this.colors = ThemeManager.menuPalette();
     this.currentColorIndex = 0;
     
     // Vibrant gradient background (iPod style with energy)
@@ -258,7 +256,7 @@ export default class MenuScene extends Phaser.Scene {
     // Title hover effect
     this.title.on('pointerover', () => {
         this.tweens.add({ targets: this.title, scale: 1.15, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     this.title.on('pointerout', () => {
         this.tweens.add({ targets: this.title, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -289,7 +287,7 @@ export default class MenuScene extends Phaser.Scene {
     this.tagline.setInteractive();
     this.tagline.on('pointerover', () => {
         this.tweens.add({ targets: this.tagline, scale: 1.15, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     this.tagline.on('pointerout', () => {
         this.tweens.add({ targets: this.tagline, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -334,7 +332,7 @@ export default class MenuScene extends Phaser.Scene {
         duration: 150,
         ease: 'Back.easeOut'
       });
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     buttonBg.on('pointerout', () => {
       this.tweens.add({
@@ -344,7 +342,7 @@ export default class MenuScene extends Phaser.Scene {
       });
     });
     buttonBg.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
       this.cameras.main.fadeOut(400, 255, 0, 102); // Fade to pink
       
       // Fade out music when starting game
@@ -393,7 +391,7 @@ export default class MenuScene extends Phaser.Scene {
     });
     
     creditsButton.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
       this.cameras.main.fadeOut(400, 255, 0, 102);
       this.time.delayedCall(400, () => {
         this.scene.start('CreditsScene');
@@ -439,7 +437,7 @@ export default class MenuScene extends Phaser.Scene {
     this.statsText.on('pointerover', () => {
         if (this.statsPulse) this.statsPulse.pause();
         this.tweens.add({ targets: this.statsText, scale: 1.2, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     this.statsText.on('pointerout', () => {
         this.tweens.add({ 
@@ -471,13 +469,15 @@ export default class MenuScene extends Phaser.Scene {
     this.instructions.setInteractive();
     this.instructions.on('pointerover', () => {
         this.tweens.add({ targets: this.instructions, scale: 1.15, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     this.instructions.on('pointerout', () => {
         this.tweens.add({ targets: this.instructions, scale: 1, duration: 150, ease: 'Back.easeOut' });
     });
     // DANCER LAB Button (Bottom Left) - Redesigned Hexagon
-    this.createHexButton(150, height - 70, 'DANCER\nLAB', 0x00ffff, () => {
+    // Positions are where v1 VISIBLY drew these hexes (its polygon maths rendered them
+    // 60×70 px up-left of the nominal point — see createHexButton). Layout unchanged.
+    this.createHexButton(90, height - 140, 'DANCER\nLAB', 0x00ffff, () => {
       this.cameras.main.fadeOut(400, 0, 255, 255);
       this.time.delayedCall(400, () => {
         this.scene.start('ImageUploadScene');
@@ -485,7 +485,7 @@ export default class MenuScene extends Phaser.Scene {
     });
     
     // SETTINGS Button (next to Dancer Lab) — v2
-    this.createHexButton(300, height - 70, 'SET\nTINGS', 0xb967ff, () => {
+    this.createHexButton(240, height - 140, 'SET\nTINGS', 0xb967ff, () => {
       this.cameras.main.fadeOut(400, 185, 103, 255);
       this.time.delayedCall(400, () => {
         this.scene.start('SettingsScene');
@@ -506,11 +506,16 @@ export default class MenuScene extends Phaser.Scene {
     // Hexagon dimensions
     const hexRadius = 70;
     const hexPoints = [];
+    // v2.1 fix: Phaser Polygon points are relative to the shape's TOP-LEFT, not its centre.
+    // v1 passed centred points, so every hex rendered 60×70 px up-left of (x, y) while its
+    // bounds/label/hit-area maths assumed (x, y). Points now span 0..width/0..height, so the
+    // hexagon is drawn centred on (x, y) and the same points serve as the hit area.
+    const hexHalfW = Math.cos(Math.PI / 6) * hexRadius;   // 60.62
     for (let i = 0; i < 6; i++) {
       const angle = (Math.PI / 3) * i - Math.PI / 2;
       hexPoints.push({
-        x: Math.cos(angle) * hexRadius,
-        y: Math.sin(angle) * hexRadius
+        x: Math.cos(angle) * hexRadius + hexHalfW,
+        y: Math.sin(angle) * hexRadius + hexRadius
       });
     }
     
@@ -532,6 +537,7 @@ export default class MenuScene extends Phaser.Scene {
     const bg = this.add.polygon(x, y, hexPoints, 0x000000, 0.8);
     bg.setStrokeStyle(4, color, 1);
     bg.setDepth(10);
+    // Hit area = the same top-left-relative points (Phaser tests hit areas in local space).
     bg.setInteractive(new Phaser.Geom.Polygon(hexPoints), Phaser.Geom.Polygon.Contains);
     bg.input.cursor = 'pointer';
     
@@ -539,11 +545,9 @@ export default class MenuScene extends Phaser.Scene {
     accent.setScale(0.85);
     accent.setDepth(10);
     
-    // Offset for Dancer Lab specifically
-    const offsetX = (label === 'DANCER\nLAB') ? -55 : 0;
-    const offsetY = (label === 'DANCER\nLAB') ? -70 : 0;
-    
-    const text = this.add.text(x + offsetX, y + offsetY, label, {
+    // (v1 offset the DANCER LAB label by -55/-70 to chase the mis-rendered hex; with the
+    // polygon now drawn at (x, y) every label is simply centred on its hexagon.)
+    const text = this.add.text(x, y, label, {
       fontSize: (label === 'DANCER\nLAB') ? '28px' : '20px',
       fontFamily: 'Impact, sans-serif',
       color: '#' + color.toString(16).padStart(6, '0'),
@@ -560,7 +564,7 @@ export default class MenuScene extends Phaser.Scene {
       bg.setFillStyle(color, 0.3);
       bg.setStrokeStyle(5, 0xffffff, 1);
       text.setColor('#ffffff');
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     
     bg.on('pointerout', () => {
@@ -572,7 +576,7 @@ export default class MenuScene extends Phaser.Scene {
     });
     
     bg.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
       callback();
     });
   }
@@ -626,7 +630,7 @@ export default class MenuScene extends Phaser.Scene {
       bg.setFillStyle(color, 0.3);
       bg.setStrokeStyle(5, 0xffffff, 1);
       text.setColor('#ffffff');
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     
     bg.on('pointerout', () => {
@@ -638,7 +642,7 @@ export default class MenuScene extends Phaser.Scene {
     });
     
     bg.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
       this.showLeaderboard();
     });
   }
@@ -664,7 +668,7 @@ export default class MenuScene extends Phaser.Scene {
     
     title.on('pointerover', () => {
         this.tweens.add({ targets: title, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.3 });
+        this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     title.on('pointerout', () => {
         this.tweens.add({ targets: title, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -763,11 +767,11 @@ export default class MenuScene extends Phaser.Scene {
     
     closeBtn.on('pointerover', () => {
         closeBtn.setScale(1.1);
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     closeBtn.on('pointerout', () => closeBtn.setScale(1));
     closeBtn.on('pointerdown', () => {
-        this.sound.play('menu-click', { volume: 0.3 });
+        this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
         // Clean up all listeners
         this.input.off('wheel', onWheel);
         this.input.off('pointermove', onPointerMove);
@@ -786,11 +790,11 @@ export default class MenuScene extends Phaser.Scene {
 
     clearBtn.on('pointerover', () => {
         clearBtn.setScale(1.1);
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     clearBtn.on('pointerout', () => clearBtn.setScale(1));
     clearBtn.on('pointerdown', () => {
-        this.sound.play('menu-click', { volume: 0.3 });
+        this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
         
         if (!confirmClear) {
             confirmClear = true;
@@ -1518,7 +1522,7 @@ export default class MenuScene extends Phaser.Scene {
       bg.setFillStyle(color, 0.2);
       bg.setStrokeStyle(4, 0xffffff, 1);
       text.setColor('#ffffff');
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     
     bg.on('pointerout', () => {
@@ -1531,7 +1535,7 @@ export default class MenuScene extends Phaser.Scene {
     
     bg.on('pointerdown', (pointer) => {
       pointer.event.stopPropagation();
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     
     // Use pointerup for better mobile compatibility

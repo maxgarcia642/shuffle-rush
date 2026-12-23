@@ -1,7 +1,190 @@
-# SHUFFLE RUSH v2 — Recode Notes (Fable Pass)
+# SHUFFLE RUSH v2.3.0 — Recode Notes (Claude, Dec 7, 2026: server-checked online board, chart mode, three bug fixes)
+
+v2.3.0 does R2–R4 of the v4 finishing pass: the online board, server-side score checking and the chart groundwork. It also covers the parts of R1 a workspace can do. Each line below names the check that proves it. Real devices, Safari and Firefox are still open; see "honest limits".
+
+## v2.3 — what changed
+| Area | What it does now | Files | Proof |
+|---|---|---|---|
+| Server-checked scores (R3) | Online scores are written only by the Supabase Edge Function **submit-score**. It checks the player's session, allows 5 runs a minute, re-adds the run from its replay with the game's own rules and inserts with the project's secret key. That key lives in the function's environment and never reaches a browser. The rules file, `ScoreRules.js`, is the same file in the browser and on the server. A run the rules reject stays on the device and is never queued for retry. | `ScoreRules.js` (new), `supabase/functions/submit-score/` (new), `supabase/config.toml` (new), `LeaderboardService.js` | unit tests (400 simulated honest runs pass; 20 kinds of forgery rejected); `tests/function_handler.test.mjs`; `tests/deno_function.test.mjs`; `tests/supabase_adapter.test.mjs`; H1; G10 |
+| Database v2.3 | The browser can only read scores, and can't read `user_id`. The replay size check now measures JSON text. Replays are kept for the top 100 only. The script is safe to run twice and upgrades a v2.2 install. | `docs/leaderboard.sql` | `tests/leaderboard_sql.test.mjs`, incl. the upgrade path |
+| DOUBLE DOWN in replays | Each DOUBLE DOWN pick-up is written into the replay (`fx: [[ms,'D']]`), so the server can tell real doubled points from invented ones. | `GameScene.js`, `LeaderboardService.js` | H1 |
+| Kill-count fix | Hits during the 500 ms before the next enemy appears no longer count as extra defeats. | `GameScene.js` | H2 |
+| Calibration fix | The calibration offset now changes judgment; since v2.1 it had cancelled itself out. | `GameScene.js` | H3 |
+| Chart mode (R4, groundwork) | Settings → MORE → **CHARTS**: OFF (random notes, the default) · PLAY SAVED · RECORD. In RECORD, you tap along to a song and each song is saved as its chart, snapped to the detected beat grid. In PLAY SAVED, a song with a chart uses it and loops until the run ends; its scores go to a per-song local board, `chart:<song>`. The browser console has `ShuffleRushCharts.list/get/download/import/remove`. | `Charts.js` (new), `GameScene.js`, `SettingsScene.js`, `main.js` | unit tests (format, recorder, spawner); H4, H5, H6 |
+| Live project | Supabase project **Shuffle Rush** (`ytspdwpkwusgynjetnap`, us-east-1, free plan) was created in Max's org on 7 Dec. The v2.3 schema is applied as migration `shuffle_rush_leaderboard_v2_3`, and `submit-score` v1 is deployed with verify_jwt on. `LeaderboardConfig.js` points at the project; the URL and publishable key are public by design. **One switch is left: anonymous sign-ins.** Until it's on, the game reads Auth's public settings, makes no sign-in attempt, shows ONLINE BOARD: **COMING SOON** and queues runs, which go up once it's on. | `LeaderboardConfig.js` | Live, on the real project:
+- the browser preflight to the function → 204 with CORS;
+- no session → 401, and the publishable key as Bearer → 401;
+- a valid JWT that isn't a player → our code asks Auth → 401;
+- the top 10 is readable, `user_id` gives 42501 and a direct insert gives 42501;
+- the Postgres privileges are as designed, and Supabase's security advisor reports **0 findings**.
+
+Locally: G11, and 2 new contract checks for the COMING SOON path. |
+
+New registry key, persisted in the settings bundle: `chartMode` ('off' | 'play' | 'record'). The rest of the registry contract is unchanged. `index.html` is unchanged, and there are no new CDN imports.
+
+## v2.3 — decisions made while coding, and why
+- **An Edge Function, not a SQL function, does the checking.** A SQL function would also work, but the rules would then exist twice: once in JavaScript for the game and once in PL/pgSQL. With the Edge Function, one JavaScript file serves both, and a test fails if the two copies ever differ. It also matches the R3 spec in the hand-off prompt.
+- **The function keeps `verify_jwt = true` and also asks Auth who the caller is.** Only signed-in players get past the platform's check. Asking Auth as well means a deleted player can't keep posting. The secret key goes on the `apikey` header only: the new keys aren't JWTs, and a Bearer secret is rejected.
+- **What the check can prove.** It re-adds every point:
+  - PERFECT is worth 200, GOOD 150 and HIT 100, doubled only inside the 12 s after a recorded DOUBLE DOWN.
+  - Each DOUBLE DOWN needs its own earlier defeat.
+  - ENEMIES must fall between the fewest and the most defeats those hits allow. Two simulations with the shortest and longest plausible respawn delay give the bounds; a test shows a longer delay never yields more defeats.
+  - Hits can't outpace one marker per beat at 300 BPM.
+
+  It **cannot** catch a replay forged to obey every rule, such as a perfect bot. The notes are random on the player's device, so no server knows which notes fell.
+- **Replays are stored for the top 100 only.** Ghosts race the top, and this keeps the free 500 MB database small. Placings below 100 are stored without a replay.
+- **Chart boards stay on the device.** The server only knows the endless rules, and a chart can be denser than five notes a second. In PLAY SAVED a charted song loops, so one board means one song. A run that mixes songs goes to `chart:mixed`.
+- **RECORD gives no score.** It saves when a song ends, when you switch songs or when you leave the run. Taps are snapped to sixteenths only when the beat grid is known, and are stored minus the calibration offset, so a chart sounds right to the player who recorded it.
+- **Runs longer than 9,000 judgments are kept on the device.** Above that cap, a replay can't be checked. That is about 50–75 minutes of hard play; v2.2's cap was 6,000.
+
+## v2.3 — found, fixed
+1. **The v2.2 database refused long runs.** The size check measured uncompressed jsonb: a 6,000-judgment replay is 131 KB of JSON but 343 KB as jsonb, over the 256 KB cap. Anything over about 4,500 judgments would have failed to post. Found by a size probe in real Postgres (PGlite) before any live use. The check now measures JSON text (512 KB cap), and a full 9,000-judgment replay fits.
+2. **Defeats were over-counted (a v1 bug).** For 500 ms after a defeat, the old enemy stays on screen with 0 HP. Every hit in that window ran the "defeated" code again: an extra ENEMIES count, an extra +10 BPM and an extra power-up roll. The next enemy also got the HP of a later one. Found while modelling enemy fights for the score check. Hits in the gap still score but no longer deal damage.
+3. **Calibration did nothing (since v2.1).** v2.1 anchored markers to the scheduled beat and subtracted the calibration offset there. `Conductor.nowMs()` subtracts it as well, so the two cancelled out. Found while working out the clock maths for chart timing. Markers now sit on the raw audio clock, and H3 shows that a press on the raw beat is judged 120 ms early with a 120 ms offset.
+4. **The browser test hid real 422 answers as a game error.** The first full run failed G10 on one console line: `Failed to load resource … 422`. Chromium writes that line itself for every refused request; here it came from the deliberately forged score. G10 now ignores exactly that line. The game logs nothing extra.
+## v2.3 — how it was tested
+- `node tests/run.mjs` → **128/128**. This includes 400 seeded honest runs: 30 s to 8 min, every timing mode, NO-FAIL, phone speed, pauses and respawn delays that lag. All of them pass the score check. It also covers a 60-minute run and a run where every defeat drops a DOUBLE DOWN. 20 kinds of forgery are rejected, each with the right reason. Drift guards fail if `GameScene.js`, `Powerups.js` or `Conductor.js` stop matching `ScoreRules.js`.
+- `node tests/function_handler.test.mjs` → **22/22**. Every answer the function gives: preflight, 401/405/413/400/422/429/500/502/201, top-100 replay keeping, and a byte-identical rules copy.
+- `DENO_BIN=… node tests/deno_function.test.mjs` → **7/7**. This runs the real `index.ts` under Deno 2.9.6 against a fake backend: it type-checks, serves, accepts an honest run, rejects a forgery with 422 and needs a session.
+- `node tests/supabase_adapter.test.mjs` → **21/21**. The real supabase-js 2.119.2, then a fake gateway, then the real handler. It checks:
+  - the browser sends only the publishable key and its session token;
+  - the function stores the run as the player Auth names;
+  - the secret key never appears in a browser request;
+  - a tampered score gets a final 422;
+  - the 6th run in a minute is queued, not lost.
+- `node tests/leaderboard_sql.test.mjs` → **21/21**, in real PostgreSQL. It checks that the browser can't write or read `user_id`, the function can, a full replay fits, and the upgrade from v2.2 works.
+- `runtime-test/` → **67/67** in headless Chromium. Group H covers:
+  - real play passes the score check;
+  - the kill guard, calibration and charts (record → play);
+  - the CHARTS setting.
+
+  G10 now runs the real game against the real function handler.
+
+## v2.3 — honest limits
+- **Not run here:** a GPU browser, Safari or Firefox engines, a real phone, or the real song and dancer assets. This workspace has only Chromium, and Playwright's browser downloads are blocked. That is still R1 of the finishing pass.
+- **A forged replay that obeys every rule still passes.** See "decisions" above. Supabase recommends CAPTCHA on anonymous sign-ins; the game doesn't send a CAPTCHA token yet.
+- **Anonymous sign-ins are off until you switch them on.** Go to supabase.com/dashboard/project/ytspdwpkwusgynjetnap/auth/providers, turn on "Allow anonymous sign-ins" and press Save. Then run `SB_URL=https://ytspdwpkwusgynjetnap.supabase.co SB_KEY=sb_publishable_… node tests/live_check.mjs`. That is the one live round trip not yet run: sign-in, honest run 201, forged run 422, direct insert refused, top 10 and ghost. Everything up to Auth is proven live. The insert path is proven with the real handler under Deno and Node.
+- **Live finding:** the platform's `verify_jwt` did *not* stop requests that carried no session or only the publishable key; the function's own check refused them. Keep that check if you ever edit `handler.js`.
+- **The free plan pauses a project after a week without activity.** The game then falls back to local mode, and restoring the project is one click in the dashboard. With Maxfolio and Keystone paused, this is your one active project; the free plan allows two.
+- **Charts are groundwork.** There is tap-to-record, the console helper and per-song local boards. There is no editor screen and charts don't go online. A chart recorded on one device sounds right with that device's calibration.
+
+---
+
+# SHUFFLE RUSH v2.2.0 — Recode Notes (Claude, Nov 24, 2026: leaderboard, safety, gallery, search, budget)
+
+v2.2.0 does most of the v2.2 work that SUPERPROMPT v3 had handed to Cursor, and tests it the same way v2.1.1 was tested: in real headless Chromium. Each line below names the check that proves it.
+
+## v2.2 — what changed
+| Area | What it does now | Files | Proof |
+|---|---|---|---|
+| Leaderboard + ghost race (v3 Block 7) | Every named run goes to a local top 10 with its replay. The next run races your best as a ghost, shown as a line under the score with AHEAD/BEHIND. An optional online board (Supabase) uses anonymous sign-in, an offline queue and a fallback to local mode. | `LeaderboardService.js` (new), `LeaderboardConfig.js` (new), `GameScene.js`, `docs/leaderboard.sql` (new) | unit tests; `tests/supabase_adapter.test.mjs` 13/13; `tests/leaderboard_sql.test.mjs` 12/12; G1, G3, G3b, G10 |
+| Flash safety + reduced motion | Camera flashes are capped at 3 per second (WCAG 2.3.1), and pure-red flashes are lightened. The REDUCED MOTION setting (which starts from the OS choice) turns off flashes and shake. | `SafetyFX.js` (new), `GameScene.js`, `main.js` | unit tests; G2 |
+| Upload protection | The browser is asked to keep site data after the first stored upload. Settings shows STORAGE status; tapping it asks the browser (Firefox shows a prompt). iPhone users get a tip to add the game to the Home Screen. | `MediaLibrary.js`, `SettingsScene.js` | G4 |
+| Video gallery (v3 Block 3) | Settings → MORE ▶ → VIDEO GALLERY has thumbnails, USE and a two-tap DELETE. The game plays the video you picked. | `SettingsScene.js`, `GameScene.js` | G5 |
+| Re-theming (v3 Block 4) | Non-default themes re-skin the lanes, target zones, equalizer and the layers built before the theme applied. NEON RUSH is unchanged. | `GameScene.js` | G7 |
+| Search (v3 Block 5) | A real text box over the canvas in the playlist overlay (`;`) and in the Dancer Lab. Typing never fires game keys. | `DomInput.js` (new), `GameScene.js`, `ImageUploadScene.js` | G8, G8b |
+| Performance budget (v3 Block P) | PARTICLES FULL = v1 exactly. LOW = halftone spacing 56 and half the sparkles. OFF = one static layer with no ambient tweens. | `GameScene.js` | G6: 567 / 300 / 0 dots, with fewer objects and tweens at each step |
+| Hardening (v3 Block 9, part) | Five restarts leave no stray `<video>`/`<input>`. Empty, .exe and oversized files are refused with a reason. A corrupt MP3 or broken MP4 is rejected without a crash. | — | G9 |
+| Settings page 2 | "MORE ▶" holds MOTION · GHOST RACE · VIDEO IN USE · STORAGE · ONLINE BOARD, plus the gallery and a LEADERBOARD view. Page 1 is untouched. | `SettingsScene.js` | G4, G10 |
+
+New registry keys, persisted in the settings bundle: `reducedMotion`, `ghostMode`, `selectedVideoKey`. Everything else in the v2.1.1 registry contract is unchanged. `index.html` is unchanged.
+
+## v2.2 — decisions made while coding, and why
+- **The board is 'endless', not per song.** A run chains random tracks (`playRandomTrack` on 'complete'), so one run isn't one song. If chart mode arrives, its boards would be `chart:<songKey>`.
+- **The ghost is a score race on the play clock.** Markers are random every run, so a ghost can't replay the same notes. Events are `[ms, lane, P|G|H|M, scoreAfter]`, with pauses removed. A rules hash (timing mode + NO-FAIL) stops you racing a run made under easier or harder rules.
+- **The video gallery is in Settings, not the Dancer Lab.** Settings already owns video upload, and the 3.7k-line Dancer Lab carries more risk.
+- **supabase-js is loaded by dynamic import of a pinned esm.sh URL** (2.119.2), not through an import-map entry. `index.html` stays untouched, which keeps the Rosebud merge simple, and nothing extra loads in local mode.
+- **`LeaderboardConfig.js` is committed with `null`.** This replaces v3's git-ignored `supabase_config.js`: there's no 404 in local mode, and the publishable key is public by design. Secret and service_role keys are refused in code.
+- **Display names are 2–16 characters with a small ROT13-encoded blocklist.** Short words are whole-word only, so names like Grape, Nazir, Torpedo and Essex pass.
+
+## v2.2 — found by running, fixed
+1. **Clicking the playlist search box closed the playlist.** Phaser also listens for mouse presses on `window`, so a click on the DOM box was hit-tested against the playlist backdrop underneath. `DomInput` now stops pointer events at the box. Found by G8.
+2. **The equalizer kept its rainbow in every theme.** `updateEqualizer` recolours the bars every beat, overwriting the theme colour. Non-default themes now cycle their own palette. Found by G7.
+3. **Every Dancer Lab visit left two invisible file-upload boxes on the page (a v1 bug).** The Lab's clean-up was written as a `shutdown()` method, but Phaser 3 never calls a scene method by that name, and the method's `super.shutdown()` would have thrown if it ever ran. The boxes sat over the next screen, where a click in those spots could open a file picker. The clean-up now runs on the scene's shutdown event. Found by G9.
+
+Found by review, fixed: the scene instance is reused across restarts, so the "run already submitted" flag and the ghost text are now reset at the start of each run.
+
+## v2.2 — how it was tested
+- `node tests/run.mjs` → **74/74** (46 from v2.1.1 + 28 new).
+- `node tests/supabase_adapter.test.mjs` → **13/13**. This uses the real `@supabase/supabase-js` 2.119.2 against a fake Supabase server. It checks:
+  - one anonymous sign-up, then session reuse;
+  - the publishable key on `apikey`;
+  - the session token on inserts;
+  - top-10 and ghost query shapes;
+  - the offline queue and its flush.
+- `node tests/leaderboard_sql.test.mjs` → **12/12**. This runs `docs/leaderboard.sql` in real PostgreSQL (PGlite, WebAssembly) inside an imitation of Supabase's auth. It checks that:
+  - anyone can read, but anon users can't insert;
+  - a player can't spoof another player's `user_id` or forge `created_at`;
+  - nobody can update or delete;
+  - the checks on name length, score range and replay size hold.
+- `runtime-test/` → **67/67** in headless Chromium: the 48 v2.1.1 checks plus group G. See `runtime-test/RUNTIME_REPORT.md`.
+
+## v2.2 — honest limits
+- **Same test limits as v2.1.1:** placeholder assets, software rendering, no GPU, no Safari or Firefox, no real phone. Rosebud's install gate and the finishing pass (`SUPERPROMPT_1_FINISHING_PASS_ShuffleRush_v4.txt`) cover that.
+- **The online board has never met a live Supabase project.** The client library and the SQL are real; the server was faked. A point to check first, live: supabase-js 2.119.2 sends `Authorization: Bearer sb_publishable_…` on the anonymous sign-up. Supabase's migration guide warns about new keys in a Bearer header.
+- **Row-level security stops spoofing, not fake scores.** A replay-checking Edge Function is the next step before advertising an online board.
+- **`persist()` is a request, not a guarantee.** Safari decides by its own rules. A Home Screen web app is exempt from Safari's 7-day cleanup but keeps its own storage, separate from Safari's.
+- **The flash cap covers camera flashes,** which are the full-screen ones. It is not a frame-by-frame photosensitivity analysis. Run one on real hardware before launch.
+- **Not done:** chart groundwork (v3 Block 8, stretch).
+
+---
+
+# SHUFFLE RUSH v2.1.1 — Recode Notes (Fable Pass 3: BROWSER-VERIFIED)
+**Date:** 2026-10-07 · **What changed since v2.1:** the whole game was booted and PLAYED in real headless Chromium (Playwright) by a 48-check harness, and the seven defects that only a real run could expose were fixed. 48/48 PASS. Report + screenshots + harness: `runtime-test/`.
+
+## v2.1.1 — how it was tested (so you can judge the claims)
+- Real Chromium (Playwright's headless build), vendored Phaser 3.70.0 ESM + locally bundled lz-string/gifuct-js (the CDN URLs are remapped in a TEST-ONLY copy of `index.html`; the shipped `index.html` is untouched).
+- 45 generated placeholder assets under the game's exact filenames: solid-colour PNGs, short WAVs for SFX, and 14-second 128-BPM click tracks with a 0.25 s first-beat offset for the six songs — so the REAL in-browser BeatDetector had a known right answer.
+- The harness drives the game like a player: real mouse clicks (menu hex, Settings pills), real keyboard presses (on-time and 150 ms late), real touch taps on an iPhone-emulated viewport, page reloads (IndexedDB), a pre-seeded legacy localStorage profile (migration), pause/resume, 4× CPU throttle, a real webm video (VideoActor bg + guest), calibration clicks, 5× scene restarts.
+- Renderer note: headless Chromium has no GPU. WebGL (SwiftShader) runs the GameScene at ~1–2 fps, so the static-scene screenshots use WebGL (the real look) while the timing-sensitive groups run on Phaser's Canvas renderer at ~35 fps via a test-only `?forceCanvas=1` shim. The shipped game is unchanged (`Phaser.AUTO`).
+
+## v2.1.1 — the seven defects found ONLY by running (all fixed, each now guarded by a check)
+| # | File | Defect | How it showed up | Guard |
+|---|---|---|---|---|
+| 1 | `Juice.js` | `import Phaser from 'phaser'` sat INSIDE the JSDoc block → `Phaser is not defined` on the first hit burst (would have crashed every real run; Node's parser and my import audit both accepted it) | C10 crash | C10 |
+| 2 | `MenuScene.js` | Phaser Polygon points are relative to the shape's TOP-LEFT; v1 passed centred points, so every hexagon rendered 60×70 px up-left of `(x, y)` — the hit area / label / bounds maths assumed `(x, y)`. DANCER LAB only responded in part of its visible shape; the new SETTINGS label floated outside its hex | pixel scan vs. nominal centre | A7a (stroke pixels centred on x=240 / x=90), A7 (real click on the centre routes), A7b (click outside does NOT) |
+| 3 | `GameScene.js` | The Conductor (raw `setInterval`/`setTimeout`) was never destroyed on scene shutdown: beats kept firing into stopped scenes (TypeErrors on a destroyed camera) and every `scene.restart()` stacked another conductor — measured 2.3 → 3.9 → 6.6 → 7.0 beats/s | 130 errors after leaving a run; restart probe | C15 (beat rate stays ≈2.1/s across 3 restarts; 0 errors after stop) |
+| 4 | `GameScene.js` | NO-FAIL skipped the 1-HP miss penalty but not the every-10th-miss COUNTER ATTACK (−5 HP) | HP 40 → 35 under NO-FAIL | C7 |
+| 5 | `GameScene.js` | Markers targeted "spawn moment + travel" instead of the SCHEDULED beat, so landings were off-grid by the beat callback's jitter → now anchored to the Conductor's `atTime` (travel = 2 beats → lands exactly on a beat) | grid-offset measurement | C16 (every marker's target ≡ a grid beat, 0 ms) |
+| 6 | `GameScene.js` | VIDEO GUEST panel (top-right) overlapped the song-info panel | screenshot 06 | screenshot 06 (now bottom-right, clear of enemy/lanes/instructions) |
+| 7 | `MediaPipeline.js` | `.webm` is in the AUDIO extension list and that check ran before the video check → a `video/webm` upload went down the audio path | F1 `valid:false` | F1 |
+
+## v2.1.1 — claims that were "yours to smoke-test" and are now PROVEN in-browser
+Boot + hydrate lines, 0 errors · all 45 asset paths load · menu renders · Settings: 12 GlassUI rows over a live Backdrop, THEME/BACKDROP re-skin live, pills respond to real clicks · settings AND a 1.2 MB custom track survive a page reload (IndexedDB write-through verified in IDB before reload) · legacy localStorage migrates once, never twice · REAL `OfflineAudioContext` detection on the playing track → 128 BPM / 0.255 s and the live grid follows · marker motion driven by the audio clock with zero tweens · on-time AND late (+150 ms) keyboard hits register · untouched markers are swept as misses; HP drains by default, not under NO-FAIL · pause freezes markers, resume shifts targets by the pause length (no jump), beats resume · powerups (window ×1.4, orb drop, shield absorbs one miss) · juice + hitstop restore; SFX volume routed · hit registers under 4× CPU throttle · TIMING=relaxed accepts a 350 ms-early hit · 5× restart leaves no orphan `<video>`/`<input>` · a real webm becomes a live CanvasTexture, video bg + guest panel come up from the stored blob · calibration → 40 ms persisted · Credits + Dancer Lab boot · iPhone emulation: isMobile, 1.4× speed, a real touch tap in the lane scores.
+
+## v2.1.1 — honest limits of THIS verification
+- Placeholder assets: real dancer art, real songs and real SFX were not loaded here (filenames and loaders were). Rosebud's Phase 2 gate (`ROSEBUD_PROMPT_ShuffleRush.md`) is the first run with the real assets and the live esm.sh/jsdelivr import map, so it stays a gate.
+- Software rendering only: no real GPU, no real phone, no Safari/Firefox. WebGL-only effects (`fillGradientStyle`) were rendered in the WebGL screenshots but all timing checks ran on the Canvas renderer.
+- Measured but NOT changed: the GameScene keeps ~570 permanently-tweened halftone circles + 50 tweened particles + 8 speaker-ring Graphics alive (v1 design). JS was 97% idle in a CPU profile, so it is not a CPU problem on this machine, but it is the first place to look if a low-end phone stutters — `particleDensity` is the natural lever (Cursor block).
+- Rosebud's own `index.html` machinery (ChatManager, ImageGenerator, ProgressLogger, OGP) was not loaded in the test copy.
+
+---
+
+# SHUFFLE RUSH v2.1 — Recode Notes (Fable Pass 2: audit + visuals + feel)
 **Date:** 2026-07-22 · **Basis:** full Rosebud export (16 files read, 3 large scenes mapped + targeted-read) + roadmap research + 65-repo Grok flatten (cwilso/metronome pattern, gifuct-js, AudioStore, idb-keyval verified in source)
 
-## What this pass delivers
+## v2.1 — what this second pass changed (on top of everything below)
+Driven by the full-chat audit + the two research passes (Oct 2026). Every edit anchor-asserted; 46/46 tests.
+
+| Change | Why (audit finding) | Where |
+|---|---|---|
+| **Conductor-driven marker rendering** — markers are positioned every frame from the audio clock; the fall tween is gone | Visuals and judgment used two clocks; under frame drops the circle trailed the true window | `GameScene._renderMarkers()` via `ConductorMath.markerProgress` |
+| **Symmetric late window** — misses are swept at −300ms (scaled) instead of the tween's `onComplete` | **Real feel bug found:** v1 destroyed the marker the instant it reached the line, so a *late* hit was impossible (only early hits counted) | `GameScene._renderMarkers()` |
+| **Pause fix** — markers are time-shifted by the pause length and the beat grid re-anchors to the track on resume | The Web Audio clock keeps running during pause; without this every marker would jump on resume | `togglePause()` |
+| **{bpm, offset} cache** — replays re-apply the first-beat offset | v2 cached bpm only; the second play of a song sat off-phase | `playSpecificTrack()` |
+| **TIMING mode** relaxed ×1.3 / normal / strict ×0.7 and **NO-FAIL** | Research: adjustable judge + no-fail are the two highest-value accessibility hooks in the genre | registry `timingMode`, `noFail` |
+| **SFX volume routed** on 93 `sound.play` calls across 4 scenes | v2 wired music volume only | all scenes |
+| **Backdrop.js** — aurora / vector / metro / off animated themed backgrounds (pure Graphics, no assets) | "more backgrounds, gradients, animations, smoothness" | `Backdrop.js`, registry `backdropStyle` |
+| **GlassUI.js** — Frutiger-gloss buttons/panels/steppers | "visuals too": Settings was plain text | `GlassUI.js`, `SettingsScene.js` |
+| **SettingsScene rebuilt** on GlassUI over a live Backdrop; theme/backdrop changes re-skin instantly | in-game customization that looks like the game | `SettingsScene.js` |
+| **Menu + Credits palettes derive from the theme** | themes previously stopped at GameScene | `ThemeManager.menuPalette()` |
+| Halftone dots + beat-ring tints themed | last hardcoded colors in GameScene | `GameScene` |
+
+**Audit verdict on v2's own code:** the only defects found were the two above (cache + late window) plus the pause/clock interaction, all fixed here. Registry contract unchanged (3 keys added: `timingMode`, `noFail`, `backdropStyle`).
+
+**Still honest limits (as written for v2.1; superseded by the v2.1.1 browser run above):** Cursor blocks 3 (Dancer-Lab video gallery), 5 (search UI wiring) and 7 (leaderboard/ghosts — planned on InstantDB then, on Supabase since 2026-11-24) remain deferred by design.
+
+## What the v2 pass delivered
 The five pillars of the expansion request, in dependency order:
 1. **Timing foundation (P0)** — audio-clock Conductor replaces the drifting Phaser-timer heartbeat
 2. **Crash-proof media** — IndexedDB persistence (the "lost on refresh" fix) + validated pipelines for **images, GIFs, any audio, and now VIDEO** (looping, with sound)
@@ -35,17 +218,17 @@ The five pillars of the expansion request, in dependency order:
 - **Every GameScene/MenuScene edit was anchor-asserted** against the real file text — 17/17 anchors found exactly once (or exactly twice where expected).
 
 ## HONEST LIMITS — read before shipping
-- **No browser runtime test was possible here** (no browser in this environment). Syntax + logic are verified; Phaser runtime behavior, autoplay, and IDB need your local/Rosebud boot. First checks: console shows "SHUFFLE RUSH v2 boot complete"; a refresh KEEPS uploaded tracks/dancers; Settings opens; a custom MP3 shows a BPM and beats feel on-grid.
-- **Marker visuals vs judgment:** marker fall is still a Phaser tween while judgment is audio-clock. Under heavy frame drops the circle can lag the true window slightly — judgment is now HONEST, visuals may trail. Cursor block: drive marker y from conductor time in `update()`.
-- **Cached-BPM replays** don't re-apply offset (only fresh detection does). Cursor block: cache `{bpm, offset}` instead of bpm.
+- ~~No browser runtime test was possible here~~ → **SUPERSEDED in v2.1.1:** booted and played in real headless Chromium, 48/48 (see top of this file and `runtime-test/`). The first checks on Rosebud stay the same: boot line; a refresh KEEPS uploaded tracks/dancers; Settings opens; a custom MP3 shows a BPM and beats feel on-grid.
+- ~~Marker visuals vs judgment~~ → **RESOLVED in v2.1** (markers are positioned from the conductor clock in `update()`, zero tweens) and **PROVEN in v2.1.1** (C4, C16).
+- ~~Cached-BPM replays don't re-apply offset~~ → **RESOLVED in v2.1** (`detectedBPMs` caches `{bpm, offset}`; replay re-syncs) and exercised in v2.1.1 (D4).
 - **Video:** sound requires one user tap (browser policy); iOS file input quirks handled the same way the Dancer Lab does (no accept attr on iOS); very large videos depend on device memory.
 - **Private browsing** can block IndexedDB — MediaLibrary degrades to session-only and says so.
 
 ## CURSOR BLOCKS (deferred by design — for the next superprompt)
-1. Dancer Lab video gallery UI (list/preview/delete customVideos; today Settings holds upload + latest-video selection)
-2. Deep re-theming of every effect generator (halftone, energy waves, equalizer, shooting stars still use v1 hardcoded colors — ThemeManager currently feeds neon/lanes/actors)
-3. SearchIndex wiring into the Dancer Lab + playlist galleries (module ready, UI not built)
-4. InstantDB leaderboard + async ghost battles (per roadmap; keep local high score as fallback)
-5. Per-SFX volume routing through `sfxVol` (music volume is wired; SFX calls still hardcode volumes)
-6. Marker-position-from-conductor rendering (see limits)
+1. ~~Video gallery UI~~ — DONE in v2.2.0 (in Settings → MORE ▶), proven G5
+2. ~~Deep re-theming~~ — DONE in v2.2.0, proven G7
+3. ~~SearchIndex wiring~~ — DONE in v2.2.0 (playlist + Dancer Lab), proven G8/G8b
+4. ~~Leaderboard + async ghost battles~~ — DONE in v2.2.0 (local + guarded Supabase adapter; live project still to verify)
+5. ~~Per-SFX volume routing~~ — DONE in v2.1 (93 calls routed), proven C10
+6. ~~Marker-position-from-conductor rendering~~ — DONE in v2.1, proven C4/C16
 7. Chart format (FNF-style JSON) + tap-to-record editor groundwork

@@ -9,9 +9,12 @@ import Juice from './Juice.js';
 import PowerupManager from './Powerups.js';
 import MediaLibrary from './MediaLibrary.js';
 import VideoActor from './VideoActor.js';
+import Backdrop from './Backdrop.js';
+import Leaderboard, { ReplayRecorder, rulesHash } from './LeaderboardService.js';
+import { installCameraSafety } from './SafetyFX.js';
 import { search } from './SearchIndex.js';
-import LeaderboardService, { ReplayRecorder } from './LeaderboardService.js';
-import { validateChart, sortNotes, spawnCursor, ChartRecorder } from './ChartFormat.js';
+import { createOverlayInput } from './DomInput.js';
+import { ChartRecorder, ChartSpawner, chartBoard, chartKvKey, validateChart, CHART_INDEX_KEY, CHART_LIMITS } from './Charts.js';
 export default class GameScene extends Phaser.Scene {
   constructor() {
     super({ key: 'GameScene' });
@@ -167,6 +170,9 @@ export default class GameScene extends Phaser.Scene {
   }
   create() {
     const { width, height } = this.scale;
+    // v2.2: every camera flash/shake in this scene goes through the WCAG 2.3.1 limiter
+    // and the REDUCED MOTION setting (patched per scene; scenes restart often).
+    installCameraSafety(this, this.registry);
     
     // Detect mobile device for difficulty adjustment
     this.isMobile = !this.sys.game.device.os.desktop;
@@ -183,6 +189,17 @@ export default class GameScene extends Phaser.Scene {
     // Track current BPM and enemy count for endless mode
     this.currentBPM = 120;
     this.enemiesDefeated = 0;
+    this._enemyRespawning = false;   // v2.3: true for the 500 ms between a defeat and the next enemy
+    // v2.3 charts — 'off': random markers (default) · 'play': a saved chart drives the markers ·
+    // 'record': tap along to a song to make its chart. chartRun: null = looking for this song's
+    // chart (no random markers meanwhile) · false = none, random markers · object = playing one.
+    this.chartMode = this.registry.get('chartMode') || 'off';
+    this.chartRun = null;
+    this.chartRecorder = null;
+    this.chartIndex = [];
+    this.runBoard = 'endless';
+    this._chartSongsUsed = new Set();
+    this.events.once('shutdown', () => this._saveChartRecording());
     this.isPaused = false;
     this.highScoreCelebrated = false; // Track if we've celebrated this session
 
@@ -191,16 +208,22 @@ export default class GameScene extends Phaser.Scene {
         this.sound.stopAll();
     });
     
-    // Y2K RAVE MAXIMALIST PALETTE — Block 4: theme-driven. The theme must be
-    // live BEFORE any effect generator runs, since they all sample neonColors
-    // (or theme fields) at creation time.
-    ThemeManager.init(this.registry);
-    const theme = ThemeManager.current;
-    this.neonColors = theme.neon.slice();
+    // Y2K RAVE MAXIMALIST PALETTE
+    this.neonColors = [
+      0xff00ff, // Magenta
+      0x00ffff, // Cyan
+      0xccff00, // Lime
+      0xff3300, // Neon Red/Orange
+      0x9d00ff, // Purple
+      0xffffff  // White
+    ];
     this.currentColorIndex = 0;
+    // v2.2 Block 4: theme the layers built before the main applyToGameScene call below
+    // (speaker rings, geometric chaos). NEON RUSH keeps the v1 palette for them.
+    if (ThemeManager.currentId !== 'neonRush') ThemeManager.applyToGameScene(this);
     
-    // 1. VOID BACKGROUND (themed; neonRush = near-black, shipped feel)
-    this.add.rectangle(width / 2, height / 2, width, height, theme.bgBottom).setDepth(-100);
+    // 1. BLACK VOID BACKGROUND
+    this.add.rectangle(width / 2, height / 2, width, height, 0x000000).setDepth(-100);
     
     // 2. HALFTONE DOT GRID
     this.createHalftoneGrid();
@@ -211,8 +234,8 @@ export default class GameScene extends Phaser.Scene {
     // 4. GEOMETRIC CHAOS (Arrows, Triangles)
     this.createGeometricChaos();
     
-    // Center glow (keeping for depth but tweaking) — themed (neonRush glow = the old magenta)
-    this.centerGlow = this.add.circle(width / 2, height / 2, width * 0.4, theme.glow, 0.1);
+    // Center glow (keeping for depth but tweaking)
+    this.centerGlow = this.add.circle(width / 2, height / 2, width * 0.4, 0xff00ff, 0.1);
     this.centerGlow.setBlendMode(Phaser.BlendModes.ADD);
     this.centerGlow.setDepth(-10);
     
@@ -232,25 +255,35 @@ export default class GameScene extends Phaser.Scene {
     });
     
     // Simple rhythm system - 120 BPM (Initialize BEFORE particle effects that use it)
+    if (this.rhythmSystem) this.rhythmSystem.destroy();   // v2.1: never leave a previous conductor alive
     this.rhythmSystem = new RhythmSystem(this, 120);
-    // ── v2 systems: juice, powerups, video layers (theme initialized above) ──
+    // ── v2 systems: theme, juice, powerups, video layers ──
+    ThemeManager.init(this.registry);
     this.juice = new Juice(this);
     this.juice.startFloaters();
     this.powerups = new PowerupManager(this, {
-      onApply: (id, def) => this.showFeedback(def.label + '!', def.color)
+      onApply: (id, def) => {
+        this.showFeedback(def.label + '!', def.color);
+        if (id === 'double_down') this._recordFx('D');   // v2.3: the score check needs DOUBLE DOWN moments
+      }
     });
-    // NOTE: ThemeManager.applyToGameScene() runs LATER in create(), after
-    // laneConfig and the player/enemy exist — here it would be a no-op on
-    // all three (neonColors was already themed above).
+    ThemeManager.applyToGameScene(this);
+    // v2.1 accessibility + feel settings
+    const tm = this.registry.get('timingMode');
+    this.timingScale = ({ relaxed: 1.3, normal: 1, strict: 0.7 })[tm] || 1;
+    this.noFail = this.registry.get('noFail') === true;
+    this._sfx = () => ((this.registry.get('sfxVol') ?? 0.5) / 0.5);
+    this.backdrop = Backdrop.create(this, this.registry.get('backdropStyle'));
     this._setupVideoLayers();
     this.events.once('shutdown', () => {
+      // v2.1 fix: the Conductor runs on raw setInterval/setTimeout (not Phaser timers), so it
+      // MUST be destroyed here — otherwise it keeps emitting beats into a stopped scene
+      // (TypeErrors) and every scene.restart() stacks another conductor (beats multiply).
+      this.rhythmSystem?.destroy();
       this.juice?.destroy();
+      this.backdrop?.destroy();
       this.videoBg?.destroy();
       this.videoGuest?.destroy();
-      this._removePlaylistSearchInput();
-      // Block 9: the Conductor runs on setInterval, not the Phaser clock —
-      // without destroy() its scheduler keeps firing after the scene dies.
-      this.rhythmSystem?.destroy();
     });
     
     // Add radial gradient overlay
@@ -297,7 +330,7 @@ export default class GameScene extends Phaser.Scene {
     this.scoreText.setInteractive({ useHandCursor: true });
     this.scoreText.on('pointerover', () => {
         this.tweens.add({ targets: this.scoreText, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
     });
     this.scoreText.on('pointerout', () => {
         this.tweens.add({ targets: this.scoreText, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -312,7 +345,7 @@ export default class GameScene extends Phaser.Scene {
     this.instructionsText.setInteractive({ useHandCursor: true });
     this.instructionsText.on('pointerover', () => {
         this.tweens.add({ targets: this.instructionsText, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
     });
     this.instructionsText.on('pointerout', () => {
         this.tweens.add({ targets: this.instructionsText, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -330,7 +363,7 @@ export default class GameScene extends Phaser.Scene {
     this.enemyCountText.setInteractive({ useHandCursor: true });
     this.enemyCountText.on('pointerover', () => {
         this.tweens.add({ targets: this.enemyCountText, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
     });
     this.enemyCountText.on('pointerout', () => {
         this.tweens.add({ targets: this.enemyCountText, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -346,7 +379,7 @@ export default class GameScene extends Phaser.Scene {
     shortcutsHint.setInteractive({ useHandCursor: true });
     shortcutsHint.on('pointerover', () => {
         this.tweens.add({ targets: shortcutsHint, alpha: 1, scale: 1.05, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
     });
     shortcutsHint.on('pointerout', () => {
         this.tweens.add({ targets: shortcutsHint, alpha: 0.7, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -495,11 +528,10 @@ export default class GameScene extends Phaser.Scene {
             keys: ['8', '9', '0', 'I', 'O', 'P', 'J', 'K', 'L', 'N', 'M', 'RIGHT'] 
         }  // Right - Yellow
     ];
-    
-    // Theme the lane colors (and player/enemy tints) NOW — laneConfig and the
-    // actors finally exist, and the target zones below sample lane.color at
-    // creation time.
-    ThemeManager.applyToGameScene(this);
+    // v2.2 Block 4: lanes (and so markers/target zones) follow the theme; NEON RUSH keeps v1's cyan/magenta/yellow.
+    if (ThemeManager.currentId !== 'neonRush') {
+      this.laneConfig.forEach((lane, i) => { const c = ThemeManager.current.lanes[i]; if (c != null) lane.color = c; });
+    }
     
     this.targetZones = [];
     
@@ -524,37 +556,8 @@ export default class GameScene extends Phaser.Scene {
     this.targetZone = this.targetZones[1]; 
     this.detectedBPMs = new Map(); // Cache for track BPMs
     this.rhythmSystem.start();
-    this.rhythmSystem.on('beat', () => this.onBeat());
-    
-    // Block 7: leaderboard (local always; InstantDB only if configured) and
-    // the per-run input-replay recorder that powers future ghost battles.
-    LeaderboardService.configure(); // async, guarded — no-ops without config
-    this.replayRecorder = new ReplayRecorder(() => this.rhythmSystem.nowMs());
-    this.replayRecorder.start();
-    
-    // Block 8 (groundwork): chart mode + tap-to-record dev tool.
-    // F9 toggles recording (play a track, tap along); stopping exports the
-    // chart JSON to console + download. window.ShuffleRushChart.load(json)
-    // switches spawning to the authored notes (random generator = default).
-    this.chart = null;
-    this.chartNoteIndex = 0;
-    this.chartRecorder = null;
-    this.input.keyboard?.on('keydown-F9', () => {
-      if (this.chartRecorder?.active) {
-        this.chartRecorder.stop();
-        this.chartRecorder.export();
-        this.showFeedback('CHART EXPORTED (console + download)', 0x00ff99);
-        this.chartRecorder = null;
-      } else {
-        this.chartRecorder = new ChartRecorder({ bpm: this.currentBPM, title: this.currentTrackKey || 'untitled' });
-        this.chartRecorder.start();
-        this.showFeedback('CHART RECORDING — F9 TO EXPORT', 0x00ff99);
-      }
-    });
-    window.ShuffleRushChart = {
-      load: (chart) => this.loadChart(chart),
-      unload: () => { this.chart = null; this.chartNoteIndex = 0; console.log('chart unloaded — random generator active'); }
-    };
+    this.rhythmSystem.on('beat', (info) => this.onBeat(info));
+    this._startReplayAndGhost();
     
     // Music Playlist System - Setup and start music AFTER rhythm system is initialized
     this.setupMusicPlaylist();
@@ -571,7 +574,11 @@ export default class GameScene extends Phaser.Scene {
     this.showFeedback(`${newBPM} BPM DETECTED`, 0x00ffff);
   }
 
-  onBeat() {
+  onBeat(info) {
+    // v2.3 fix: the RAW audio-clock time of the beat. v2.1–v2.2 subtracted the calibration offset
+    // here as well as in Conductor.nowMs(), so the two cancelled and calibration changed nothing.
+    // Marker targets are raw audio times; judgment compares them with nowMs() = raw − offset.
+    this._lastBeatAtMs = info && typeof info.atTime === 'number' ? info.atTime * 1000 : null;
     const { width, height } = this.scale;
     
     // 1. Camera Beat Punch (Zoom effect)
@@ -587,6 +594,7 @@ export default class GameScene extends Phaser.Scene {
     // Pulse Speaker Rings on Beat
     this.pulseSpeakerRings();
     this.juice?.onBeat();
+    this.backdrop?.onBeat();
     
     // Scramble Geometric Chaos
     this.scrambleGeometricChaos();
@@ -601,9 +609,8 @@ export default class GameScene extends Phaser.Scene {
     
     this.beatCount++;
     
-    // Block 8: in chart mode the authored notes[] drive spawning (see
-    // _updateChartSpawns) — the random generator stands down.
-    if (this.chart) return;
+    // v2.3: while recording a chart, or playing one (or still looking for it), no random markers
+    if (this.chartMode === 'record' || (this.chartMode === 'play' && this.chartRun !== false)) return;
     
     // Dynamic Spawn Logic: vary the gap between beats
     if (this.nextSpawnBeat === undefined) this.nextSpawnBeat = 0;
@@ -646,19 +653,27 @@ export default class GameScene extends Phaser.Scene {
     
     this.lastSelectedKey = selectedKey;
     this.lastLaneIdx = laneIdx;
-    this._spawnMarker(laneIdx, selectedKey);
+    
+    // Mobile devices get faster falling circles for increased difficulty (1.4x speed)
+    // Desktop uses standard speed (tapping is easier than typing)
+    const speedMultiplier = this.isMobile ? 1.4 : 2.0;
+    const travelTime = this.rhythmSystem.beatInterval * speedMultiplier * (this.powerups ? this.powerups.travelScale() : 1);
+    
+    // v2.1: anchor the marker to the conductor's SCHEDULED beat time (not the moment the
+    // beat callback happened to run), so with travelTime = N beats it lands exactly on a beat.
+    const rawNow = this.rhythmSystem.now() * 1000;
+    const anchorMs = (this._lastBeatAtMs != null && Math.abs(this._lastBeatAtMs - rawNow) < 150) ? this._lastBeatAtMs : rawNow;
+    this._spawnMarker(laneIdx, selectedKey, anchorMs + travelTime, travelTime);
   }
-  
+
   /**
-   * Build one falling marker (extracted so the random generator and chart
-   * mode share the exact same construction — Block 8).
-   * opts.targetTime overrides the default nowMs()+travelTime hit moment.
+   * One falling marker (v2.3: shared by the random generator and charts).
+   * targetTime = RAW audio-clock ms when its note sounds; judgment compares it with nowMs().
    */
-  _spawnMarker(laneIdx, selectedKey, opts = {}) {
+  _spawnMarker(laneIdx, selectedKey, targetTime, travelTime) {
     const { height } = this.scale;
     const lane = this.laneConfig[laneIdx];
     if (!lane) return null;
-    
     const isFever = this.feverMode;
     const markerColor = isFever ? 0xffffff : lane.color; // White in fever, or lane color
     
@@ -683,16 +698,10 @@ export default class GameScene extends Phaser.Scene {
     }).setOrigin(0.5);
     
     markerContainer.add([circle, text]);
-    
-    // Mobile devices get faster falling circles for increased difficulty (1.4x speed)
-    // Desktop uses standard speed (tapping is easier than typing)
-    const speedMultiplier = this.isMobile ? 1.4 : 2.0;
-    const travelTime = this.rhythmSystem.beatInterval * speedMultiplier * (this.powerups ? this.powerups.travelScale() : 1);
-    
     const markerData = {
       sprite: markerContainer,
-      targetTime: opts.targetTime !== undefined ? opts.targetTime : this.rhythmSystem.nowMs() + travelTime,
-      travelTime: travelTime,
+      targetTime,
+      travelTime,
       spawnY: height * 0.2,
       targetY: height * 0.85,
       requiredKey: selectedKey,
@@ -701,95 +710,14 @@ export default class GameScene extends Phaser.Scene {
       hit: false
     };
     this.beatMarkers.push(markerData);
-    
-    if (GameScene.MARKER_TWEEN_FALLBACK) {
-      // Legacy path: tween-driven fall + tween-onComplete miss detection.
-      // Kept only as an emergency fallback; judgment/visual sync is worse here
-      // because frame drops make the tween trail the audio clock.
-      this.tweens.add({
-        targets: markerContainer,
-        y: markerData.targetY,
-        duration: travelTime,
-        ease: 'Linear',
-        onComplete: () => {
-          if (!markerData.hit) {
-            this.handleMiss(markerData);
-          }
-        }
-      });
-    }
-    // Default path: marker y is driven from conductor time in update() —
-    // see updateMarkerPositions(). Miss detection happens there too.
+    // v2.1: marker position is driven from the audio clock in update() (see
+    // _renderMarkers), so visuals and judgment share ONE clock. No tween.
+    // Background pulse (More intense in Fever Mode) handled above now
+    return markerData;
   }
   
-  /** Block 8: switch spawning to an authored chart. Returns {ok, reason?}. */
-  loadChart(chart) {
-    const check = validateChart(chart);
-    if (!check.ok) {
-      console.warn('loadChart rejected:', check.reason);
-      this.showFeedback('CHART INVALID: ' + check.reason, 0xff0000);
-      return check;
-    }
-    this.chart = { meta: { ...chart.meta }, notes: sortNotes(chart.notes) };
-    this.chartNoteIndex = 0;
-    this._chartClockStart = this.rhythmSystem.nowMs();
-    this.updateSystemBPM(Number(chart.meta.bpm));
-    console.log(`✓ Chart loaded: ${chart.meta.title || 'untitled'} — ${this.chart.notes.length} notes @ ${chart.meta.bpm} BPM`);
-    this.showFeedback('CHART MODE', 0x00ff99);
-    return { ok: true };
-  }
-  
-  /** Block 8: spawn authored notes travelTime ahead of their hit moment. */
-  _updateChartSpawns() {
-    if (!this.chart || this.isPaused || this.isDying) return;
-    const notes = this.chart.notes;
-    if (this.chartNoteIndex >= notes.length) return;
-    // Song clock: bound track position when playing, else time since load.
-    const bound = this.currentTrack && this.currentTrack.isPlaying;
-    const songPos = bound
-      ? this.rhythmSystem.songPositionMs()
-      : this.rhythmSystem.nowMs() - this._chartClockStart;
-    const speedMultiplier = this.isMobile ? 1.4 : 2.0;
-    const travelTime = this.rhythmSystem.beatInterval * speedMultiplier * (this.powerups ? this.powerups.travelScale() : 1);
-    const nextIdx = spawnCursor(notes, this.chartNoteIndex, songPos, travelTime);
-    for (let i = this.chartNoteIndex; i < nextIdx; i++) {
-      const [timeMs, lane, key] = notes[i];
-      // Hit moment on the judgment clock = now + however long until the song
-      // clock reaches the note (late notes clamp to a minimum fall).
-      const untilHit = Math.max(50, timeMs - songPos);
-      this._spawnMarker(lane, key, { targetTime: this.rhythmSystem.nowMs() + untilHit });
-    }
-    this.chartNoteIndex = nextIdx;
-  }
-  
-  /**
-   * v2.1 (Block 1): drive marker fall from the audio clock instead of tweens,
-   * so visuals can never trail judgment under frame drops. Also sweeps misses:
-   * a marker dies when it is later than the widest (late) hit window, which —
-   * unlike the old tween-onComplete — makes late hits actually reachable.
-   */
-  updateMarkerPositions() {
-    if (GameScene.MARKER_TWEEN_FALLBACK) return;
-    if (this.isPaused || this.isDying || !this.rhythmSystem || !this.beatMarkers) return;
-    const now = this.rhythmSystem.nowMs();
-    const lateWindow = 300 * (this.powerups ? this.powerups.windowScale() : 1);
-    // Iterate over a copy: handleMiss splices this.beatMarkers.
-    for (const marker of [...this.beatMarkers]) {
-      if (marker.hit || !marker.sprite) continue;
-      if (marker.travelTime === undefined) continue; // safety: pre-v2.1 marker
-      if (now - marker.targetTime > lateWindow) {
-        this.handleMiss(marker);
-        continue;
-      }
-      marker.sprite.y = ConductorMath.markerY(now, marker.targetTime, marker.travelTime, marker.spawnY, marker.targetY);
-    }
-  }
-  
-  onHitInput(event, tappedLaneIdx = null) {
-    if (this.isPaused) return; // Don't allow input when paused
-    
-    const { height } = this.scale;
-    // Determine Input Key
+  /** Maps a keyboard event to the game's key IDs ('A', '7', 'UP', 'SPACE', …); 'WILDCARD' for taps. */
+  _inputKeyOf(event) {
     let inputKey = 'WILDCARD'; // Default for pointer/touch
     if (event) {
         const code = event.code;
@@ -810,6 +738,15 @@ export default class GameScene extends Phaser.Scene {
             if (specialMap[code]) inputKey = specialMap[code];
         }
     }
+    return inputKey;
+  }
+
+  onHitInput(event, tappedLaneIdx = null) {
+    if (this.isPaused) return; // Don't allow input when paused
+    
+    const { height } = this.scale;
+    const inputKey = this._inputKeyOf(event);
+    if (this.chartMode === 'record') { this._recordChartTap(inputKey, tappedLaneIdx); return; }   // v2.3
     // Find closest marker to target that MATCHES the input key (or any if wildcard)
     let closestMarker = null;
     let closestDiff = Infinity;
@@ -819,7 +756,7 @@ export default class GameScene extends Phaser.Scene {
         if (marker.hit) return false;
         const diff = Math.abs(marker.targetTime - this.rhythmSystem.nowMs());
         // Basic window 300ms
-        if (diff >= 300 * (this.powerups ? this.powerups.windowScale() : 1)) return false;
+        if (diff >= 300 * (this.powerups ? this.powerups.windowScale() : 1) * (this.timingScale || 1)) return false;
         
         // If tap input with specific lane, only hit markers in that lane
         if (tappedLaneIdx !== null) {
@@ -854,7 +791,7 @@ export default class GameScene extends Phaser.Scene {
       let feedback = 'HIT!';
       let points = 100;
       let damage = 20;
-      const wScale = this.powerups ? this.powerups.windowScale() : 1;
+      const wScale = (this.powerups ? this.powerups.windowScale() : 1) * (this.timingScale || 1);
       if (closestDiff < 100 * wScale) {
         feedback = 'PERFECT!';
         points = 200;
@@ -866,14 +803,6 @@ export default class GameScene extends Phaser.Scene {
       }
       points = Math.round(points * (this.powerups ? this.powerups.scoreMult() : 1));
       this.score += points;
-      
-      // Block 7: feed the ghost-replay recorder (judgment on the audio clock)
-      const hitLaneIdx = this.laneConfig.findIndex(l => l.x === closestMarker.laneX);
-      this.replayRecorder?.record(hitLaneIdx, feedback === 'PERFECT!' ? 'perfect' : feedback === 'GOOD!' ? 'good' : 'ok');
-      // Block 8: tap-to-record dev tool — times on the song clock
-      if (this.chartRecorder?.active) {
-        this.chartRecorder.record(this.rhythmSystem.songPositionMs(), hitLaneIdx, closestMarker.requiredKey);
-      }
       
       // Check for new high score during gameplay
       const currentHighScore = parseInt(localStorage.getItem('shuffleRushHighScore') || '0');
@@ -904,7 +833,7 @@ export default class GameScene extends Phaser.Scene {
             this.showFeedback('+10 HP', 0x00ff00);
             
             // Play healing sound
-            this.sound.play('healing', { volume: 0.5 });
+            this.sound.play('healing', { volume: 0.5 * this._sfx() });
           }
       }
       
@@ -918,9 +847,10 @@ export default class GameScene extends Phaser.Scene {
       
       this.scoreText.setText(`SCORE: ${this.score}`);
       this.showFeedback(feedback, 0x00ff00);
+      this._recordJudgment(closestMarker, feedback);
       
       // Play successful hit sound
-      this.sound.play('successful-hit', { volume: 0.25 });
+      this.sound.play('successful-hit', { volume: 0.25 * this._sfx() });
       
       // Visual Impact - Use the lane position of the hit marker
       this.createShockwave(closestMarker.laneX, height * 0.85, closestMarker.laneColor);
@@ -928,11 +858,16 @@ export default class GameScene extends Phaser.Scene {
       if (feedback === 'PERFECT!') this.juice?.hitstop(60, 0.3);
       
       this.player.attack();
-      this.enemy.takeDamage(damage);
-      // Check if enemy defeated - spawn new one for endless mode
-      if (this.enemy.health <= 0) {
-        if (this.enemy.sprite) this.powerups?.onEnemyDefeated(this.enemy.sprite.x, this.enemy.sprite.y);
-        this.spawnNewEnemy();
+      // v2.3 fix: while the next enemy is on its way (500 ms), the defeated one stays on screen
+      // with 0 HP. Before, every hit in that gap counted as ANOTHER defeat (extra BPM jumps and
+      // power-up rolls, inflated ENEMIES DEFEATED). Now hits in the gap deal no damage.
+      if (!this._enemyRespawning) {
+        this.enemy.takeDamage(damage);
+        // Check if enemy defeated - spawn new one for endless mode
+        if (this.enemy.health <= 0) {
+          if (this.enemy.sprite) this.powerups?.onEnemyDefeated(this.enemy.sprite.x, this.enemy.sprite.y);
+          this.spawnNewEnemy();
+        }
       }
     }
   }
@@ -949,25 +884,26 @@ export default class GameScene extends Phaser.Scene {
       // Missed the beat (or wrong key)
       if (!keepCombo) { this.combo = 0; } else { this.showFeedback('COMBO KEPT!', 0xb967ff); }
       this.totalMisses++;
-      // Block 7: ghost-replay feed
-      this.replayRecorder?.record(this.laneConfig.findIndex(l => l.x === markerData.laneX), 'miss');
       this.updateComboVisuals();
       this.showFeedback('MISS', 0xff0000);
+      this._recordJudgment(markerData, 'MISS');
       
       // Play miss sound
-      this.sound.play('missed-hit', { volume: 0.8 });
+      this.sound.play('missed-hit', { volume: 0.8 * this._sfx() });
       
       // Update Enemy Miss Bar (Enemy attacks every 10 misses)
       const missThreshold = 10;
       if (this.enemy) {
           if (this.totalMisses > 0 && this.totalMisses % missThreshold === 0) {
               if (this.player) {
-                  this.player.takeDamage(5); // Extra damage penalty
+                  // v2.1 fix: NO-FAIL must also cover the every-10th-miss counter attack
+                  // (the visual attack still plays; only the HP penalty is skipped).
+                  if (!this.noFail) this.player.takeDamage(5); // Extra damage penalty
                   this.enemy.attack(); // Visual attack
                   this.showFeedback('COUNTER ATTACK!', 0xff0000, 0x000000);
                   
                   // Play counter-attack sound
-                  this.sound.play('counterattack', { volume: 0.85 });
+                  this.sound.play('counterattack', { volume: 0.85 * this._sfx() });
                   
                   // Intense Counter-Attack Effects
                   this.cameras.main.shake(400, 0.025);
@@ -983,7 +919,7 @@ export default class GameScene extends Phaser.Scene {
       }
       
       // Apply penalty: Player loses 1/100th of health (1 point)
-      if (this.player) {
+      if (this.player && !this.noFail) {
           this.player.takeDamage(1);
           // Check for game over
           if (this.player.health <= 0 && !this.isDying) {
@@ -1028,6 +964,7 @@ export default class GameScene extends Phaser.Scene {
   spawnNewEnemy() {
     const { width, height } = this.scale;
     
+    this._enemyRespawning = true;    // v2.3: cleared when the next enemy appears
     this.enemiesDefeated++;
     // Moved totalMisses reset to callback to ignore transition misses
     this.enemyCountText.setText(`ENEMIES DEFEATED: ${this.enemiesDefeated}`);
@@ -1099,6 +1036,7 @@ export default class GameScene extends Phaser.Scene {
       
       // Spawn new enemy
       this.enemy = new Enemy(this, width * 0.75, height * 0.52, newHealth);
+      this._enemyRespawning = false;
       
       // Persist miss meter visual state
       if (this.totalMisses > 0) {
@@ -1265,10 +1203,10 @@ export default class GameScene extends Phaser.Scene {
   async _setupVideoLayers() {
     const vids = this.registry.get('customVideos') || [];
     if (!vids.length) return;
-    // Block 3: prefer the video the player SELECTED in the Dancer Lab gallery;
-    // fall back to the latest upload (the pre-gallery behavior).
-    const selectedKey = this.registry.get('selectedVideoKey');
-    const latest = vids.find(v => v.key === selectedKey) || vids[vids.length - 1];
+    // v2.2: the video picked in Settings → VIDEOS wins; otherwise the latest upload (v2.1 behaviour).
+    const picked = this.registry.get('selectedVideoKey');
+    const latest = vids.find(v => v.key === picked) || vids[vids.length - 1];
+    this.videoKeyInUse = latest.key;
     const { width, height } = this.scale;
     try {
       if (this.registry.get('videoBgEnabled')) {
@@ -1289,11 +1227,13 @@ export default class GameScene extends Phaser.Scene {
         if (blob) {
           this.videoGuest = new VideoActor(this, blob, { key: 'vguest-' + latest.key, sound: false, maxDim: 360, fps: 24 });
           this.videoGuest.onReady = () => {
-            const gx = width * 0.78, gy = height * 0.30;
-            this.videoGuestFrame = this.add.rectangle(gx, gy, 236, 156, 0x000000, 0.55)
+            // v2.1: bottom-right — below the enemy, right of the lanes, above the instruction
+            // line (the top-right slot overlapped the song-info panel; seen in a real run).
+            const gx = width * 0.88, gy = height * 0.72;
+            this.videoGuestFrame = this.add.rectangle(gx, gy, 200, 132, 0x000000, 0.55)
               .setStrokeStyle(3, ThemeManager.current.beam).setDepth(6);
             const img = this.add.image(gx, gy, this.videoGuest.key).setDepth(7);
-            img.setScale(Math.min(228 / img.width, 148 / img.height));
+            img.setScale(Math.min(192 / img.width, 124 / img.height));
             this.videoGuestImage = img;
           };
         }
@@ -1301,15 +1241,27 @@ export default class GameScene extends Phaser.Scene {
     } catch (e) { console.warn('video layers unavailable:', e); }
   }
 
+  /** v2.2 Block P: ambient cost follows PARTICLES. FULL/MAX = v1 exactly; LOW = wider grid;
+   *  OFF = one static Graphics layer (no per-dot objects, no tweens). */
+  _ambientDensity() { const d = Number(this.registry.get('particleDensity')); return Number.isFinite(d) ? d : 1; }
+
   createHalftoneGrid() {
     const { width, height } = this.scale;
-    const spacing = 40;
+    const density = this._ambientDensity();
     this.halftoneDots = [];
-    
-    const dotColor = ThemeManager.current.halftone ?? 0x333333; // Block 4
+    this.halftoneGraphics = null;
+    if (density <= 0) {
+      const g = this.add.graphics().setDepth(-90);
+      g.fillStyle(ThemeManager.current.bgTop, 0.45);
+      for (let x = 0; x < width + 40; x += 40) for (let y = 0; y < height + 40; y += 40) g.fillCircle(x, y, 2.5);
+      this.halftoneGraphics = g;
+      return;
+    }
+    const spacing = density >= 1 ? 40 : 56;
+
     for (let x = 0; x < width + spacing; x += spacing) {
       for (let y = 0; y < height + spacing; y += spacing) {
-        const dot = this.add.circle(x, y, 2, dotColor);
+        const dot = this.add.circle(x, y, 2, ThemeManager.current.bgTop);
         dot.setDepth(-90);
         dot.originalX = x;
         dot.originalY = y;
@@ -1480,9 +1432,23 @@ export default class GameScene extends Phaser.Scene {
   
   createParticleEffects() {
     const { width, height } = this.scale;
+    const density = this._ambientDensity();
+    if (density <= 0) {
+      // v2.2 Block P (OFF): a few static sparkles on ONE Graphics object — no tweens at all.
+      const g = this.add.graphics().setDepth(-1).setBlendMode(Phaser.BlendModes.ADD);
+      for (let i = 0; i < 18; i++) {
+        g.fillStyle(Phaser.Utils.Array.GetRandom(this.neonColors), 0.5);
+        g.fillCircle(Phaser.Math.Between(0, width), Phaser.Math.Between(0, height), Phaser.Math.Between(2, 4));
+      }
+      this.ambientStatic = g;
+      this.createBeatRings();
+      return;
+    }
+    const sparkles = density >= 1 ? 50 : 25;          // FULL/MAX = v1 · LOW = half
+    const circles = density >= 1 ? 10 : 5;
     
     // MORE Floating sparkle particles (increased from 30 to 50)
-    for (let i = 0; i < 50; i++) {
+    for (let i = 0; i < sparkles; i++) {
       const particle = this.add.circle(
         Phaser.Math.Between(0, width),
         Phaser.Math.Between(0, height),
@@ -1517,7 +1483,7 @@ export default class GameScene extends Phaser.Scene {
     }
     
     // MORE Rotating beat circles (increased from 5 to 10)
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < circles; i++) {
       const beatCircle = this.add.image(
         Phaser.Math.Between(50, width - 50),
         Phaser.Math.Between(50, height - 50),
@@ -1525,8 +1491,7 @@ export default class GameScene extends Phaser.Scene {
       );
       beatCircle.setScale(Phaser.Math.FloatBetween(0.02, 0.05));
       beatCircle.setAlpha(Phaser.Math.FloatBetween(0.1, 0.25));
-      // Block 4: themed tint (neonRush lanes[0]/beam ≈ the old pink/cyan pair)
-      beatCircle.setTint(Phaser.Math.Between(0, 1) ? ThemeManager.current.lanes[0] : ThemeManager.current.beam);
+      beatCircle.setTint(Phaser.Math.Between(0, 1) ? ThemeManager.current.glow : ThemeManager.current.beam);
       beatCircle.setBlendMode(Phaser.BlendModes.ADD);
       beatCircle.setDepth(-1);
       
@@ -1830,7 +1795,7 @@ export default class GameScene extends Phaser.Scene {
             height,
             barWidth * 0.8,
             100,
-            0xffffff,
+            ThemeManager.currentId === 'neonRush' ? 0xffffff : ThemeManager.current.beam,   // v2.2 Block 4
             0.15
         );
         bar.setOrigin(0.5, 1);
@@ -1852,11 +1817,16 @@ export default class GameScene extends Phaser.Scene {
             yoyo: true
         });
         
-        // Block 4: cycle bars through the THEME palette (was a raw HSV rainbow
-        // that ignored the theme entirely). Same motion, themed colors.
-        const palette = ThemeManager.current.neon;
-        const step = Math.floor(this.time.now / 400);
-        const color = palette[(step + index) % palette.length];
+        // Color cycle bars based on position (v2.2 Block 4: NEON RUSH keeps the v1 rainbow;
+        // other themes cycle their own palette so the equalizer re-skins too)
+        let color;
+        if (ThemeManager.currentId === 'neonRush') {
+          const hue = (this.time.now * 0.05 + index * 10) % 360;
+          color = Phaser.Display.Color.HSVToRGB(hue / 360, 1, 1).color;
+        } else {
+          const pal = ThemeManager.current.neon;
+          color = pal[(index + Math.floor(this.time.now / 400)) % pal.length];
+        }
         bar.setFillStyle(color, bar.alpha);
     });
   }
@@ -1912,7 +1882,7 @@ export default class GameScene extends Phaser.Scene {
         duration: 150,
         ease: 'Back.easeOut'
       });
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
     });
     
     this.pauseButton.on('pointerout', () => {
@@ -1926,7 +1896,7 @@ export default class GameScene extends Phaser.Scene {
     
     // Click to pause
     this.pauseButton.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
       this.togglePause();
     });
   }
@@ -1968,7 +1938,7 @@ export default class GameScene extends Phaser.Scene {
         duration: 150,
         ease: 'Back.easeOut'
       });
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
     });
     
     this.musicToggleButton.on('pointerout', () => {
@@ -1982,14 +1952,14 @@ export default class GameScene extends Phaser.Scene {
     
     // Click to toggle music mode
     this.musicToggleButton.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
       this.toggleMusicMode();
     });
     
     // Playlist display toggle (click music note icon to show/hide playlist)
     musicNote.setInteractive({ useHandCursor: true });
     musicNote.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
       // Pause game when opening playlist if not already paused
       if (!this.isPaused) {
         this.togglePause();
@@ -2020,18 +1990,13 @@ export default class GameScene extends Phaser.Scene {
     
     if (this.isPaused) {
       // Pause the game
-      // The conductor's audio clock keeps ticking while paused, so remember
-      // when the pause began — resume shifts marker targets by the gap.
-      this._pauseStartedMs = this.rhythmSystem.nowMs();
+      this._pausedAtMs = this.rhythmSystem.nowMs();
       this.rhythmSystem.stop();
       this.physics.pause();
       this.tweens.pauseAll();
       if (this.currentTrack && this.currentTrack.isPlaying) {
           this.currentTrack.pause();
       }
-      // Block 9: freeze video layers with the rest of the world
-      this.videoBg?.pause();
-      this.videoGuest?.pause();
       
       // Stop Warning Alarm if playing
       if (this.warningAlarm && this.warningAlarm.isPlaying) {
@@ -2047,26 +2012,19 @@ export default class GameScene extends Phaser.Scene {
       // Show pause menu
       this.showPauseMenu();
     } else {
-      // Resume the game
-      // Shift every in-flight marker forward by the paused duration so both
-      // judgment and the time-driven fall pick up exactly where they stopped.
-      if (this._pauseStartedMs !== undefined) {
-        const pausedFor = this.rhythmSystem.nowMs() - this._pauseStartedMs;
-        if (pausedFor > 0 && this.beatMarkers) {
-          for (const m of this.beatMarkers) m.targetTime += pausedFor;
-        }
-        this._pauseStartedMs = undefined;
-      }
+      // Resume the game — shift every marker by the pause length (the audio
+      // clock kept running) and re-anchor the beat grid to the track.
+      const pausedFor = this._pausedAtMs != null ? (this.rhythmSystem.nowMs() - this._pausedAtMs) : 0;
+      if (pausedFor > 0 && this.beatMarkers) this.beatMarkers.forEach(m => { m.targetTime += pausedFor; });
+      this.replay?.addPause(pausedFor);                 // v2.2: replay/ghost time excludes pauses
+      this._pausedAtMs = null;
       this.rhythmSystem.start();
       this.physics.resume();
       this.tweens.resumeAll();
       if (this.currentTrack && this.currentTrack.isPaused) {
           this.currentTrack.resume();
-          // Block 9: start() re-anchors the beat grid arbitrarily — re-align
-          // it to the track's own grid so beats stay honest after resume.
           const cached = this.detectedBPMs.get(this.currentTrackKey);
-          const gridOffset = (cached && typeof cached === 'object') ? cached.offset : 0;
-          this.rhythmSystem.syncToPhaserSound(this.currentTrack, gridOffset);
+          this.rhythmSystem.syncToPhaserSound(this.currentTrack, cached && typeof cached === 'object' ? cached.offset : 0);
       }
       
       // Resume Warning Alarm if it was active
@@ -2075,8 +2033,6 @@ export default class GameScene extends Phaser.Scene {
           this.lowHealthOverlay.setVisible(true);
           this.lowHealthText.setVisible(true);
       }
-      this.videoBg?.resume();
-      this.videoGuest?.resume();
       
       // Hide pause menu
       this.hidePauseMenu();
@@ -2117,7 +2073,12 @@ export default class GameScene extends Phaser.Scene {
         console.log(`  - ${track.title} by ${track.artist} (${track.key}): ${exists ? 'LOADED' : 'MISSING'}`);
     });
     
-    this.playRandomTrack();
+    if (this.chartMode === 'play') {
+      // v2.3: start on a song that has a chart (the index lives in IndexedDB)
+      this._loadChartIndex().then(() => { if (this.sys && this.sys.isActive()) this.playRandomTrack(); });
+    } else {
+      this.playRandomTrack();
+    }
   }
   async playSpecificTrack(track) {
     // Stop current if playing
@@ -2136,15 +2097,13 @@ export default class GameScene extends Phaser.Scene {
         this.currentTrack = this.sound.add(track.key, { volume: this.registry.get('musicVol') ?? 0.4 });
         
         // AUTO BPM DETECTION
-        // Block 2: the cache stores the FULL grid {bpm, offset} — replays must
-        // re-align the beat grid, not just the tempo, or beats drift off the
-        // track's own first-beat offset on every replay after the first.
-        let cachedGrid = null;
         if (this.detectedBPMs.has(track.key)) {
-            cachedGrid = this.detectedBPMs.get(track.key);
-            if (typeof cachedGrid === 'number') cachedGrid = { bpm: cachedGrid, offset: 0 }; // legacy shape
-            console.log(`ℹ️ Using cached grid for ${track.key}: ${cachedGrid.bpm} BPM, offset ${cachedGrid.offset}s`);
-            this.updateSystemBPM(cachedGrid.bpm);
+            const cached = this.detectedBPMs.get(track.key);
+            const cachedBPM = typeof cached === 'object' ? cached.bpm : cached;
+            const cachedOffset = typeof cached === 'object' ? cached.offset : 0;
+            console.log(`ℹ️ Using cached beat grid for ${track.key}: ${cachedBPM} BPM, offset ${cachedOffset.toFixed ? cachedOffset.toFixed(3) : cachedOffset}s`);
+            this.updateSystemBPM(cachedBPM);
+            this.time.delayedCall(50, () => this.rhythmSystem.syncToPhaserSound(this.currentTrack, cachedOffset));
         } else {
             // Get the actual AudioBuffer for analysis
             // In Phaser 3 WebAudio, it's accessible via the sound instance
@@ -2154,15 +2113,9 @@ export default class GameScene extends Phaser.Scene {
                 this.showFeedback('ANALYZING BEATS...', 0xffffff);
                 
                 // Use a slight delay to allow the UI to update if needed
-                const analyzedSound = this.currentTrack;   // snapshot for the stale-guard below
                 this.time.delayedCall(100, async () => {
                     const grid = await BeatDetector.detectBeatGrid(audioBuffer);
-                    // Cache is always safe to fill — it's keyed by track.
                     this.detectedBPMs.set(track.key, { bpm: grid.bpm, offset: grid.offset });
-                    // But GLOBAL playback state may only change if this track
-                    // is still the current one — skipping tracks quickly would
-                    // otherwise resync the conductor to a stale song's grid.
-                    if (this.currentTrackKey !== track.key || this.currentTrack !== analyzedSound) return;
                     this.updateSystemBPM(grid.bpm);
                     // Align the beat grid to the track's own first-beat offset
                     this.rhythmSystem.syncToPhaserSound(this.currentTrack, grid.offset);
@@ -2171,15 +2124,12 @@ export default class GameScene extends Phaser.Scene {
         }
 
         this.currentTrack.play();
-        // Cached-grid path: sync AFTER play() so syncToPhaserSound sees the
-        // live sound (it reads sound.seek/isPlaying for mid-song alignment).
-        if (cachedGrid) {
-            this.rhythmSystem.syncToPhaserSound(this.currentTrack, cachedGrid.offset);
-        }
+        this._onTrackStarted(track);   // v2.3 charts
         
-        // When track ends, play another one
+        // When track ends, play another one (v2.3: a chart being played loops instead)
         this.currentTrack.once('complete', () => {
             if (this.scene.isActive()) {
+                if (this._onTrackComplete(track)) return;
                 this.playRandomTrack();
             }
         });
@@ -2247,8 +2197,10 @@ export default class GameScene extends Phaser.Scene {
         return;
     }
     
+    // v2.3: in CHARTS = PLAY, prefer songs that have a chart
+    const charted = (this.chartMode === 'play' && this.chartRun !== false) ? availableTracks.filter(t => this.chartIndex.includes(t.key)) : [];
     // Pick random track from available tracks
-    const nextTrack = Phaser.Utils.Array.GetRandom(availableTracks);
+    const nextTrack = Phaser.Utils.Array.GetRandom(charted.length ? charted : availableTracks);
     
     console.log('✓ Selected next track:', nextTrack.title, 'by', nextTrack.artist, `(${nextTrack.key})`);
     
@@ -2301,7 +2253,7 @@ export default class GameScene extends Phaser.Scene {
               duration: 200,
               ease: 'Back.easeOut'
           });
-          this.sound.play('menu-click', { volume: 0.3 });
+          this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
       });
       bg.on('pointerout', () => {
           this.tweens.add({
@@ -2352,7 +2304,7 @@ export default class GameScene extends Phaser.Scene {
     this.pauseTitle.setInteractive({ useHandCursor: true });
     this.pauseTitle.on('pointerover', () => {
         this.tweens.add({ targets: this.pauseTitle, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
     });
     this.pauseTitle.on('pointerout', () => {
         this.tweens.add({ targets: this.pauseTitle, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -2374,13 +2326,13 @@ export default class GameScene extends Phaser.Scene {
     
     resumeButton.on('pointerover', () => {
       this.tweens.add({ targets: [resumeButton, resumeText], scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
     });
     resumeButton.on('pointerout', () => {
       this.tweens.add({ targets: [resumeButton, resumeText], scale: 1, duration: 150, ease: 'Back.easeOut' });
     });
     resumeButton.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
       this.togglePause();
     });
     // Restart button
@@ -2399,13 +2351,13 @@ export default class GameScene extends Phaser.Scene {
     
     restartButton.on('pointerover', () => {
       this.tweens.add({ targets: [restartButton, restartText], scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
     });
     restartButton.on('pointerout', () => {
       this.tweens.add({ targets: [restartButton, restartText], scale: 1, duration: 150, ease: 'Back.easeOut' });
     });
     restartButton.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
       this.scene.restart();
     });
     
@@ -2425,13 +2377,13 @@ export default class GameScene extends Phaser.Scene {
     
     menuButton.on('pointerover', () => {
       this.tweens.add({ targets: [menuButton, menuText], scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
     });
     menuButton.on('pointerout', () => {
       this.tweens.add({ targets: [menuButton, menuText], scale: 1, duration: 150, ease: 'Back.easeOut' });
     });
     menuButton.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
       
       // Stop warning alarm immediately
       if (this.warningAlarm) this.warningAlarm.stop();
@@ -2514,7 +2466,7 @@ export default class GameScene extends Phaser.Scene {
             duration: 150,
             ease: 'Back.easeOut'
         });
-        this.sound.play('menu-click', { volume: 0.3 });
+        this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
     });
     titleText.on('pointerout', () => {
         this.tweens.add({
@@ -2537,22 +2489,99 @@ export default class GameScene extends Phaser.Scene {
     closeBtn.on('pointerdown', () => this.hidePlaylistDisplay());
     this.playlistContainer.add(closeBtn);
     
-    // Block 5: search input over the panel (DOM element, canvas-positioned).
-    // Filters this.playlist live; empty query restores the full list.
-    const searchAnchor = this.add.rectangle(panelX, panelY - panelHeight / 2 + 68, panelWidth - 80, 30, 0x000000, 0);
-    this.playlistContainer.add(searchAnchor);
-    this._playlistSearchAnchor = searchAnchor;
-    this._createPlaylistSearchInput();
-    
-    // Track list area (nudged down to fit the search bar)
-    const listStartY = panelY - panelHeight / 2 + 108;
+    // Track list area (v2.2: starts lower to make room for the search box)
+    const listStartY = panelY - panelHeight / 2 + 126;
     const trackSpacing = 48;
     
-    // Entries live in their own sub-container so search can rebuild them
-    this.playlistEntriesContainer = this.add.container(0, 0);
-    this.playlistContainer.add(this.playlistEntriesContainer);
-    this._playlistLayout = { panelX, panelY, panelWidth, panelHeight, listStartY, trackSpacing };
-    this._buildPlaylistEntries(this.playlist);
+    // v2.2 Block 5: rows are (re)built from a filtered list as the player types.
+    const renderRows = (tracks) => {
+      (this._playlistRowObjs || []).forEach(o => o.destroy());
+      const before = this.playlistContainer.length;
+      if (!tracks.length) {
+        this.playlistContainer.add(this.add.text(panelX, listStartY + 20, 'No matches', { fontSize: '20px', fontFamily: 'Arial', color: '#aaaaaa' }).setOrigin(0.5));
+      }
+      tracks.forEach((track, index) => {
+        const trackY = listStartY + (index * trackSpacing);
+      
+        // Basic vertical overflow check
+        if (trackY > panelY + panelHeight / 2 - 50) return;
+      
+        const isCurrentTrack = track.key === this.currentTrackKey;
+        const trackColor = isCurrentTrack ? '#00ff00' : '#ffffff';
+        const trackBgColor = isCurrentTrack ? 0x00ff00 : 0x222222;
+        const trackBgAlpha = isCurrentTrack ? 0.35 : 0.15;
+      
+        // Track background highlight (larger hit area)
+        const trackBg = this.add.rectangle(panelX, trackY, panelWidth - 40, 42, trackBgColor, trackBgAlpha);
+        trackBg.setStrokeStyle(isCurrentTrack ? 2 : 1, isCurrentTrack ? 0x00ff00 : 0x444444);
+        this.playlistContainer.add(trackBg);
+      
+        // Now Playing indicator
+        let displayText = isCurrentTrack ? '▶ ' : '  ';
+        displayText += track.title;
+      
+        const trackText = this.add.text(panelX - panelWidth / 2 + 40, trackY - 9, displayText, {
+          fontSize: '16px',
+          fontFamily: 'Arial',
+          color: trackColor,
+          fontStyle: isCurrentTrack ? 'bold' : 'normal'
+        });
+        trackText.setOrigin(0, 0.5);
+        this.playlistContainer.add(trackText);
+      
+        // Artist name
+        const artistText = this.add.text(panelX - panelWidth / 2 + 55, trackY + 11, track.artist, {
+          fontSize: '12px',
+          fontFamily: 'Arial',
+          color: isCurrentTrack ? '#00ff00' : '#888888'
+        });
+        artistText.setOrigin(0, 0.5);
+        this.playlistContainer.add(artistText);
+      
+        // Input handling
+        trackBg.setInteractive({ useHandCursor: true });
+        trackBg.on('pointerover', () => {
+          if (!isCurrentTrack) {
+              trackBg.setFillStyle(0x9d00ff, 0.25);
+              this.tweens.add({
+                  targets: [trackBg, trackText, artistText],
+                  scaleX: 1.02,
+                  duration: 100,
+                  ease: 'Power1'
+              });
+          }
+          this.sound.play('menu-click', { volume: 0.15 * this._sfx() });
+        });
+        trackBg.on('pointerout', () => {
+          trackBg.setFillStyle(trackBgColor, trackBgAlpha);
+          this.tweens.add({
+              targets: [trackBg, trackText, artistText],
+              scaleX: 1,
+              duration: 100,
+              ease: 'Power1'
+          });
+        });
+        trackBg.on('pointerdown', () => {
+          this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
+          this.playSpecificTrack(track);
+          this.hidePlaylistDisplay();
+          // Resume game if it was paused to open playlist
+          if (this.isPaused) {
+             this.togglePause();
+          }
+        });
+      });
+      this._playlistRowObjs = this.playlistContainer.list.slice(before);
+      this.playlistShownKeys = tracks.map(t => t.key);
+    };
+    this._playlistRowObjs = [];
+    renderRows(this.playlist);
+    this._playlistSearch?.destroy();
+    this._playlistSearch = createOverlayInput(this, {
+      x: panelX, y: panelY - panelHeight / 2 + 76, width: panelWidth - 80, height: 32,
+      placeholder: 'Search title or artist…',
+      onInput: (q) => { if (this.playlistContainer) renderRows(search(this.playlist, q, [{ name: 'title', weight: 2 }, { name: 'artist', weight: 1 }])); }
+    });
     
     // Slide in animation
     this.playlistContainer.setAlpha(0);
@@ -2566,153 +2595,12 @@ export default class GameScene extends Phaser.Scene {
     });
   }
   
-  /** Block 5: (re)build the playlist rows for the given (possibly filtered) tracks. */
-  _buildPlaylistEntries(tracks) {
-    if (!this.playlistEntriesContainer || !this._playlistLayout) return;
-    this.playlistEntriesContainer.removeAll(true);
-    const { panelX, panelY, panelWidth, panelHeight, listStartY, trackSpacing } = this._playlistLayout;
-    
-    if (!tracks.length) {
-      const none = this.add.text(panelX, listStartY + 40, 'No matching tracks', {
-        fontSize: '18px', fontFamily: 'Arial', color: '#ffff00'
-      }).setOrigin(0.5);
-      this.playlistEntriesContainer.add(none);
-      return;
-    }
-    
-    tracks.forEach((track, index) => {
-      const trackY = listStartY + (index * trackSpacing);
-      
-      // Basic vertical overflow check
-      if (trackY > panelY + panelHeight / 2 - 50) return;
-      
-      const isCurrentTrack = track.key === this.currentTrackKey;
-      const trackColor = isCurrentTrack ? '#00ff00' : '#ffffff';
-      const trackBgColor = isCurrentTrack ? 0x00ff00 : 0x222222;
-      const trackBgAlpha = isCurrentTrack ? 0.35 : 0.15;
-      
-      // Track background highlight (larger hit area)
-      const trackBg = this.add.rectangle(panelX, trackY, panelWidth - 40, 42, trackBgColor, trackBgAlpha);
-      trackBg.setStrokeStyle(isCurrentTrack ? 2 : 1, isCurrentTrack ? 0x00ff00 : 0x444444);
-      this.playlistEntriesContainer.add(trackBg);
-      
-      // Now Playing indicator
-      let displayText = isCurrentTrack ? '▶ ' : '  ';
-      displayText += track.title;
-      
-      const trackText = this.add.text(panelX - panelWidth / 2 + 40, trackY - 9, displayText, {
-        fontSize: '16px',
-        fontFamily: 'Arial',
-        color: trackColor,
-        fontStyle: isCurrentTrack ? 'bold' : 'normal'
-      });
-      trackText.setOrigin(0, 0.5);
-      this.playlistEntriesContainer.add(trackText);
-      
-      // Artist name
-      const artistText = this.add.text(panelX - panelWidth / 2 + 55, trackY + 11, track.artist, {
-        fontSize: '12px',
-        fontFamily: 'Arial',
-        color: isCurrentTrack ? '#00ff00' : '#888888'
-      });
-      artistText.setOrigin(0, 0.5);
-      this.playlistEntriesContainer.add(artistText);
-      
-      // Input handling
-      trackBg.setInteractive({ useHandCursor: true });
-      trackBg.on('pointerover', () => {
-        if (!isCurrentTrack) {
-            trackBg.setFillStyle(0x9d00ff, 0.25);
-            this.tweens.add({
-                targets: [trackBg, trackText, artistText],
-                scaleX: 1.02,
-                duration: 100,
-                ease: 'Power1'
-            });
-        }
-        this.sound.play('menu-click', { volume: 0.15 });
-      });
-      trackBg.on('pointerout', () => {
-        trackBg.setFillStyle(trackBgColor, trackBgAlpha);
-        this.tweens.add({
-            targets: [trackBg, trackText, artistText],
-            scaleX: 1,
-            duration: 100,
-            ease: 'Power1'
-        });
-      });
-      trackBg.on('pointerdown', () => {
-        this.sound.play('menu-click', { volume: 0.2 });
-        this.playSpecificTrack(track);
-        this.hidePlaylistDisplay();
-        // Resume game if it was paused to open playlist
-        if (this.isPaused) {
-           this.togglePause();
-        }
-      });
-    });
-  }
-  
-  /** Block 5: DOM search input for the playlist overlay (canvas-positioned). */
-  _createPlaylistSearchInput() {
-    this._removePlaylistSearchInput();
-    const input = document.createElement('input');
-    input.type = 'search';
-    input.placeholder = '🔎 search tracks…';
-    input.autocomplete = 'off';
-    input.style.position = 'absolute';
-    input.style.zIndex = '1000';
-    input.style.background = 'rgba(0,0,0,0.85)';
-    input.style.border = '2px solid #9d00ff';
-    input.style.borderRadius = '6px';
-    input.style.color = '#ffffff';
-    input.style.fontFamily = 'Arial, sans-serif';
-    input.style.fontSize = '14px';
-    input.style.padding = '2px 8px';
-    input.style.outline = 'none';
-    document.body.appendChild(input);
-    this._playlistSearchEl = input;
-    
-    const applyFilter = () => {
-      const q = input.value;
-      const filtered = search(this.playlist, q, [{ name: 'title', weight: 2 }, { name: 'artist', weight: 1 }]);
-      this._buildPlaylistEntries(filtered);
-    };
-    input.addEventListener('keyup', applyFilter);
-    input.addEventListener('input', applyFilter); // covers the ✕ clear button
-    // Keyboard gameplay input must not steal characters while typing
-    input.addEventListener('keydown', (e) => e.stopPropagation());
-    
-    this._syncPlaylistSearchPosition();
-    setTimeout(() => input.focus(), 50);
-  }
-  
-  _syncPlaylistSearchPosition() {
-    const input = this._playlistSearchEl, anchor = this._playlistSearchAnchor;
-    if (!input || !anchor || !anchor.active || !this.scale?.canvas) return;
-    const canvasBounds = this.scale.canvas.getBoundingClientRect();
-    const b = anchor.getBounds();
-    const sx = canvasBounds.width / this.scale.width;
-    const sy = canvasBounds.height / this.scale.height;
-    input.style.left = `${canvasBounds.left + b.x * sx}px`;
-    input.style.top = `${canvasBounds.top + b.y * sy}px`;
-    input.style.width = `${b.width * sx}px`;
-    input.style.height = `${b.height * sy}px`;
-  }
-  
-  _removePlaylistSearchInput() {
-    // DOM element only — the anchor must survive because
-    // _createPlaylistSearchInput() calls this right before creating the new
-    // input, and the position sync needs the anchor showPlaylistDisplay()
-    // just set. The anchor is cleared on panel teardown (hide) instead.
-    if (this._playlistSearchEl) { this._playlistSearchEl.remove(); this._playlistSearchEl = null; }
-  }
-  
   hidePlaylistDisplay() {
     if (!this.playlistDisplayVisible) return;
     this.playlistDisplayVisible = false;
-    this._removePlaylistSearchInput();
-    this._playlistSearchAnchor = null;                 // panel teardown — anchor dies with the container
+    this._playlistSearch?.destroy();               // v2.2: remove the DOM search box
+    this._playlistSearch = null;
+    this._playlistRowObjs = [];
     
     if (this.playlistContainer) {
       this.tweens.add({
@@ -2762,7 +2650,7 @@ export default class GameScene extends Phaser.Scene {
             duration: 150,
             ease: 'Back.easeOut'
         });
-        this.sound.play('menu-click', { volume: 0.3 });
+        this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
     });
     
     this.lowHealthText.on('pointerout', () => {
@@ -2775,7 +2663,7 @@ export default class GameScene extends Phaser.Scene {
     });
     
     this.lowHealthText.on('pointerdown', () => {
-        this.sound.play('menu-click', { volume: 0.4 });
+        this.sound.play('menu-click', { volume: 0.4 * this._sfx() });
         // Maybe some additional effect when clicking warning? 
         this.cameras.main.shake(200, 0.01);
     });
@@ -2844,7 +2732,7 @@ export default class GameScene extends Phaser.Scene {
       this.hidePlaylistDisplay();
       
       // Play death sound
-      this.sound.play('player-death', { volume: 0.6 });
+      this.sound.play('player-death', { volume: 0.6 * this._sfx() });
       
       // Stop gameplay systems immediately
       this.rhythmSystem.stop();
@@ -2963,20 +2851,10 @@ export default class GameScene extends Phaser.Scene {
       const currentTotalEnemies = parseInt(localStorage.getItem('shuffleRushTotalEnemies') || '0');
       localStorage.setItem('shuffleRushTotalEnemies', (currentTotalEnemies + this.enemiesDefeated).toString());
       
-      // Block 7: finish the ghost replay now (the recorder needs the run's
-      // end moment) but DON'T submit yet — submission happens once, from the
-      // SAVE SCORE button, under the name the player actually enters.
-      // Auto-submitting 'PLAYER' here created duplicate leaderboard rows.
-      this._finishedReplay = null;
-      if (this.replayRecorder && this.score > 0) {
-          this._finishedReplay = this.replayRecorder.finish();
-          this.replayRecorder = null;
-      }
-      
       const { width, height } = this.scale;
       
       // Play game over sound
-      this.sound.play('game-over', { volume: 0.5 });
+      this.sound.play('game-over', { volume: 0.5 * this._sfx() });
       
       // Dark overlay
       const overlay = this.add.rectangle(width / 2, height / 2, width, height, 0x000000, 0.85);
@@ -2993,7 +2871,7 @@ export default class GameScene extends Phaser.Scene {
       gameOverText.setInteractive({ useHandCursor: true });
       gameOverText.on('pointerover', () => {
           this.tweens.add({ targets: gameOverText, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-          this.sound.play('menu-click', { volume: 0.2 });
+          this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
       });
       gameOverText.on('pointerout', () => {
           this.tweens.add({ targets: gameOverText, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -3009,7 +2887,7 @@ export default class GameScene extends Phaser.Scene {
       finalScoreText.setInteractive({ useHandCursor: true });
       finalScoreText.on('pointerover', () => {
           this.tweens.add({ targets: finalScoreText, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-          this.sound.play('menu-click', { volume: 0.2 });
+          this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
       });
       finalScoreText.on('pointerout', () => {
           this.tweens.add({ targets: finalScoreText, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -3051,14 +2929,14 @@ export default class GameScene extends Phaser.Scene {
       
       restartButton.on('pointerover', () => {
           this.tweens.add({ targets: [restartButton, restartText], scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-          this.sound.play('menu-click', { volume: 0.2 });
+          this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
       });
       restartButton.on('pointerout', () => {
           this.tweens.add({ targets: [restartButton, restartText], scale: 1, duration: 150, ease: 'Back.easeOut' });
       });
       
     restartButton.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
       this.scene.restart();
       });
       const menuButton = this.add.ellipse(width / 2, height * 0.8, 280, 70, 0xff0066);
@@ -3075,14 +2953,14 @@ export default class GameScene extends Phaser.Scene {
       
       menuButton.on('pointerover', () => {
           this.tweens.add({ targets: [menuButton, menuText], scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-          this.sound.play('menu-click', { volume: 0.2 });
+          this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
       });
       menuButton.on('pointerout', () => {
           this.tweens.add({ targets: [menuButton, menuText], scale: 1, duration: 150, ease: 'Back.easeOut' });
       });
       
     menuButton.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
       
       // Stop warning alarm immediately
       if (this.warningAlarm) this.warningAlarm.stop();
@@ -3177,7 +3055,7 @@ export default class GameScene extends Phaser.Scene {
       nameBg.on('pointerdown', () => {
           if (isEditing) return;
           isEditing = true;
-          this.sound.play('menu-click', { volume: 0.3 });
+          this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
           nameBg.setStrokeStyle(4, 0xff00ff); // Highlight editing
           nameDisplay.setVisible(false); // Hide Phaser text while editing
           cursor.setVisible(false);
@@ -3239,24 +3117,28 @@ export default class GameScene extends Phaser.Scene {
 
       submitBtn.on('pointerover', () => {
           this.tweens.add({ targets: [submitBtn, submitText], scale: 1.1, duration: 100 });
-          this.sound.play('menu-click', { volume: 0.2 });
+          this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
       });
       submitBtn.on('pointerout', () => {
           this.tweens.add({ targets: [submitBtn, submitText], scale: 1, duration: 100 });
       });
       submitBtn.on('pointerdown', () => {
           if (isEditing) return;
-          this.sound.play('successful-hit', { volume: 0.5 });
+          this.sound.play('successful-hit', { volume: 0.5 * this._sfx() });
           
-          // Save to Leaderboard — LeaderboardService is the single write path
-          // (local top-10 always; remote when InstantDB is configured), with
-          // the ghost replay attached under the player's chosen name.
-          LeaderboardService.submitScore({
+          // Save to Leaderboard
+          const leaderboard = JSON.parse(localStorage.getItem('shuffleRushLeaderboard') || '[]');
+          leaderboard.push({
               name: playerName,
               score: this.score,
               enemies: this.enemiesDefeated,
-              replay: this._finishedReplay
-          }).catch(e => console.warn('leaderboard submit failed:', e));
+              date: new Date().toLocaleDateString()
+          });
+          
+          // Sort and keep top 10
+          leaderboard.sort((a, b) => b.score - a.score);
+          localStorage.setItem('shuffleRushLeaderboard', JSON.stringify(leaderboard.slice(0, 10)));
+          this._submitRun(playerName);                  // v2.2: per-board top 10 + ghost replay (local, and online if configured)
           
           // Visual feedback
           submitText.setText('RECORDED!');
@@ -3449,13 +3331,207 @@ celebrateHighScore() {
       }
   }
   
+  // ── v2.2: replay recording, ghost race, leaderboard submit ──────────────────────
+  _currentRules() { return rulesHash({ timingMode: this.registry.get('timingMode') || 'normal', noFail: !!this.registry.get('noFail') }); }
+
+  _startReplayAndGhost() {
+    this.replay = new ReplayRecorder({ board: 'endless', rules: this._currentRules() });
+    this.replay.start(this.rhythmSystem.nowMs());
+    this.ghost = null; this.ghostText = null; this._runSubmitted = false;   // the scene instance is reused across restarts
+    this.runBoard = 'endless';
+    this._loadGhost('endless');
+  }
+
+  /** Race the best run on this board (v2.3: chart boards are per song, and local only). */
+  _loadGhost(board) {
+    if (this.ghostText && this.ghostText.active) this.ghostText.destroy();
+    this.ghost = null; this.ghostText = null;
+    const mode = this.registry.get('ghostMode') || 'local';
+    if (mode === 'off') return;
+    const source = mode === 'world' && board === 'endless' ? 'remote' : 'local';
+    const token = (this._ghostToken = {});              // ignore a late answer after a restart
+    Leaderboard.ghost(board, 1, { source, rules: this.replay.rules }).then(g => {
+      if (token !== this._ghostToken || !this.sys || !this.sys.isActive() || !g) return;
+      this.ghost = g;
+      this.ghostText = this.add.text(20, 62, '', {
+        fontSize: '18px', fontFamily: 'Arial Black, Arial, sans-serif', color: '#cfe8ff', stroke: '#000000', strokeThickness: 4
+      }).setDepth(3000);
+      this._ghostShown = null;
+      this._updateGhost(true);
+    }).catch(() => {});
+  }
+
+  /** v2.3: power-up moments for the replay ('D' = DOUBLE DOWN). A pick-up during a pause counts at the pause. */
+  _recordFx(code) {
+    if (!this.replay || !this.rhythmSystem) return;
+    const at = (this.isPaused && this._pausedAtMs != null) ? this._pausedAtMs : this.rhythmSystem.nowMs();
+    this.replay.recordFx(at, code);
+  }
+
+  _recordJudgment(marker, judgment) {
+    if (!this.replay || !marker) return;
+    let lane = this.laneConfig ? this.laneConfig.findIndex(l => l.x === marker.laneX) : 0;
+    if (lane < 0) lane = 0;
+    this.replay.record(this.rhythmSystem.nowMs(), lane, judgment, this.score);
+  }
+
+  _updateGhost(force = false) {
+    if (!this.ghost || !this.ghostText || this.isPaused || !this.replay) return;
+    const gScore = this.ghost.advance(this.replay.elapsed(this.rhythmSystem.nowMs()));
+    const lead = this.ghost.lead(this.score);
+    const key = gScore + '|' + lead;
+    if (!force && key === this._ghostShown) return;     // only touch the text when it changes
+    this._ghostShown = key;
+    const who = this.ghost.source === 'remote' ? 'WORLD #1' : 'BEST RUN';
+    const vs = lead > 0 ? `+${lead} AHEAD` : lead < 0 ? `${lead} BEHIND` : 'TIED';
+    this.ghostText.setText(`GHOST · ${who} ${this.ghost.name}: ${gScore}  (${vs})`);
+    this.ghostText.setColor(lead >= 0 ? '#9dffb0' : '#ffb3b3');
+  }
+
+  _submitRun(playerName) {
+    if (this._runSubmitted) return;
+    this._runSubmitted = true;
+    if (this.chartMode === 'record') { this._saveChartRecording(); return; }   // v2.3: a recording session isn't ranked
+    const replay = this.replay ? this.replay.toJSON(this.rhythmSystem.nowMs()) : null;
+    Leaderboard.submitScore({ name: playerName, score: this.score, enemies: this.enemiesDefeated, board: this.runBoard || 'endless', replay })
+      .then(r => { this.lastSubmit = r; console.log(`leaderboard: run saved (local rank ${r.rank || '—'}, online: ${r.remote}${r.remoteRank ? ', world rank #' + r.remoteRank : ''})`); })
+      .catch(e => console.warn('leaderboard: submit failed', e));
+  }
+
   update() {
-    this.updateMarkerPositions();
     this._updateChartSpawns();
-    this._syncPlaylistSearchPosition();
+    this._renderMarkers();
+    this._updateGhost();
+  }
+
+  // ── v2.3: charts (see Charts.js) ─────────────────────────────────────────────────
+  /** Song position in ms of the playing track (Phaser computes seek from the audio clock). */
+  _songMs() {
+    const s = this.currentTrack;
+    if (!s || !s.isPlaying || typeof s.seek !== 'number') return null;
+    return s.seek * 1000;
+  }
+  async _loadChartIndex() {
+    try { this.chartIndex = (await MediaLibrary.getKV(CHART_INDEX_KEY, [])) || []; } catch (e) { this.chartIndex = []; }
+    const playable = (this.playlist || []).filter(t => this.chartIndex.includes(t.key));
+    if (!playable.length) {
+      this.chartRun = false;
+      this.showFeedback('NO CHARTS YET — RANDOM NOTES', 0xffaa00);
+      console.log('charts: no saved charts for these songs — Settings ▸ MORE ▸ CHARTS = RECORD to make one');
+    }
+    return playable.length;
+  }
+  _onTrackStarted(track) {
+    if (this.chartMode === 'record') {
+      this._saveChartRecording();                     // the previous song's taps, if any
+      this.chartRecorder = new ChartRecorder({ songKey: track.key, title: track.title, artist: track.artist });
+      this.showFeedback('● RECORDING A CHART — TAP ALONG', 0xff4466);
+      return;
+    }
+    if (this.chartMode !== 'play') return;
+    if (this.chartRun === false && !this.chartIndex.includes(track.key)) { this._chartSongsUsed.add('random'); this._applyRunBoard(); return; }
+    this.chartRun = null;                             // no random markers while we look
+    const token = (this._chartToken = {});
+    MediaLibrary.getKV(chartKvKey(track.key), null).then(chart => {
+      if (token !== this._chartToken || !this.sys || !this.sys.isActive()) return;
+      const check = chart ? validateChart(chart, this.laneConfig.map(l => l.keys)) : { ok: false, reason: 'no chart for this song' };
+      if (!check.ok) {
+        this.chartRun = false;                        // random markers for this song
+        this._chartSongsUsed.add('random');
+        this._applyRunBoard();
+        this.showFeedback(chart ? 'CHART UNUSABLE — RANDOM NOTES' : 'NO CHART — RANDOM NOTES', 0xffaa00);
+        if (chart) console.warn('charts: ' + track.key + ' — ' + check.reason);
+        return;
+      }
+      const spawner = new ChartSpawner(chart);
+      const songMs = this._songMs();
+      spawner.reset(songMs != null ? songMs : 0);
+      this.chartRun = { key: track.key, chart, spawner, travelMs: (60000 / chart.meta.bpm) * (this.isMobile ? 1.4 : 2.0) };
+      this._chartSongsUsed.add(track.key);
+      this._applyRunBoard();
+      console.log(`charts: playing "${chart.meta.title}" — ${chart.notes.length} notes on ${this.runBoard}`);
+    }).catch(() => { if (token === this._chartToken) this.chartRun = false; });
+  }
+  /** → true when the scene handled it (a chart being played loops until the run ends). */
+  _onTrackComplete(track) {
+    if (this.chartMode === 'record') { this._saveChartRecording(); return false; }
+    if (this.chartMode === 'play' && this.chartRun && this.chartRun.key === track.key) { this.playSpecificTrack(track); return true; }
+    return false;
+  }
+  /** One song from start to finish on its chart → 'chart:<song>'; a mix → 'chart:mixed'. */
+  _applyRunBoard() {
+    const used = [...this._chartSongsUsed];
+    const charts = used.filter(k => k !== 'random');
+    const board = !charts.length ? 'endless' : (used.length === 1 ? chartBoard(charts[0]) : 'chart:mixed');
+    if (board === this.runBoard) return;
+    const fresh = this.runBoard === 'endless' && this.replay && this.replay.events.length === 0;
+    this.runBoard = board;
+    if (this.replay) this.replay.board = board;
+    if (fresh) this._loadGhost(board);
+  }
+  _updateChartSpawns() {
+    const run = this.chartRun;
+    if (!run || this.isPaused || this.currentTrackKey !== run.key) return;
+    const songMs = this._songMs();
+    if (songMs == null) return;
+    const travel = run.travelMs * (this.powerups ? this.powerups.travelScale() : 1);
+    const due = run.spawner.due(songMs, travel);
+    if (!due.length) return;
+    const rawNow = this.rhythmSystem.now() * 1000;
+    for (const [t, lane, key] of due) {
+      if (t < songMs - 200) continue;                 // after a stall: too late to show, skip it
+      this._spawnMarker(lane, key, rawNow + (t - songMs), travel);
+    }
+  }
+  _recordChartTap(inputKey, tappedLaneIdx) {
+    const rec = this.chartRecorder;
+    const songMs = this._songMs();
+    if (!rec || songMs == null) return;
+    let lane = tappedLaneIdx;
+    if (lane == null) lane = this.laneConfig.findIndex(l => l.keys.includes(inputKey));
+    if (lane == null || lane < 0 || !this.laneConfig[lane]) return;
+    const key = inputKey !== 'WILDCARD' && this.laneConfig[lane].keys.includes(inputKey) ? inputKey : this.laneConfig[lane].keys[0];
+    // what the player HEARD: the song position minus the calibration offset
+    if (!rec.tap(songMs - (this.rhythmSystem.userLatencyMs || 0), lane, key)) return;
+    const { height } = this.scale;
+    this.createShockwave(this.laneConfig[lane].x, height * 0.85, this.laneConfig[lane].color);
+    if (!this._recText || !this._recText.active) {
+      this._recText = this.add.text(20, 100, '', { fontSize: '18px', fontFamily: 'Arial Black, Arial, sans-serif', color: '#ff6688', stroke: '#000000', strokeThickness: 4 }).setDepth(3000);
+    }
+    this._recText.setText(`● REC ${rec.count} NOTES`);
+  }
+  /** Saves the current song's taps as its chart (quantised to the detected beat grid). */
+  _saveChartRecording() {
+    const rec = this.chartRecorder;
+    this.chartRecorder = null;
+    if (!rec || rec.count < CHART_LIMITS.minNotesToSave) return null;
+    const cached = this.detectedBPMs && this.detectedBPMs.get(rec.songKey);
+    const grid = cached && typeof cached === 'object' ? cached : null;
+    const chart = rec.toChart({ bpm: grid ? grid.bpm : (this.currentBPM || 120), offset: grid ? grid.offset : 0, quantize: grid ? { division: 4 } : null });
+    const check = validateChart(chart, this.laneConfig.map(l => l.keys));
+    if (!check.ok) { console.warn('charts: recording not saved — ' + check.reason); return null; }
+    MediaLibrary.setKV(chartKvKey(rec.songKey), chart)
+      .then(() => MediaLibrary.getKV(CHART_INDEX_KEY, []))
+      .then(idx => MediaLibrary.setKV(CHART_INDEX_KEY, Array.from(new Set([...(idx || []), rec.songKey]))))
+      .then(() => console.log(`charts: saved ${chart.notes.length} notes for "${chart.meta.title}" (${chartKvKey(rec.songKey)})`))
+      .catch(e => console.warn('charts: save failed', e));
+    if (this.sys && this.sys.isActive()) this.showFeedback(`CHART SAVED · ${chart.notes.length} NOTES`, 0x00ffcc);
+    return chart;
+  }
+
+  /** v2.1 — position every live marker from the conductor clock; sweep misses. */
+  _renderMarkers() {
+    if (this.isPaused || !this.beatMarkers || !this.beatMarkers.length) return;
+    const now = this.rhythmSystem.nowMs();
+    const missAfterMs = 300 * (this.powerups ? this.powerups.windowScale() : 1) * (this.timingScale || 1);
+    for (let i = this.beatMarkers.length - 1; i >= 0; i--) {
+      const m = this.beatMarkers[i];
+      if (m.hit || !m.sprite || !m.sprite.active) continue;
+      const remaining = m.targetTime - now;
+      if (remaining < -missAfterMs) { this.handleMiss(m); continue; }
+      const p = ConductorMath.markerProgress(m.targetTime, now, m.travelTime);
+      m.sprite.y = m.spawnY + (m.targetY - m.spawnY) * p;
+    }
   }
 }
-
-// Block 1 escape hatch: set true to restore the legacy tween-driven marker fall.
-GameScene.MARKER_TWEEN_FALLBACK = false;
 

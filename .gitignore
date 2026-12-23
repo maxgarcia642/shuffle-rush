@@ -4,9 +4,12 @@
 # before running the game locally (see README / superprompt S2).
 assets/
 
-# InstantDB credentials (Block 7) — never commit real config.
-instant_db_config.js
-
 # OS noise
 .DS_Store
 Thumbs.db
+
+# Test tooling output (runtime-test/)
+runtime-test/node_modules/
+runtime-test/app/
+runtime-test/rt-out*/
+runtime-test/package-lock.json

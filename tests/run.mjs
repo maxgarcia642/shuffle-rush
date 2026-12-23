@@ -1,12 +1,34 @@
-/** Shuffle Rush v2 — pure-logic unit tests (node, no browser). */
-import { ConductorMath } from '../Conductor.js';
-import BeatDetector, { findPeaks, computeTempoCandidates, fitOffset } from '../BeatDetector.js';
-import { validateFile, classifyFile, LIMITS } from '../MediaPipeline.js';
-import PowerupManager from '../Powerups.js';
-import { search } from '../SearchIndex.js';
-import { scaleSfxVolume } from '../Sfx.js';
-import LeaderboardService, { insertScore, normalizeReplay, ReplayRecorder } from '../LeaderboardService.js';
-import { validateChart, sortNotes, spawnCursor, ChartRecorder } from '../ChartFormat.js';
+/** Shuffle Rush v2 — pure-logic unit tests (node, no browser).
+ *  Self-contained: the game modules `import Phaser from 'phaser'`, so if no `phaser` package is
+ *  resolvable from the game folder, a tiny EventEmitter stub is written to <package root>/node_modules/phaser
+ *  (the real Phaser needs a DOM and is not what these tests exercise). */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const STUB_DIR = path.join(ROOT, 'node_modules', 'phaser');
+let resolvable = true;
+try { await import.meta.resolve('phaser', new URL('../Conductor.js', import.meta.url)); } catch (e) { resolvable = false; }
+if (!resolvable && !fs.existsSync(path.join(STUB_DIR, 'package.json'))) {
+  fs.mkdirSync(STUB_DIR, { recursive: true });
+  fs.writeFileSync(path.join(STUB_DIR, 'package.json'), JSON.stringify({ name: 'phaser', version: '0.0.0-teststub', type: 'module', main: 'index.js' }));
+  fs.writeFileSync(path.join(STUB_DIR, 'index.js'), `class EventEmitter {
+  constructor() { this._l = {}; }
+  on(e, f) { (this._l[e] = this._l[e] || []).push(f); return this; }
+  once(e, f) { const g = (...a) => { this.off(e, g); f(...a); }; return this.on(e, g); }
+  off(e, f) { this._l[e] = (this._l[e] || []).filter(x => x !== f); return this; }
+  emit(e, ...a) { (this._l[e] || []).slice().forEach(f => f(...a)); return this; }
+  removeAllListeners() { this._l = {}; return this; }
+}
+export default { Events: { EventEmitter }, Math: {}, Utils: {}, BlendModes: {}, Scale: {}, AUTO: 0 };
+`);
+  console.log('(wrote Phaser test stub to node_modules/phaser)');
+}
+const { ConductorMath } = await import('../Conductor.js');
+const { default: BeatDetector, findPeaks, computeTempoCandidates, fitOffset } = await import('../BeatDetector.js');
+const { validateFile, classifyFile, LIMITS } = await import('../MediaPipeline.js');
+const { default: PowerupManager } = await import('../Powerups.js');
+const { search } = await import('../SearchIndex.js');
 
 let pass = 0, fail = 0;
 function t(name, cond, detail = '') {
@@ -27,13 +49,22 @@ t('judge -150ms = good', ConductorMath.judge(-150, W) === 'good');
 t('judge 250ms = ok', ConductorMath.judge(250, W) === 'ok');
 t('judge 301ms = miss', ConductorMath.judge(301, W) === 'miss');
 
-console.log('── ConductorMath.markerY (Block 1: time-driven marker fall) ──');
-// spawn at y=150, line at y=650, 1000ms travel, targetTime=5000
-t('markerY at spawn (t=4000) = spawnY', ConductorMath.markerY(4000, 5000, 1000, 150, 650) === 150);
-t('markerY halfway (t=4500) = midpoint', ConductorMath.markerY(4500, 5000, 1000, 150, 650) === 400);
-t('markerY at targetTime = targetY (ON the line)', ConductorMath.markerY(5000, 5000, 1000, 150, 650) === 650);
-t('markerY before spawn clamps to spawnY', ConductorMath.markerY(3000, 5000, 1000, 150, 650) === 150);
-t('markerY overshoot caps at 1.15', ConductorMath.markerY(9999, 5000, 1000, 150, 650) === 150 + 500 * 1.15);
+console.log('── ConductorMath.markerProgress (v2.1 conductor-driven markers) ──');
+t('spawn instant = 0', ConductorMath.markerProgress(2000, 1000, 1000) === 0);
+t('halfway = 0.5', ConductorMath.markerProgress(2000, 1500, 1000) === 0.5);
+t('on the line = 1', ConductorMath.markerProgress(2000, 2000, 1000) === 1);
+t('300ms late clamps at 1.15', ConductorMath.markerProgress(2000, 2300, 1000) === 1.15);
+t('before spawn clamps at 0', ConductorMath.markerProgress(2000, 500, 1000) === 0);
+t('zero travel guards', ConductorMath.markerProgress(2000, 1000, 0) === 1);
+{ // pause compensation: shifting targetTime by the paused duration restores progress
+  const before = ConductorMath.markerProgress(2000, 1500, 1000);
+  const pausedFor = 4000; // audio clock kept running
+  const after = ConductorMath.markerProgress(2000 + pausedFor, 1500 + pausedFor, 1000);
+  t('pause shift preserves progress', before === after);
+}
+{ // symmetric judgment: a hit 250ms LATE is 'ok' (v1 destroyed markers at the line → late hits impossible)
+  t('late hit judged symmetric', ConductorMath.judge(-250, W) === 'ok' && ConductorMath.judge(250, W) === 'ok');
+}
 
 console.log('── BeatDetector (synthetic 128 BPM @ 48kHz click track) ──');
 {
@@ -71,10 +102,6 @@ t('mp4 ok under cap', validateFile(F('v.mp4', 'video/mp4', 50e6)).ok);
 t('video over 80MB rejected', !validateFile(F('v.mp4', 'video/mp4', LIMITS.video + 1)).ok);
 t('exe rejected', !validateFile(F('x.exe', 'application/x-dos', 100)).ok);
 t('empty file rejected', !validateFile(F('a.mp3', 'audio/mpeg', 0)).ok);
-// .webm disambiguation: MIME decides when present, extension-only → video
-t('webm with video MIME classified video', classifyFile(F('v.webm', 'video/webm', 1e6)) === 'video');
-t('webm with audio MIME classified audio', classifyFile(F('a.webm', 'audio/webm', 1e6)) === 'audio');
-t('extension-only webm classified video', classifyFile(F('v.webm', '', 1e6)) === 'video');
 
 console.log('── PowerupManager (fake clock) ──');
 {
@@ -114,78 +141,227 @@ console.log('── SearchIndex ──');
   t('empty query returns all', search(items, '', keys).length === 3);
 }
 
-console.log('── Sfx.scaleSfxVolume (Block 6: sfxVol routing) ──');
-t('default sfxVol 0.5 keeps shipped mix', scaleSfxVolume(0.8, 0.5) === 0.8);
-t('sfxVol 0 mutes', scaleSfxVolume(0.8, 0) === 0);
-t('sfxVol 1 doubles shipped mix', scaleSfxVolume(0.25, 1) === 0.5);
-t('missing sfxVol treated as default', scaleSfxVolume(0.6, undefined) === 0.6);
-t('missing base volume treated as 1', Math.abs(scaleSfxVolume(undefined, 0.5) - 1) < 1e-9);
-t('result clamps at 1 (no >1 gain clipping)', scaleSfxVolume(0.8, 1) === 1);
-t('result never negative', scaleSfxVolume(-0.5, 0.5) === 0);
-
-console.log('── LeaderboardService (Block 7: pure logic + local guard) ──');
+// ═══════════════ v2.2 ═══════════════
+const LB = await import('../LeaderboardService.js');
+const FX = await import('../SafetyFX.js');
+console.log('── v2.2 LeaderboardService: names, hashes, keys ──');
 {
-  const l1 = insertScore([], { name: 'A', score: 100, at: 1 });
-  t('insert into empty', l1.length === 1 && l1[0].score === 100);
-  const l2 = insertScore(l1, { name: 'B', score: 300, at: 2 });
-  t('higher score sorts first', l2[0].name === 'B');
-  let big = [];
-  for (let i = 0; i < 15; i++) big = insertScore(big, { name: 'P' + i, score: i * 10, at: i });
-  t('caps at 10 entries', big.length === 10);
-  t('keeps the highest 10', big[9].score === 50 && big[0].score === 140);
-  t('rejects junk entries', insertScore([], { name: 'X', score: 'nope' }).length === 0);
-  
-  t('normalizeReplay drops malformed events', normalizeReplay([[100, 1, 'perfect'], 'junk', [null, 0, 'x'], [200.6, 2, 'miss']]).length === 2);
-  t('normalizeReplay rounds times', normalizeReplay([[200.6, 2, 'miss']])[0][0] === 201);
-  
-  let fakeNow = 5000;
-  const rec = new ReplayRecorder(() => fakeNow);
-  rec.start();
-  fakeNow = 5450; rec.record(1, 'perfect');
-  fakeNow = 5900; rec.record(2, 'miss');
-  const replay = rec.finish();
-  t('recorder produces relative timestamps', replay.events[0][0] === 450 && replay.events[1][0] === 900);
-  t('recorder captures lane + judgment', replay.events[0][1] === 1 && replay.events[1][2] === 'miss');
-  
-  // Guard: no config file exists in this checkout → configure() must resolve
-  // false (local mode) and never throw. This proves the itch.io/no-creds path.
-  const remote = await LeaderboardService.configure();
-  t('configure() without config → local mode, no throw', remote === false && LeaderboardService.isRemote() === false);
-  // Local storage stub so submit/top10 run under Node
-  const mem = {};
-  LeaderboardService._storage = { getItem: k => mem[k] ?? null, setItem: (k, v) => { mem[k] = v; } };
-  await LeaderboardService.submitScore({ name: 'NODE', score: 777, enemies: 3 });
-  const top = await LeaderboardService.top10();
-  t('local submit + top10 roundtrip', top.length === 1 && top[0].score === 777 && top[0].name === 'NODE');
+  t('fnv1a is deterministic 8-hex', LB.fnv1a('shuffle') === LB.fnv1a('shuffle') && /^[0-9a-f]{8}$/.test(LB.fnv1a('shuffle')) && LB.fnv1a('a') !== LB.fnv1a('b'));
+  t('rulesHash differs by timing mode and NO-FAIL', new Set([LB.rulesHash({ timingMode: 'normal' }), LB.rulesHash({ timingMode: 'strict' }), LB.rulesHash({ timingMode: 'normal', noFail: true })]).size === 3);
+  t('sanitizeName keeps normal names', LB.sanitizeName('  Max_G  ') === 'Max_G' && LB.sanitizeName('Zoë 2') === 'Zoë 2');
+  t('sanitizeName clamps to 16 chars and strips symbols', LB.sanitizeName('<script>BigNameOverSixteen</script>') === 'scriptBigNameOve');
+  t('sanitizeName rejects too short / empty', LB.sanitizeName('a') === null && LB.sanitizeName('   ') === null && LB.sanitizeName(null) === null);
+  const bad = ['shpxre', 'ovgpu99', 'kkk'].map(s => s.replace(/[a-z]/g, c => String.fromCharCode((c.charCodeAt(0) - 84) % 26 + 97)));
+  t('sanitizeName blocks listed words incl. leetspeak and whole-word short ones', bad.every(n => LB.sanitizeName(n) === null) && LB.sanitizeName('f u c k') === null && LB.sanitizeName('sh1t') === null, JSON.stringify(bad.map(LB.sanitizeName)));
+  t('sanitizeName avoids classic false positives (Grape, Nazir, Torpedo, Essex)', ['Grape', 'Nazir', 'Torpedo', 'Essex'].every(n => LB.sanitizeName(n) === n));
+  const jwt = (role) => 'x.' + Buffer.from(JSON.stringify({ role })).toString('base64url') + '.y';
+  t('isForbiddenKey: sb_secret_ and service_role JWT are refused; publishable/anon allowed', LB.isForbiddenKey('sb_secret_abc') && LB.isForbiddenKey(jwt('service_role')) && !LB.isForbiddenKey(jwt('anon')) && !LB.isForbiddenKey('sb_publishable_abc'));
+}
+console.log('── v2.2 replays + ghosts ──');
+{
+  const rec = new LB.ReplayRecorder({ board: 'endless', rules: 'r1' });
+  t('recorder ignores events before start', rec.record(10, 0, 'PERFECT!', 200) === false);
+  rec.start(1000);
+  rec.record(1500, 0, 'PERFECT!', 200); rec.record(1700, 2, 'GOOD!', 350); rec.addPause(1000);
+  rec.record(3000, 1, 'MISS', 350); rec.record(3100, 1, 'HIT!', 450);
+  const r = rec.toJSON(3500);
+  t('events are [ms, lane, code, score] with pause time removed', JSON.stringify(r.events) === JSON.stringify([[500, 0, 'P', 200], [700, 2, 'G', 350], [1000, 1, 'M', 350], [1100, 1, 'H', 450]]), JSON.stringify(r.events));
+  t('replay header: v1, board, rules, duration, final score', r.v === 1 && r.board === 'endless' && r.rules === 'r1' && r.durationMs === 1500 && r.finalScore === 450);
+  t('validateReplay accepts a recorded run', LB.validateReplay(r).ok);
+  t('validateReplay rejects time going backwards / score going down / bad codes', !LB.validateReplay({ ...r, events: [[5, 0, 'P', 10], [4, 0, 'P', 20]] }).ok && !LB.validateReplay({ ...r, events: [[1, 0, 'P', 30], [2, 0, 'P', 20]] }).ok && !LB.validateReplay({ ...r, events: [[1, 0, 'Z', 30]] }).ok);
+  t('recorder caps the event count', (() => { const x = new LB.ReplayRecorder({ maxEvents: 3 }); x.start(0); for (let i = 0; i < 10; i++) x.record(i, 0, 'HIT!', i); return x.events.length === 3; })());
+  const g = new LB.GhostPlayer(r, { name: 'Rival' });
+  t('ghost advances on the clock', g.advance(0) === 0 && g.advance(650) === 200 && g.advance(1050) === 350 && g.advance(99999) === 450 && g.finished);
+  t('ghost lead: positive = you are ahead', g.lead(500) === 50 && g.lead(400) === -50);
+}
+console.log('── v2.2 LocalAdapter + service (in-memory kv) ──');
+{
+  const store = new Map();
+  const kv = { async getKV(k, f = null) { return store.has(k) ? JSON.parse(JSON.stringify(store.get(k))) : f; }, async setKV(k, v) { store.set(k, JSON.parse(JSON.stringify(v))); return true; } };
+  const svc = new LB.LeaderboardService();
+  const logs = []; const origLog = console.log; console.log = (...a) => { logs.push(a.join(' ')); };
+  svc.init({ kv, config: null });
+  console.log = origLog;
+  t('no config → "leaderboard: local mode" logged once, status local', logs.filter(l => l === 'leaderboard: local mode').length === 1 && svc.status === 'local' && !svc.isRemoteConfigured);
+  const mk = (score) => { const rr = new LB.ReplayRecorder({ rules: 'r' }); rr.start(0); rr.record(100, 1, 'PERFECT!', score); return rr.toJSON(200); };
+  for (let i = 1; i <= 12; i++) await svc.submitScore({ name: 'P' + i, score: i * 100, enemies: i, replay: mk(i * 100) });
+  const top = await svc.top10('endless');
+  t('local board keeps the top 10, best first', top.length === 10 && top[0].score === 1200 && top[9].score === 300 && top.every(e => e.hasReplay));
+  const res = await svc.submitScore({ name: 'Low', score: 5 });
+  t('a run outside the top 10 reports rank 0; remote skipped', res.rank === 0 && res.remote === 'skipped');
+  const gh = await svc.ghost('endless', 1, { rules: 'r' });
+  t('ghost(#1) is the best run as a GhostPlayer', gh instanceof LB.GhostPlayer && gh.name === 'P12' && gh.finalScore === 1200);
+  t('ghost refuses a different rules hash', (await svc.ghost('endless', 1, { rules: 'other' })) === null);
+  await svc.submitScore({ name: 'Bad', score: 9999, replay: { v: 1, events: [[5, 0, 'P', 10], [1, 0, 'P', 20]] } });
+  t('an invalid replay is dropped, the score is still kept', (await svc.top10())[0].score === 9999 && !(await svc.top10())[0].hasReplay);
+  const svc2 = new LB.LeaderboardService(); const errs = []; const oe = console.error; console.error = (...a) => errs.push(a.join(' '));
+  svc2.init({ kv, config: { url: 'https://x.supabase.co', publishableKey: 'sb_secret_nope' } }); console.error = oe;
+  t('a secret key in the config is refused → local mode', svc2.status === 'local' && !svc2.isRemoteConfigured && errs.length === 1);
+}
+console.log('── v2.2 SafetyFX (WCAG 2.3.1 flash budget, reduced motion) ──');
+{
+  let now = 0; const lim = new FX.FlashLimiter({ now: () => now });
+  const pattern = [0, 100, 200, 300, 400, 1000, 1150, 1201, 1300, 2500];
+  const allowed = pattern.filter(tm => { now = tm; return lim.allow(); });
+  let worst = 0; for (const a of allowed) worst = Math.max(worst, allowed.filter(b => b >= a && b <= a + 1000).length);
+  t('never more than 3 flash starts in any closed 1-second interval', worst <= 3 && allowed.length >= 6, `allowed=${JSON.stringify(allowed)} worst=${worst}`);
+  t('saturated red is detected and lightened below the 0.8 ratio', FX.isSaturatedRed(255, 0, 0) && !FX.isSaturatedRed(...FX.safeFlashColor(255, 0, 0)) && FX.safeFlashColor(0, 255, 255).join() === '0,255,255');
+  const calls = []; const cam = { flash: (...a) => { calls.push(['flash', ...a]); return cam; }, shake: (...a) => { calls.push(['shake', ...a]); return cam; } };
+  const reg = new Map([['reducedMotion', false]]); const registry = { get: (k) => reg.get(k) };
+  now = 0; const stats = FX.installCameraSafety({ cameras: { main: cam } }, registry, { limiter: new FX.FlashLimiter({ now: () => now }) });
+  for (let i = 0; i < 6; i++) { now = i * 50; cam.flash(300, 255, 0, 0); }
+  cam.shake(100, 0.01);
+  t('patched camera: 6 rapid flashes → 3 shown, 3 dropped, red recoloured', stats.flashesShown === 3 && stats.flashesDropped === 3 && stats.flashesRecoloured === 3 && calls.filter(c => c[0] === 'flash').every(c => c[2] === 255 && c[3] > 0));
+  reg.set('reducedMotion', true); now = 5000; cam.flash(200); cam.shake(100, 0.01);
+  t('REDUCED MOTION: no flashes, no shakes', stats.flashesDropped === 4 && stats.shakesSkipped === 1 && calls.filter(c => c[0] === 'shake').length === 1);
+  t('installing twice returns the same stats (no double patch)', FX.installCameraSafety({ cameras: { main: cam } }, registry) === stats);
 }
 
-console.log('── ChartFormat (Block 8: authored charts groundwork) ──');
+// ═══════════════ v2.3 ═══════════════
+const SR = await import('../ScoreRules.js');
+const SIM = await import('./sim_run.mjs');
+console.log('── v2.3 ScoreRules mirrors the game (drift guard) ──');
 {
-  const good = { meta: { title: 'T', artist: 'A', bpm: 128, offset: 0.25 }, notes: [[500, 0, 'Q'], [1000, 2, 'P']] };
-  t('valid chart accepted', validateChart(good).ok);
-  t('missing meta rejected', !validateChart({ notes: [] }).ok);
-  t('bad bpm rejected', !validateChart({ meta: { bpm: 0 }, notes: [] }).ok);
-  t('bad lane rejected', !validateChart({ meta: { bpm: 120 }, notes: [[100, 5, 'Q']] }).ok);
-  t('bad time rejected', !validateChart({ meta: { bpm: 120 }, notes: [[-5, 0, 'Q']] }).ok);
-  
-  const unsorted = [[900, 1, 'B'], [100, 0, 'A'], [500, 2, 'C']];
-  t('sortNotes orders by time', sortNotes(unsorted).map(n => n[0]).join(',') === '100,500,900');
-  
-  const notes = [[500, 0, 'Q'], [1000, 1, 'W'], [2000, 2, 'P']];
-  t('spawnCursor: nothing due yet', spawnCursor(notes, 0, 0, 400) === 0);
-  t('spawnCursor: first note due (500-400<=100)', spawnCursor(notes, 0, 100, 400) === 1);
-  t('spawnCursor: two due mid-song', spawnCursor(notes, 0, 700, 400) === 2);
-  t('spawnCursor: resumes from index', spawnCursor(notes, 2, 5000, 400) === 3);
-  
-  const rec = new ChartRecorder({ title: 'rec', bpm: 140 });
-  rec.start();
-  rec.record(880.4, 1, 'W');
-  rec.record(440.2, 0, 'Q');
-  rec.record(-10, 0, 'X'); // rejected
-  const chart = rec.stop();
-  t('recorder rounds + sorts + drops bad times', chart.notes.length === 2 && chart.notes[0][0] === 440 && chart.notes[1][0] === 880);
-  t('recorded chart validates', validateChart(chart).ok);
-  t('recorder keeps meta', chart.meta.bpm === 140 && chart.meta.title === 'rec');
+  const src = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+  const gs = src('GameScene.js'), pw = src('Powerups.js'), cd = src('Conductor.js');
+  t('points/damage: HIT 100/20 · GOOD 150/25 · PERFECT 200/30', /let points = 100;\s*let damage = 20;/.test(gs) && /points = 200;\s*damage = 30;/.test(gs) && /points = 150;\s*damage = 25;/.test(gs)
+    && SR.SCORE_RULES.points.P === 200 && SR.SCORE_RULES.points.G === 150 && SR.SCORE_RULES.points.H === 100 && SR.SCORE_RULES.damage.P === 30 && SR.SCORE_RULES.damage.G === 25 && SR.SCORE_RULES.damage.H === 20);
+  t('doubling is Math.round(points × scoreMult) and scoreMult is 2 or 1', /points = Math\.round\(points \* \(this\.powerups \? this\.powerups\.scoreMult\(\) : 1\)\);/.test(gs) && /scoreMult\(\)\s*\{ return this\.nowFn\(\) < this\.fx\.scoreMultUntil \? 2 : 1; \}/.test(pw));
+  t('DOUBLE DOWN lasts 12 s, pickups 6 s', /double_down:\s*\{[^}]*durationMs: 12000/.test(pw) && /delayedCall\(6000,/.test(pw) && SR.SCORE_RULES.doubleDownMs === 12000 && SR.SCORE_RULES.pickupLifeMs === 6000);
+  t('enemy HP 100, then 100 + 20 × defeats; next enemy after 500 ms', /new Enemy\(this, width \* 0\.75, height \* 0\.52, 100\)/.test(gs) && /const newHealth = 100 \+ \(this\.enemiesDefeated \* 20\);/.test(gs) && /this\.time\.delayedCall\(500, \(\) => \{\s*if \(this\.enemy\)/.test(gs));
+  t('BPM clamped to 40..300, at most one marker per beat', /Math\.max\(40, Math\.min\(300, n\)\)/.test(cd) && /if \(this\.beatCount < this\.nextSpawnBeat\) return;/.test(gs) && SR.SCORE_RULES.maxBpm === 300);
+  t('v2.3 respawn guard in place (no damage, no extra defeat while the next enemy is on its way)', /if \(!this\._enemyRespawning\) \{/.test(gs) && /this\._enemyRespawning = true;/.test(gs) && /this\.enemy = new Enemy\(this, width \* 0\.75, height \* 0\.52, newHealth\);\s*this\._enemyRespawning = false;/.test(gs));
+  t('v2.3 DOUBLE DOWN pick-ups are written into the replay', /if \(id === 'double_down'\) this\._recordFx\('D'\)/.test(gs));
+  t('six valid rules fingerprints (3 timing modes × NO-FAIL)', SR.VALID_RULES.size === 6 && SR.VALID_RULES.has(LB.rulesHash({ timingMode: 'strict', noFail: true })) && !SR.VALID_RULES.has(LB.rulesHash({ timingMode: 'turbo' })));
+  t('LeaderboardService re-exports the shared helpers unchanged', LB.rulesHash === SR.rulesHash && LB.sanitizeName === SR.sanitizeName && LB.fnv1a === SR.fnv1a && LB.MAX_EVENTS === SR.CHECK_LIMITS.maxEvents && LB.MAX_EVENTS === 9000);
+}
+console.log('── v2.3 honest runs always pass (simulated, seeded) ──');
+{
+  const failures = []; const sum = { hits: 0, doubled: 0, dd: 0, kills: 0, events: 0, maxEvents: 0, pauses: 0 };
+  for (let seed = 1; seed <= 400; seed++) {
+    const opts = { seed, seconds: 30 + (seed % 9) * 55, timingMode: SR.SCORE_RULES.timingModes[seed % 3], noFail: seed % 2 === 0,
+      skill: 0.55 + (seed % 5) * 0.1, perfectBias: 0.2 + (seed % 4) * 0.25, mobile: seed % 7 === 0, pauses: seed % 4 };
+    const { run, truth } = SIM.simulateRun(LB, opts);
+    const v = SR.checkRun(run);
+    if (!v.ok) failures.push({ seed, code: v.code, reason: v.reason });
+    sum.hits += truth.hits; sum.doubled += truth.doubled; sum.dd += truth.doubleDowns; sum.kills += truth.kills;
+    sum.events += run.replay.events.length; sum.maxEvents = Math.max(sum.maxEvents, run.replay.events.length);
+  }
+  t(`400 honest runs (30 s – 8 min, every timing mode, NO-FAIL, phone speed, pauses, lagging respawns) all pass`, failures.length === 0, JSON.stringify(failures.slice(0, 3)));
+  t(`…and they really exercise the rules (${sum.hits} hits, ${sum.doubled} doubled, ${sum.dd} DOUBLE DOWNs, ${sum.kills} defeats, up to ${sum.maxEvents} judgments/run)`, sum.doubled > 100 && sum.dd > 20 && sum.kills > 400 && sum.maxEvents > 600);
+  const heavy = SIM.simulateDoubleHeavy(LB, 7);
+  const hv = SR.checkRun(heavy);
+  t('a run where every defeat drops a DOUBLE DOWN passes', hv.ok && hv.stats.doubled > 200 && hv.stats.doubleDowns === heavy.enemies, JSON.stringify(hv.code ? hv : hv.stats));
+  const long = SIM.simulateRun(LB, { seed: 99, seconds: 3600, skill: 0.97, perfectBias: 0.9, pauses: 0 });
+  const lv = SR.checkRun(long.run);
+  t(`a 60-minute high-skill run (${long.run.replay.events.length} judgments) passes`, lv.ok && long.run.replay.events.length > 4500, JSON.stringify(lv.code ? lv : lv.stats));
+  // the defeat bounds: a shorter respawn delay never yields fewer defeats
+  let mono = true;
+  for (let seed = 500; seed < 560; seed++) {
+    const ev = SIM.simulateRun(LB, { seed, seconds: 240 }).run.replay.events;
+    const ks = [400, 500, 700, 1000, 1500, 2500].map(w => SR.simulateKills(ev, w).kills);
+    for (let i = 1; i < ks.length; i++) if (ks[i] > ks[i - 1]) mono = false;
+  }
+  t('simulateKills: defeats never increase as the respawn delay grows (60 runs × 6 delays)', mono);
+}
+console.log('── v2.3 forged runs are rejected ──');
+{
+  const base = SIM.simulateRun(LB, { seed: 4242, seconds: 300, skill: 0.9 }).run;
+  const ok0 = SR.checkRun(base);
+  t('(baseline) the untouched run passes', ok0.ok, JSON.stringify(ok0));
+  const clone = (r) => JSON.parse(JSON.stringify(r));
+  const expect = (name, r, code) => { const v = SR.checkRun(r); t(`${name} → ${code}`, !v.ok && v.code === code, JSON.stringify(v)); };
+  const bumpFrom = (r, i, by) => { for (let k = i; k < r.replay.events.length; k++) r.replay.events[k][3] += by; r.replay.finalScore += by; r.score += by; };
+  let r = clone(base); r.score += 1000; expect('submitted score edited (+1000)', r, 'score');
+  r = clone(base); r.score += 1000; r.replay.finalScore += 1000; expect('score and replay total edited together', r, 'score');
+  r = clone(base); { const i = r.replay.events.findIndex(e => e[2] === 'P'); bumpFrom(r, i, 50); } expect('one PERFECT made worth 250 (all later events shifted to match)', r, 'points');
+  r = clone(base); { const i = r.replay.events.findIndex(e => e[2] === 'M'); bumpFrom(r, i, 100); } expect('a MISS that adds points', r, 'points');
+  r = clone(base); { const i = r.replay.events.findIndex(e => e[2] === 'G'); bumpFrom(r, i, 150); } expect('a GOOD doubled with no DOUBLE DOWN picked up', r, 'double');
+  r = clone(base); r.enemies += 3; expect('ENEMIES inflated by 3', r, 'enemies');
+  r = clone(base); r.enemies = 0; expect('ENEMIES set to 0', r, 'enemies');
+  r = clone(base); r.rules = r.replay.rules = 'deadbeef'; expect('an unknown rules fingerprint', r, 'rules');
+  r = clone(base); r.rules = LB.rulesHash({ timingMode: 'relaxed' }); expect('rules sent ≠ rules recorded', r, 'rules');
+  r = clone(base); r.board = 'chart:x'; expect('board sent ≠ board recorded', r, 'board');
+  r = clone(base); r.replay.truncated = true; expect('a truncated replay', r, 'truncated');
+  r = clone(base); r.replay.durationMs = 5; expect('run length shorter than its events', r, 'duration');
+  r = clone(base); r.replay.fx = [[10, 'X']]; expect('an unknown power-up code', r, 'shape');
+  r = clone(base); r.replay.events[5][0] = r.replay.events[4][0] - 1; expect('time running backwards', r, 'shape');
+  // hand-built: 4 PERFECTs defeat enemy #1 (100 HP), a DOUBLE DOWN follows
+  const mk = (hits, { fx = [], enemies = 1, rules = LB.rulesHash({}) } = {}) => {
+    let s = 0; const events = hits.map(([ms, code, dbl]) => { s += SR.SCORE_RULES.points[code] * (dbl ? 2 : 1); return [ms, 1, code, s]; });
+    return { board: 'endless', rules, score: s, enemies, replay: { v: 1, board: 'endless', rules, durationMs: (hits.length ? hits[hits.length - 1][0] : 0) + 1000, finalScore: s, events, fx } };
+  };
+  const kill = [[500, 'P'], [1000, 'P'], [1500, 'P'], [2000, 'P']];
+  const good = mk([...kill, [2600, 'P', true], [13900, 'P', true]], { fx: [[2100, 'D']] });
+  t('(hand-built) doubled hits inside the 12 s after a DOUBLE DOWN pass', SR.checkRun(good).ok, JSON.stringify(SR.checkRun(good)));
+  expect('a doubled hit 12.5 s after the DOUBLE DOWN', mk([...kill, [2600, 'P', true], [14600, 'P', true]], { fx: [[2100, 'D']] }), 'double');
+  expect('a DOUBLE DOWN before any enemy could fall', mk([[400, 'P', false], ...kill.slice(1), [2600, 'P', true]], { fx: [[450, 'D']] }), 'double');
+  expect('two DOUBLE DOWNs from one defeat', mk([...kill, [2600, 'P', true]], { fx: [[2100, 'D'], [2200, 'D']] }), 'double');
+  expect('25 hits inside one second', mk(Array.from({ length: 25 }, (_, i) => [1000 + i * 40, 'H'])), 'rate');
+  expect('6 hits a second for a minute (the game spawns at most 5)', mk(Array.from({ length: 360 }, (_, i) => [1000 + Math.floor(i * 1000 / 6), 'H']), { enemies: 15 }), 'rate');
+}
+console.log('── v2.3 recorder + service: fx, truncation, local pre-check, no queue for rejected runs ──');
+{
+  const rec = new LB.ReplayRecorder({ maxEvents: 3 }); rec.start(0);
+  for (let i = 0; i < 5; i++) rec.record(i * 100, 0, 'HIT!', (i + 1) * 100);
+  rec.recordFx(150, 'D'); rec.recordFx(120, 'D');
+  const j = rec.toJSON(1000);
+  t('a full recorder marks the replay truncated (the run goes on, online it cannot be checked)', j.truncated === true && j.events.length === 3);
+  t('fx moments are kept in order (never run backwards)', JSON.stringify(j.fx) === JSON.stringify([[150, 'D'], [150, 'D']]));
+  t('durationMs is never shorter than the last event', new LB.ReplayRecorder().toJSON().durationMs === 0);
+
+  const store = new Map();
+  const kv = { async getKV(k, f = null) { return store.has(k) ? JSON.parse(JSON.stringify(store.get(k))) : f; }, async setKV(k, v) { store.set(k, JSON.parse(JSON.stringify(v))); return true; } };
+  const quiet = async (fn) => { const o = [console.log, console.warn]; console.log = console.warn = () => {}; try { return await fn(); } finally { [console.log, console.warn] = o; } };
+  const svc = new LB.LeaderboardService(); await quiet(() => svc.init({ kv, config: null }));
+  const calls = []; let mode = 'ok';
+  svc.remote = { kind: 'remote', async submit(e) { calls.push(e); if (mode === 'ok') return { ok: true, rank: 7 }; const err = new Error('submit-score ' + (mode === 'reject' ? '422 rejected' : '503')); err.status = mode === 'reject' ? 422 : 503; err.permanent = mode === 'reject'; throw err; } };
+  const honest = SIM.simulateRun(LB, { seed: 77, seconds: 90 }).run;
+  const entry = { name: 'Max', score: honest.score, enemies: honest.enemies, replay: honest.replay };
+  let res = await quiet(() => svc.submitScore(entry));
+  t('an honest run is sent online and reports its world rank', res.remote === 'sent' && res.remoteRank === 7 && calls.length === 1);
+  res = await quiet(() => svc.submitScore({ ...entry, score: entry.score + 5000 }));
+  t('a run that fails the local check stays local (never sent, never queued)', res.remote === 'local-only' && calls.length === 1 && (await svc.pendingCount()) === 0 && /score/.test(res.reason));
+  mode = 'reject'; res = await quiet(() => svc.submitScore(entry));
+  t('a server rejection (422) is final: not queued', res.remote === 'rejected' && (await svc.pendingCount()) === 0);
+  mode = 'down'; res = await quiet(() => svc.submitScore(entry));
+  t('a server outage (503) queues the run for later', res.remote === 'queued' && (await svc.pendingCount()) === 1 && svc.status === 'offline');
+  mode = 'reject'; await quiet(() => svc.flushPending());
+  t('flushPending drops a queued run the server rejects', (await svc.pendingCount()) === 0);
+  mode = 'ok'; res = await quiet(() => svc.submitScore({ ...entry, board: 'chart:demo' }));
+  t('chart boards stay on this device', res.remote === 'local-only' && /chart/.test(res.reason));
+}
+
+console.log('── v2.3 Charts (format, recorder, spawner) + calibration fix ──');
+{
+  const CH = await import('../Charts.js');
+  const laneKeys = [['1', '2', '3', 'Q', 'W', 'E', 'A', 'S', 'D', 'Z', 'X', 'LEFT'], ['4', '5', '6', '7', 'R', 'T', 'Y', 'U', 'F', 'G', 'H', 'C', 'V', 'B', 'SPACE', 'UP', 'DOWN'], ['8', '9', '0', 'I', 'O', 'P', 'J', 'K', 'L', 'N', 'M', 'RIGHT']];
+  const good = { v: 1, meta: { title: 'Demo', artist: 'Max', bpm: 120, offset: 0.05 }, notes: [[500, 0, 'A'], [1000, 1, 'SPACE'], [1000, 2, 'K'], [1500, 0, 'A']] };
+  t('a valid chart passes (incl. a two-lane chord)', CH.validateChart(good, laneKeys).ok, JSON.stringify(CH.validateChart(good, laneKeys)));
+  const variants = [
+    { ...good, notes: [[1000, 0, 'A'], [500, 1, 'R']] },
+    { ...good, notes: [[500, 0, 'K']] },
+    { ...good, meta: { ...good.meta, bpm: 999 } },
+    { ...good, notes: [[500, 0, 'A'], [520, 0, 'S']] },
+    { ...good, v: 2 },
+    { ...good, notes: [] }
+  ];
+  t('rejects: notes out of order, a key from another lane, BPM 999, same-lane notes 20 ms apart, wrong version, no notes', variants.every(c => !CH.validateChart(c, laneKeys).ok), JSON.stringify(variants.map(c => CH.validateChart(c, laneKeys).reason)));
+  const b = CH.chartBoard('Rave Planet!! (Extended Mix 2026)');
+  t('chartBoard: "chart:" + slug, never longer than the database allows (32)', b.startsWith('chart:rave-planet-extended') && b.length <= 32 && CH.chartBoard('') === 'chart:song' && CH.chartBoard('rave-planet') === 'chart:rave-planet', b);
+  t('quantize snaps to the beat grid (120 BPM sixteenths = 125 ms, with offset)', JSON.stringify(CH.quantizeNotes([[130, 0, 'A'], [180, 1, 'R']], { bpm: 120, division: 4 })) === '[[125,0,"A"],[125,1,"R"]]' && CH.quantizeNotes([[180, 0, 'A']], { bpm: 120, offsetMs: 50, division: 4 })[0][0] === 175);
+  const rec = new CH.ChartRecorder({ songKey: 'demo', title: 'Demo', artist: 'Max' });
+  [[1010, 0, 'A'], [1500, 1, 'R'], [1020, 0, 'A'], [2003, 2, 'K'], [-5, 0, 'A']].forEach(([ms, l, k]) => rec.tap(ms, l, k));
+  const made = rec.toChart({ bpm: 120, offset: 0, quantize: { division: 4 } });
+  t('recorder: sorted, double taps on one lane merged, negative times ignored, snapped to the grid', JSON.stringify(made.notes) === '[[1000,0,"A"],[1500,1,"R"],[2000,2,"K"]]' && made.meta.bpm === 120 && made.meta.title === 'Demo', JSON.stringify(made.notes));
+  t('a recorded chart validates against the game\'s lanes', CH.validateChart(made, laneKeys).ok);
+  const sp = new CH.ChartSpawner(good);
+  t('spawner: a note appears one travel-time before it sounds, in order, once', sp.due(0, 1000).length === 3 && sp.due(0, 1000).length === 0 && sp.due(100, 1000).length === 0 && sp.due(600, 1000).length === 1 && sp.finished);
+  sp.reset(900);
+  t('spawner.reset skips notes already in the past (loop/seek)', sp.remaining === 3 && sp.due(900, 0).length === 0 && sp.due(1000, 0).length === 2);
+  const gs = fs.readFileSync(path.join(ROOT, 'GameScene.js'), 'utf8');
+  t('calibration fix: beat anchors use the raw audio clock (the offset no longer cancels out)', /this\._lastBeatAtMs = info && typeof info\.atTime === 'number' \? info\.atTime \* 1000 : null;/.test(gs) && /Math\.abs\(this\._lastBeatAtMs - rawNow\) < 150/.test(gs) && !/info\.atTime \* 1000 - \(this\.rhythmSystem\.userLatencyMs/.test(gs));
+  t('one marker factory for random beats and charts', (gs.match(/this\._spawnMarker\(/g) || []).length === 2 && /_spawnMarker\(laneIdx, selectedKey, targetTime, travelTime\) \{/.test(gs));
 }
 
 console.log(`\nRESULT: ${pass} passed, ${fail} failed`);

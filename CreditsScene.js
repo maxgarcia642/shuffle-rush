@@ -14,9 +14,8 @@ export default class CreditsScene extends Phaser.Scene {
   create() {
     const { width, height } = this.scale;
     // Dynamic color-changing background (Vibrant like Menu!)
-    // Block 4: themed palette (neonRush.menuColors = the shipped set).
     ThemeManager.init(this.registry);
-    this.colors = ThemeManager.current.menuColors.map(c => ({ ...c }));
+    this.colors = ThemeManager.menuPalette();
     this.currentColorIndex = 0;
     this.bgGraphics = this.add.graphics();
     this.updateBackground();
@@ -88,14 +87,14 @@ export default class CreditsScene extends Phaser.Scene {
     // Button interactions
     linkedInIcon.on('pointerover', () => {
         this.tweens.add({ targets: linkedInIcon, scale: 1.1, duration: 100 });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     linkedInIcon.on('pointerout', () => {
         this.tweens.add({ targets: linkedInIcon, scale: 1, duration: 100 });
     });
     linkedInIcon.on('pointerdown', (pointer) => {
         pointer.event.stopPropagation();
-        this.sound.play('menu-click', { volume: 0.3 });
+        this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     
     // Use pointerup for better mobile compatibility
@@ -210,7 +209,7 @@ export default class CreditsScene extends Phaser.Scene {
         duration: 150,
         ease: 'Back.easeOut'
       });
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
 
     backButton.on('pointerout', () => {
@@ -222,7 +221,7 @@ export default class CreditsScene extends Phaser.Scene {
     });
 
     backButton.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
       this.cameras.main.fadeOut(400, 255, 0, 102);
       this.time.delayedCall(400, () => {
         this.scene.start('MenuScene');
@@ -345,7 +344,7 @@ export default class CreditsScene extends Phaser.Scene {
         text.setInteractive();
         text.on('pointerover', () => {
             this.tweens.add({ targets: text, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-            this.sound.play('menu-click', { volume: 0.2 });
+            this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
         });
         text.on('pointerout', () => {
             this.tweens.add({ targets: text, scale: 1, duration: 150, ease: 'Back.easeOut' });

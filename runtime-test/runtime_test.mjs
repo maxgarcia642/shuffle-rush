@@ -1,0 +1,970 @@
+#!/usr/bin/env node
+/**
+ * Shuffle Rush v2.3 — REAL-BROWSER runtime test (headless Chromium via Playwright).
+ * Boots the actual game (vendored Phaser 3.70, local placeholder assets), then
+ * drives it the way a player would and asserts the v2/v2.1 claims one by one.
+ *   node runtime_test.mjs <appDir> [--out dir]
+ *
+ * Renderer note: headless Chromium has no GPU; its software WebGL (SwiftShader) runs the
+ * GameScene at ~1–2 fps, which breaks any timing test. Static scenes/screenshots run on
+ * WebGL (the real look); gameplay/persistence groups run with ?forceCanvas=1 (Phaser's
+ * Canvas renderer, 28–47 fps here). The game itself ships with Phaser.AUTO untouched.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+const require = createRequire(import.meta.url);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const { chromium } = require('playwright');
+
+const dir = process.argv[2] || 'app';
+const OUT = (() => { const i = process.argv.indexOf('--out'); return i > 0 ? process.argv[i + 1] : 'rt-out'; })();
+fs.mkdirSync(OUT, { recursive: true });
+
+// ── static server ───────────────────────────────────────────────────────────
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.webm': 'video/webm', '.mp4': 'video/mp4' };
+const PIXEL_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+const served404 = [];
+const server = http.createServer((req, res) => {
+  const p = decodeURIComponent(req.url.split('?')[0]);
+  if (p.startsWith('/__rosebud/')) { res.writeHead(200, { 'Content-Type': 'image/png' }); res.end(PIXEL_PNG); return; } // Rosebud serves these in production
+  const fp = path.join(dir, p === '/' ? 'index.html' : p);
+  if (!fs.existsSync(fp) || fs.statSync(fp).isDirectory()) { served404.push(p); res.writeHead(404); res.end(); return; }
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(fp).toLowerCase()] || 'application/octet-stream' });
+  fs.createReadStream(fp).pipe(res);
+});
+await new Promise(r => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}/`;
+const url = (canvas) => base + 'index.html' + (canvas ? '?forceCanvas=1' : '');
+
+// ── harness ─────────────────────────────────────────────────────────────────
+const results = [];
+const S = (id, name, reason) => { results.push({ id, name, ok: null, evidence: String(reason).slice(0, 240) }); console.log(`SKIP  ${id} ${name} — ${reason}`); };
+// ONLY=G,H,G10 node runtime_test.mjs app → run just those groups (A also covers B). Full evidence goes to results.json.
+const ONLY = process.env.ONLY ? new Set(process.env.ONLY.split(',').map(x => x.trim())) : null;
+const want = (g) => !ONLY || ONLY.has(g);
+const T = (id, name, ok, evidence = '') => { results.push({ id, name, ok: !!ok, evidence: String(evidence).slice(0, 1500) }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${id} ${name}${evidence ? ' — ' + String(evidence).slice(0, 170) : ''}`); };
+// Two launches: the GL flags give WebGL (SwiftShader) for the real-look screenshots but route even
+// Canvas-2D compositing through software GL (~3 fps); the plain launch runs Canvas at ~34 fps.
+const COMMON = ['--autoplay-policy=no-user-gesture-required', '--disable-renderer-backgrounding', '--disable-background-timer-throttling'];
+const browserGL = await chromium.launch({ headless: true, args: [...COMMON, '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+const browser = await chromium.launch({ headless: true, args: COMMON });
+
+async function newPage(ctxOpts = {}, initScript = null, which = 'fast') {
+  const context = await (which === 'gl' ? browserGL : browser).newContext({ viewport: { width: 1280, height: 860 }, ...ctxOpts });
+  // Phaser gates audio formats on canPlayType; headless builds may lack mp3 — placeholders are WAV bytes anyway.
+  await context.addInitScript(() => {
+    const orig = HTMLMediaElement.prototype.canPlayType;
+    HTMLMediaElement.prototype.canPlayType = function (t) { const r = orig.call(this, t); return r || (/audio\/(mpeg|mp3|ogg|wav|x-wav|webm|aac|mp4)/.test(t) ? 'probably' : r); };
+  });
+  if (initScript) await context.addInitScript(initScript);
+  // v2.3: the shipped LeaderboardConfig.js points at the live Supabase project — keep the test offline
+  // and local by default; G10/G11 register their own (later routes win).
+  await context.route('**/LeaderboardConfig.js', r => r.fulfill({ contentType: 'text/javascript', body: 'export const SUPABASE_CONFIG = null;' }));
+  const page = await context.newPage();
+  const log = { errors: [], console: [] };
+  page.on('pageerror', e => log.errors.push(String(e.message || e)));
+  page.on('console', m => { log.console.push(m.text()); if (m.type() === 'error') log.errors.push('console.error: ' + m.text()); });
+  page.log = log; page.ctx = context;
+  return page;
+}
+const shot = (page, name, timeout = 30000) => page.screenshot({ path: path.join(OUT, name + '.png'), timeout }).then(() => true).catch(() => false);
+// Pixel analysis of what the user actually sees (page screenshot), not a WebGL readback.
+const shotStats = async (page, timeout = 30000) => {
+  let buf; try { buf = await page.screenshot({ timeout }); } catch (e) { return { error: 'screenshot timed out after ' + timeout + ' ms (software WebGL)' }; }
+  const b64 = Buffer.from(buf).toString('base64');
+  return page.evaluate(async (b64) => {
+    const img = new Image(); img.src = 'data:image/png;base64,' + b64; await img.decode();
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data; const hist = new Map(); let n = 0;
+    for (let i = 0; i < d.length; i += 4 * 97) { const k = ((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4); hist.set(k, (hist.get(k) || 0) + 1); n++; }
+    const top = Math.max(...hist.values());
+    return { distinctColors: hist.size, dominantShare: +(top / n).toFixed(2), sampled: n };
+  }, b64);
+};
+// Where is a coloured stroke actually DRAWN on game row gy? (from the page screenshot, so it works on WebGL too)
+const strokeSpanOnRow = async (page, gy, rgb, tol = 30, timeout = 30000) => {
+  let buf; try { buf = await page.screenshot({ timeout }); } catch (e) { return { error: 'screenshot timeout' }; }
+  return page.evaluate(async ([b64, gy, rgb, tol]) => {
+    const sm = window.__game.scale; const b = sm.canvasBounds; const ds = sm.displayScale.x;
+    const img = new Image(); img.src = 'data:image/png;base64,' + b64; await img.decode();
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+    const y = Math.round(b.y + gy / sm.displayScale.y); const row = g.getImageData(0, y, c.width, 1).data; const xs = [];
+    for (let x = 0; x < c.width; x++) { const r = row[x * 4], gg = row[x * 4 + 1], bl = row[x * 4 + 2]; if (Math.abs(r - rgb[0]) < tol && Math.abs(gg - rgb[1]) < tol && Math.abs(bl - rgb[2]) < tol) xs.push((x - b.x) * ds); }
+    xs.sort((a, b) => a - b); return xs.length ? { span: [+xs[0].toFixed(0), +xs[xs.length - 1].toFixed(0)], centre: +xs[Math.floor(xs.length / 2)].toFixed(1), n: xs.length } : { none: true };
+  }, [Buffer.from(buf).toString('base64'), gy, rgb, tol]);
+};
+const waitFor = async (page, fn, ms = 8000, step = 100) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await page.evaluate(fn)) return true; await page.waitForTimeout(step); } return false; };
+const boot = async (page, canvas) => { await page.goto(url(canvas), { waitUntil: 'load' }); const ok = await waitFor(page, () => !!window.__game && window.__game.isBooted, 20000); await page.waitForTimeout(600); return ok; };
+const startScene = async (page, key) => {
+  await page.evaluate((k) => { const g = window.__game; g.scene.getScenes(true).forEach(s => g.scene.stop(s.scene.key)); g.scene.start(k); }, key);
+  const t0 = Date.now();
+  while (Date.now() - t0 < 10000) { const ok = await page.evaluate((k) => { const s = window.__game.scene.getScene(k); return !!(s && s.scene.isActive()); }, key); if (ok) break; await page.waitForTimeout(100); }
+  await page.waitForTimeout(400);
+};
+// Game-world → page coordinates through Phaser's ScaleManager (FIT + CENTER_BOTH), then a real mouse click.
+const clickWorld = async (page, wx, wy) => {
+  const p = await page.evaluate(([x, y]) => { const sm = window.__game.scale; const b = sm.canvasBounds; return { x: b.x + x / sm.displayScale.x, y: b.y + y / sm.displayScale.y }; }, [wx, wy]);
+  await page.mouse.move(p.x, p.y); await page.mouse.down(); await page.waitForTimeout(40); await page.mouse.up();
+  return p;
+};
+
+// In-page bot (v2.3): presses a marker's key when the chosen clock reaches targetTime + offsetMs.
+// clock 'now' = Conductor.nowMs() (what judgment uses) · 'raw' = the audio clock itself.
+const installBot = (page) => page.evaluate(() => {
+  window.__rtBot = {
+    code(k) { return ({ UP: 'ArrowUp', DOWN: 'ArrowDown', LEFT: 'ArrowLeft', RIGHT: 'ArrowRight', SPACE: 'Space' })[k] || (/^[0-9]$/.test(k) ? 'Digit' + k : 'Key' + k); },
+    press(k) { const code = this.code(k); window.dispatchEvent(new KeyboardEvent('keydown', { code, key: k.length === 1 ? k.toLowerCase() : k, bubbles: true })); setTimeout(() => window.dispatchEvent(new KeyboardEvent('keyup', { code, key: k, bubbles: true })), 30); },
+    async hit(n, { offsetMs = 0, clock = 'now', minLead = 120 } = {}) {
+      const s = window.__game.scene.getScene('GameScene'); const out = [];
+      const clk = () => clock === 'raw' ? s.rhythmSystem.now() * 1000 : s.rhythmSystem.nowMs();
+      for (let i = 0; i < n; i++) {
+        const t0 = performance.now(); let m = null;
+        while (!m && performance.now() - t0 < 9000) { const now = s.rhythmSystem.nowMs(); m = s.beatMarkers.filter(x => !x.hit && x.targetTime - now > minLead).sort((a, b) => a.targetTime - b.targetTime)[0]; if (!m) await new Promise(r => setTimeout(r, 15)); }
+        if (!m) break;
+        while (clk() < m.targetTime + offsetMs - 2) await new Promise(r => setTimeout(r, Math.max(1, Math.min(10, (m.targetTime + offsetMs - clk()) / 2))));
+        const before = s.replay.events.length;
+        this.press(m.requiredKey);
+        const t1 = performance.now(); while (s.replay.events.length === before && performance.now() - t1 < 600) await new Promise(r => setTimeout(r, 5));
+        const ev = s.replay.events[s.replay.events.length - 1];
+        out.push(s.replay.events.length > before && ev ? ev[2] : null);
+      }
+      return out;
+    }
+  };
+});
+
+// ═══════════════════ A. BOOT + MENU (WebGL, the real look) ════════════════════
+let bootedWebGL = false;
+if (want('A')) {
+  const page = await newPage({}, null, 'gl');
+  const booted = await boot(page, false);
+  await page.waitForTimeout(1500);
+  const b = await page.evaluate(() => ({
+    scenes: window.__game.scene.scenes.map(s => s.scene.key), active: window.__game.scene.getScenes(true).map(s => s.scene.key),
+    reg: ['themeId', 'timingMode', 'noFail', 'backdropStyle', 'juiceOn', 'particleDensity', 'musicVol', 'sfxVol', 'latencyOffsetMs'].map(k => [k, window.__game.registry.get(k)]),
+    renderer: window.__game.renderer.type === 2 ? 'WebGL' : 'Canvas'
+  }));
+  bootedWebGL = booted && b.renderer === 'WebGL';
+  const bootLog = page.log.console.find(l => l.includes('SHUFFLE RUSH v2 boot complete'));
+  const hydrate = page.log.console.find(l => l.includes('Hydrated:'));
+  T('A1', 'boots in real Chromium (WebGL), boot line + hydrate line present, 0 page errors', booted && bootLog && hydrate && page.log.errors.length === 0, `renderer=${b.renderer} · ${hydrate} · errors=${page.log.errors.length}${page.log.errors[0] ? ' first=' + page.log.errors[0] : ''}`);
+  T('A2', 'all 5 scenes registered incl. SettingsScene; MenuScene active', b.scenes.includes('SettingsScene') && b.scenes.length === 5 && b.active.includes('MenuScene'), b.scenes.join(','));
+  const regMap = Object.fromEntries(b.reg);
+  T('A3', 'settings defaults seeded (theme/timing/noFail/backdrop/juice/density/volumes/latency)', regMap.themeId === 'neonRush' && regMap.timingMode === 'normal' && regMap.noFail === false && regMap.backdropStyle === 'aurora' && regMap.juiceOn === true && regMap.particleDensity === 1 && regMap.musicVol === 0.4 && regMap.sfxVol === 0.5 && regMap.latencyOffsetMs === 0, JSON.stringify(regMap));
+  T('A4', 'no 404s for the 45 referenced assets', served404.filter(p => p.startsWith('/assets')).length === 0, served404.length ? 'missing: ' + served404.slice(0, 5).join(',') : 'all 45 served');
+  await shot(page, '01-menu');
+  const px = await shotStats(page);
+  T('A5', 'menu renders (screenshot has real content: many colours, no single colour dominating) — 01-menu.png', px.distinctColors > 12 && px.dominantShare < 0.9, JSON.stringify(px));
+  const menuPal = await page.evaluate(() => { const m = window.__game.scene.getScene('MenuScene'); return m.colors && m.colors.length && m.colors[0].main; });
+  T('A6', 'MenuScene palette derives from ThemeManager (neonRush neon[0] = 0xff00ff)', menuPal === 0xff00ff, 'colors[0].main=0x' + (menuPal >>> 0).toString(16));
+  // The hexes must be DRAWN where their (x, y) says (v1 drew them 60×70 px off): purple stroke of the
+  // SETTINGS hex (0xb967ff) on its centre row must be centred on x=240; cyan DANCER LAB on x=90.
+  const h = await page.evaluate(() => window.__game.scale.height);
+  // geometry check on a Canvas-renderer page (direct backing-store read in game pixels, no fade/GL noise)
+  const geoPage = await newPage(); await boot(geoPage, true); await geoPage.waitForTimeout(3500);
+  const spans = await geoPage.evaluate(async ([gy]) => {
+    const c = document.querySelector('canvas'); const g2 = c.getContext('2d');
+    const one = (cx, rgb) => { const row = g2.getImageData(0, gy, c.width, 1).data; const xs = []; for (let x = Math.max(0, cx - 100); x < Math.min(c.width, cx + 100); x++) { const r = row[x * 4], gg = row[x * 4 + 1], b = row[x * 4 + 2]; if (Math.abs(r - rgb[0]) < 45 && Math.abs(gg - rgb[1]) < 45 && Math.abs(b - rgb[2]) < 45) xs.push(x); } return xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : NaN; };
+    const med = (a) => { a = a.filter(v => !isNaN(v)).sort((x, y) => x - y); return a.length ? a[Math.floor(a.length / 2)] : NaN; };
+    const S = [], D = []; for (let i = 0; i < 3; i++) { S.push(one(240, [185, 103, 255])); D.push(one(90, [0, 255, 255])); await new Promise(r => setTimeout(r, 300)); }
+    return { settings: med(S), dancer: med(D), samples: { S, D } };
+  }, [h - 140]);
+  await geoPage.ctx.close();
+  const spanS = { centre: spans.settings }, spanD = { centre: spans.dancer };
+  T('A7a', 'menu hex buttons are drawn where their coordinates say (stroke pixels on the centre row have their median at x=240 / x=90)', spanS.centre != null && Math.abs(spanS.centre - 240) <= 8 && spanD.centre != null && Math.abs(spanD.centre - 90) <= 8, `SETTINGS centre=${spans.settings} · DANCER LAB centre=${spans.dancer} (3 samples each: ${JSON.stringify(spans.samples)})`);
+  // negative: a click just outside the hex (v1's old nominal point) must NOT route
+  await clickWorld(page, 300, h - 70);
+  const wrongly = await waitFor(page, () => { const s = window.__game.scene.getScene('SettingsScene'); return !!(s && s.scene.isActive()); }, 4000);
+  T('A7b', 'a click 60×70 px outside the SETTINGS hex (v1\'s old nominal point) does NOT route', !wrongly, `routed=${wrongly}`);
+  // REAL pointer click on the SETTINGS hex centre (240, height-140)
+  const pt = await clickWorld(page, 240, h - 140);
+  const routed = await waitFor(page, () => { const s = window.__game.scene.getScene('SettingsScene'); return !!(s && s.scene.isActive()); }, 15000);
+  T('A7', 'REAL mouse click on the CENTRE of the menu SETTINGS hex routes to SettingsScene', routed, `clicked page(${pt.x.toFixed(0)},${pt.y.toFixed(0)}) → active=${routed}`);
+  if (!routed) await startScene(page, 'SettingsScene');
+  await page.waitForTimeout(800);
+  // ── B. SETTINGS (still WebGL for the glass-UI screenshots) ──
+  const e0 = page.log.errors.length;
+  const st = await page.evaluate(() => { const s = window.__game.scene.getScene('SettingsScene'); return { rows: s._rows.length, children: s.children.list.length, backdrop: s.backdrop && s.backdrop.kind, labels: s._rows.map(r => r.pill.labelText.text) }; });
+  T('B1', 'SettingsScene builds: 12 rows on GlassUI over a live Backdrop', st.rows === 12 && st.backdrop === 'aurora' && st.children > 60, `rows=${st.rows} backdrop=${st.backdrop} children=${st.children} labels=${st.labels.slice(0, 4).join('|')}`);
+  await shot(page, '02-settings-neonRush');
+  await page.evaluate(() => window.__game.scene.getScene('SettingsScene')._cycleTheme(1));
+  await page.waitForTimeout(600);
+  const th = await page.evaluate(async () => { const TM = (await import('/ThemeManager.js')).default; const s = window.__game.scene.getScene('SettingsScene'); return { id: TM.currentId, reg: window.__game.registry.get('themeId'), label: s._rows[0].pill.labelText.text }; });
+  T('B2', 'THEME cycles → ThemeManager + registry + pill label update, scene re-skins live', th.id === 'vaporDusk' && th.reg === 'vaporDusk' && th.label === 'VAPOR DUSK', JSON.stringify(th));
+  await shot(page, '03-settings-vaporDusk');
+  await page.evaluate(() => { const s = window.__game.scene.getScene('SettingsScene'); s._cycleList('backdropStyle', ['aurora', 'vector', 'metro', 'off'], 1, true); });
+  await page.waitForTimeout(600);
+  const bd = await page.evaluate(() => { const s = window.__game.scene.getScene('SettingsScene'); return { kind: s.backdrop.kind, reg: window.__game.registry.get('backdropStyle') }; });
+  T('B3', 'BACKDROP cycles aurora→vector and rebuilds', bd.kind === 'vector' && bd.reg === 'vector', JSON.stringify(bd));
+  await shot(page, '04-settings-vector-backdrop');
+  await page.evaluate(() => { const s = window.__game.scene.getScene('SettingsScene'); s._cycleList('timingMode', ['relaxed', 'normal', 'strict'], 1); s._toggle('noFail'); s._cycleList('sfxVol', [0, 0.2, 0.4, 0.5, 0.6, 0.8, 1], 1); s._refresh(); });
+  const vals = await page.evaluate(() => ['timingMode', 'noFail', 'sfxVol'].map(k => window.__game.registry.get(k)));
+  T('B4', 'TIMING / NO-FAIL / SFX VOL rows mutate registry', vals[0] === 'strict' && vals[1] === true && vals[2] === 0.6, JSON.stringify(vals));
+  // REAL pointer click on the THEME pill (row 0) → theme advances again
+  const pill = await page.evaluate(() => { const s = window.__game.scene.getScene('SettingsScene'); const p = s._rows[0].pill; return { x: p.x, y: p.y, w: p.width || 0 }; });
+  await clickWorld(page, pill.x, pill.y);
+  await page.waitForTimeout(700);
+  const th2 = await page.evaluate(async () => { const TM = (await import('/ThemeManager.js')).default; return { id: TM.currentId, reg: window.__game.registry.get('themeId'), ids: TM.ids() }; });
+  T('B7', 'REAL mouse click on the THEME pill advances the theme (GlassUI hit area works)', th2.id !== 'vaporDusk' && th2.reg === th2.id && th2.ids.includes(th2.id), JSON.stringify(th2));
+  const finalTheme = th2.id;
+  T('B5', 'no page errors across Settings interactions', page.log.errors.length === e0, page.log.errors.slice(e0).join(' | ') || 'clean');
+  // Persistence: wait until IndexedDB actually holds the final bundle (proves write-through), THEN reload
+  const flush = await page.evaluate(async (want) => {
+    const ML = (await import('/MediaLibrary.js')).default; const t0 = performance.now();
+    while (performance.now() - t0 < 8000) { const s = await ML.getKV('settings'); if (s && s.themeId === want.themeId && s.backdropStyle === 'vector' && s.timingMode === 'strict' && s.noFail === true && s.sfxVol === 0.6) return { flushedMs: Math.round(performance.now() - t0), stored: s }; await new Promise(r => setTimeout(r, 100)); }
+    return { flushedMs: -1, stored: await ML.getKV('settings') };
+  }, { themeId: finalTheme });
+  await page.reload({ waitUntil: 'load' });
+  await waitFor(page, () => !!window.__game && window.__game.isBooted, 20000);
+  await page.waitForTimeout(800);
+  const after = await page.evaluate(() => ['themeId', 'backdropStyle', 'timingMode', 'noFail', 'sfxVol'].map(k => window.__game.registry.get(k)));
+  T('B6', 'settings SURVIVE a page reload (IndexedDB write-through, bundle verified in IDB before reload)', flush.flushedMs >= 0 && after[0] === finalTheme && after[1] === 'vector' && after[2] === 'strict' && after[3] === true && after[4] === 0.6, `idb flushed in ${flush.flushedMs} ms · after reload ${JSON.stringify(after)}`);
+  // themed menu after reload (vector backdrop/theme carried into the menu palette)
+  const menuPal2 = await page.evaluate(() => { const m = window.__game.scene.getScene('MenuScene'); return m.colors[0].main; });
+  T('B8', 'after reload the MENU uses the persisted theme palette (not the default)', menuPal2 !== 0xff00ff, `theme=${finalTheme} colors[0].main=0x${(menuPal2 >>> 0).toString(16)}`);
+  await shot(page, '01b-menu-themed');
+  // WebGL gameplay screenshot (slow renderer, but it is the real look)
+  await page.evaluate(() => { const r = window.__game.registry; r.set('themeId', 'neonRush'); r.set('backdropStyle', 'aurora'); r.set('timingMode', 'normal'); r.set('noFail', false); r.set('sfxVol', 0.5); });
+  await page.waitForTimeout(600);
+  await page.mouse.click(640, 430);
+  await startScene(page, 'GameScene');
+  await page.waitForTimeout(4000);
+  const gotShot = await shot(page, '05b-gameplay-webgl', 90000);
+  const gpx = gotShot ? await shotStats(page, 90000) : { error: 'no frame within 90 s' };
+  if (gpx.error) S('A8', 'GameScene renders on WebGL (screenshot) — 05b-gameplay-webgl.png', 'environment: software WebGL (SwiftShader) could not produce a frame for the screenshot (' + gpx.error + '); Canvas-renderer gameplay screenshots are in 05-gameplay.png');
+  else T('A8', 'GameScene renders on WebGL (screenshot has real content) — 05b-gameplay-webgl.png', gpx.distinctColors > 12 && gpx.dominantShare < 0.9, JSON.stringify(gpx));
+  await page.ctx.close();
+}
+
+// ═══════════════════ C. GAMEPLAY (Canvas renderer): conductor, markers, judgment, pause, BPM ════
+if (want('C')) {
+  const page = await newPage();
+  await boot(page, true);
+  await page.mouse.click(640, 430);                       // user gesture for audio
+  const e0 = page.log.errors.length;
+  // C0: default mode — misses drain HP (NO-FAIL off)
+  await startScene(page, 'GameScene');
+  await page.waitForTimeout(4500);
+  const hp = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { noFail: s.noFail, health: s.player && s.player.health, misses: s.totalMisses, renderer: window.__game.renderer.type === 2 ? 'WebGL' : 'Canvas', fps: +window.__game.loop.actualFps.toFixed(0) }; });
+  T('C0', 'default run (NO-FAIL off): untouched markers are swept as misses AND drain player HP', hp.noFail === false && hp.misses > 0 && hp.health < 50, JSON.stringify(hp));
+  // switch to NO-FAIL for the rest so the run survives an input-less harness
+  await page.evaluate(() => { window.__game.registry.set('noFail', true); window.__game.scene.getScene('GameScene').scene.restart(); });
+  await page.waitForTimeout(3500);
+  const gs = await page.evaluate(async () => { const s = window.__game.scene.getScene('GameScene'); const tw = performance.now(); while (!s.beatMarkers.length && performance.now() - tw < 3000) await new Promise(r => setTimeout(r, 30)); return { active: s.scene.isActive(), conductor: typeof s.rhythmSystem.nowMs === 'function' && typeof s.rhythmSystem.syncToPhaserSound === 'function', beats: s.beatCount, markers: s.beatMarkers.length, ctxState: s.sound.context && s.sound.context.state, bpm: s.currentBPM, backdrop: s.backdrop && s.backdrop.kind, juice: !!s.juice, powerups: !!s.powerups, timingScale: s.timingScale, noFail: s.noFail, track: s.currentTrackKey, playing: !!(s.currentTrack && s.currentTrack.isPlaying) }; });
+  T('C1', 'GameScene runs on the Conductor (nowMs/syncToPhaserSound), beats firing, markers spawning, NO-FAIL honoured on restart', gs.active && gs.conductor && gs.beats > 2 && gs.markers > 0 && gs.noFail === true, JSON.stringify(gs));
+  T('C2', 'music track playing on WebAudio (context running)', gs.playing && gs.ctxState === 'running', `track=${gs.track} state=${gs.ctxState}`);
+  await shot(page, '05-gameplay');
+  // real-browser beat grid detection (OfflineAudioContext path) on the 128 BPM placeholder
+  const detected = await waitFor(page, () => { const s = window.__game.scene.getScene('GameScene'); const v = s.detectedBPMs.get(s.currentTrackKey); return v && typeof v === 'object'; }, 20000, 250);
+  const grid = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { grid: s.detectedBPMs.get(s.currentTrackKey), liveBPM: s.currentBPM, beatInterval: s.rhythmSystem.beatInterval }; });
+  T('C3', 'REAL OfflineAudioContext beat detection on the playing track: 128 BPM click → {bpm≈128, offset≈0.25 s} and the live grid follows', detected && grid.grid && Math.abs(grid.grid.bpm - 128) <= 2 && Math.abs(grid.grid.offset - 0.25) < 0.06 && Math.abs(grid.liveBPM - 128) <= 2, JSON.stringify(grid));
+  // marker motion is conductor-driven: y advances with audio clock; no tween on markers
+  const motion = await page.evaluate(async () => {
+    const s = window.__game.scene.getScene('GameScene');
+    let m = null; const tw = performance.now();
+    while (!m && performance.now() - tw < 4000) { m = s.beatMarkers.filter(x => !x.hit && x.sprite && x.sprite.active && x.targetTime - s.rhythmSystem.nowMs() > 650)[0]; if (!m) await new Promise(r => setTimeout(r, 20)); }
+    if (!m) return { none: true };
+    const y0 = m.sprite.y, t0 = s.rhythmSystem.nowMs(); await new Promise(r => setTimeout(r, 400));
+    const y1 = m.sprite.y, t1 = s.rhythmSystem.nowMs();
+    const expected = (m.targetY - m.spawnY) * ((t1 - t0) / m.travelTime);
+    return { dy: +(y1 - y0).toFixed(1), expected: +expected.toFixed(1), dtMs: Math.round(t1 - t0), tweens: s.tweens.getTweensOf(m.sprite).length, travelTime: m.travelTime };
+  });
+  T('C4', 'marker position driven by the audio clock (Δy ≈ conductor Δt × speed within one frame; zero tweens on marker)', !motion.none && motion.tweens === 0 && Math.abs(motion.dy - motion.expected) <= Math.max(10, 0.15 * Math.abs(motion.expected)), JSON.stringify(motion));
+  // ON-TIME hit via real keyboard event
+  const keyCode = (k) => ({ UP: 'ArrowUp', DOWN: 'ArrowDown', LEFT: 'ArrowLeft', RIGHT: 'ArrowRight', SPACE: 'Space' })[k] || (/^[0-9]$/.test(k) ? 'Digit' + k : 'Key' + k);
+  async function hitNext(leadMs, lateMs) {                 // returns {before, after}
+    const target = await page.evaluate(async (leadMs) => { const s = window.__game.scene.getScene('GameScene'); const tw = performance.now(); let m = null; while (!m && performance.now() - tw < 4000) { const now = s.rhythmSystem.nowMs(); m = s.beatMarkers.filter(x => !x.hit && x.targetTime - now > leadMs + 120).sort((a, b) => a.targetTime - b.targetTime)[0]; if (!m) await new Promise(r => setTimeout(r, 20)); } return m ? { key: m.requiredKey, remaining: Math.round(m.targetTime - s.rhythmSystem.nowMs()), score: s.score, combo: s.combo, misses: s.totalMisses } : null; }, leadMs);
+    if (!target) return null;
+    const wait = target.remaining - leadMs + (lateMs || 0);
+    await page.waitForTimeout(Math.max(0, wait));
+    const pressedAt = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return Math.round(s.rhythmSystem.nowMs()); });
+    await page.keyboard.press(keyCode(target.key));
+    await page.waitForTimeout(150);
+    const after = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { score: s.score, combo: s.combo, misses: s.totalMisses, lastJudge: s.lastJudgement || s.lastFeedback || null }; });
+    return { key: target.key, before: target, after, pressedAt };
+  }
+  const onTime = await hitNext(60, 0);
+  T('C5', 'on-time keypress registers a hit (score↑, combo↑) via real keyboard event', onTime && onTime.after.score > onTime.before.score && onTime.after.combo === onTime.before.combo + 1, JSON.stringify(onTime));
+  const late = await hitNext(0, 150);                       // press ~150 ms AFTER the line
+  T('C6', 'LATE hit (~150 ms after the line) still registers — v1 destroyed markers at the line', late && late.after.score > late.before.score, JSON.stringify(late));
+  // miss sweep: wait for untouched markers to be swept (NO-FAIL: counted, no HP loss)
+  const m0 = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { misses: s.totalMisses, health: s.player.health }; });
+  await page.waitForTimeout(2600);
+  const m1 = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { misses: s.totalMisses, health: s.player.health }; });
+  T('C7', 'untouched markers are swept as misses by update(); under NO-FAIL the HP stays put', m1.misses > m0.misses && m1.health === m0.health, `misses ${m0.misses} → ${m1.misses}, hp ${m0.health} → ${m1.health}`);
+  // pause / resume: markers freeze, then continue without a jump
+  const pr = await page.evaluate(async () => {
+    const s = window.__game.scene.getScene('GameScene');
+    const live = () => s.beatMarkers.filter(m => m.sprite && m.sprite.active && !m.hit);
+    const snap = () => live().map(m => ({ m, y: m.sprite.y, t: m.targetTime }));
+    const tw = performance.now();                       // pause only while a marker with >600 ms to go is on screen
+    while (performance.now() - tw < 4000 && !live().some(m => m.targetTime - s.rhythmSystem.nowMs() > 600)) await new Promise(r => setTimeout(r, 20));
+    s.togglePause(); await new Promise(r => setTimeout(r, 150));
+    const a = snap(); await new Promise(r => setTimeout(r, 1200)); const b = snap();
+    const frozen = a.length > 0 && a.every((x, i) => b[i] && Math.abs(x.y - b[i].y) < 0.5);
+    const beatsPaused = s.beatCount;
+    s.togglePause(); const tResume = s.rhythmSystem.nowMs(); await new Promise(r => setTimeout(r, 120));
+    const now = s.rhythmSystem.nowMs();
+    // after resume each marker must sit where it was frozen PLUS the distance for the time since resume
+    const checks = b.filter(x => live().includes(x.m)).map(x => { const expected = x.y + (x.m.targetY - x.m.spawnY) * ((now - tResume) / x.m.travelTime); return { dev: +(x.m.sprite.y - expected).toFixed(1), shiftMs: Math.round(x.m.targetTime - x.t) }; });
+    const noJump = checks.length > 0 && checks.every(c => Math.abs(c.dev) < 32);   // ≈2 frames of travel; the bug would be a ~745 px jump
+    const shifted = checks.length > 0 && checks.every(c => c.shiftMs > 1000 && c.shiftMs < 1700);
+    await new Promise(r => setTimeout(r, 900));
+    return { frozen, noJump, shifted, checks, beatsResumed: s.beatCount > beatsPaused, paused: s.isPaused, n: a.length };
+  });
+  T('C8', 'pause freezes markers; resume shifts targetTime by the pause length → no jump; beats resume', pr.frozen && pr.noJump && pr.shifted && pr.beatsResumed && !pr.paused, JSON.stringify(pr));
+  // powerups
+  const pu = await page.evaluate(() => {
+    const s = window.__game.scene.getScene('GameScene'); const r = {};
+    s.powerups.apply('time_dilator'); r.window = s.powerups.windowScale();
+    const before = s.children.list.length; const rnd = Math.random; Math.random = () => 0; const id = s.powerups.onEnemyDefeated(500, 300); Math.random = rnd;
+    r.drop = id; r.orbAdded = s.children.list.length > before;
+    s.powerups.apply('groove_shield'); const misses = s.totalMisses, combo = s.combo;
+    const fake = { sprite: s.add.container(0, 0), targetTime: 0, hit: false }; s.beatMarkers.push(fake); s.handleMiss(fake);
+    r.shieldAbsorbed = s.totalMisses === misses && s.combo === combo;
+    return r;
+  });
+  T('C9', 'powerups: TIME DILATOR widens windows ×1.4, defeat spawns an orb, GROOVE SHIELD absorbs a miss', pu.window === 1.4 && pu.drop && pu.orbAdded && pu.shieldAbsorbed, JSON.stringify(pu));
+  // juice + sfx routing
+  const jz = await page.evaluate(async () => {
+    const s = window.__game.scene.getScene('GameScene'); const r = {};
+    s.juice.shake(); s.juice.burst(400, 300, 0xff00ff, 8); s.juice.onBeat(); s.backdrop.onBeat();
+    s.juice.hitstop(80, 0.3); r.duringHitstop = s.time.timeScale; await new Promise(res => setTimeout(res, 200)); r.afterHitstop = s.time.timeScale;
+    window.__game.registry.set('sfxVol', 1); r.sfxMult = s._sfx();
+    const calls = []; const orig = s.sound.play.bind(s.sound); s.sound.play = (k, c) => { calls.push([k, c && c.volume]); return orig(k, c); };
+    s.showFeedback('x', 0xffffff); s.sound.play('successful-hit', { volume: 0.25 * s._sfx() }); s.sound.play = orig; r.call = calls[0];
+    window.__game.registry.set('sfxVol', 0.5);
+    return r;
+  });
+  T('C10', 'juice (shake/burst/beat/hitstop) runs clean; hitstop restores timeScale; SFX volume routed via sfxVol', jz.duringHitstop === 0.3 && jz.afterHitstop === 1 && jz.sfxMult === 2 && jz.call && jz.call[1] === 0.5, JSON.stringify(jz));
+  T('C11', 'no page errors across the whole gameplay session', page.log.errors.length === e0, page.log.errors.slice(e0).slice(0, 3).join(' | ') || 'clean');
+  // CPU throttle: judgment still lands
+  const cdp = await page.ctx.newCDPSession(page); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  const fps = await page.evaluate(() => new Promise(res => { let n = 0; const t = performance.now(); const tick = () => { n++; if (performance.now() - t < 2000) requestAnimationFrame(tick); else res(n / 2); }; requestAnimationFrame(tick); }));
+  const thr = await hitNext(60, 0);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  T('C12', 'under 4× CPU throttle an on-time hit still registers (judgment is clock-based, not frame-based)', thr && thr.after.score > thr.before.score, `${fps.toFixed(0)} fps throttled · ${JSON.stringify(thr && thr.after)}`);
+  // restart leak check
+  const leak = await page.evaluate(async () => { const g = window.__game; for (let i = 0; i < 5; i++) { g.scene.getScene('GameScene').scene.restart(); await new Promise(r => setTimeout(r, 700)); } return { videos: document.querySelectorAll('video').length, inputs: document.querySelectorAll('input[type=file]').length, active: g.scene.getScenes(true).map(s => s.scene.key) }; });
+  await page.waitForTimeout(800);
+  T('C13', 'GameScene restarted 5× — no orphan <video>/<input>, no errors', leak.videos === 0 && leak.inputs === 0 && page.log.errors.length === e0, JSON.stringify(leak) + ` errors=${page.log.errors.length - e0}`);
+  // relaxed timing: a hit 350 ms early (outside normal ±300) counts when TIMING=relaxed (×1.3 → 390 ms)
+  await page.evaluate(() => { window.__game.registry.set('timingMode', 'relaxed'); window.__game.scene.getScene('GameScene').scene.restart(); });
+  await page.waitForTimeout(3000);
+  const relaxed = await hitNext(350, 0);
+  const ts = await page.evaluate(() => window.__game.scene.getScene('GameScene').timingScale);
+  T('C14', 'TIMING=relaxed (window ×1.3): a hit 350 ms early — outside the normal ±300 ms — still registers', ts === 1.3 && relaxed && relaxed.after.score > relaxed.before.score, `timingScale=${ts} · ${JSON.stringify(relaxed && relaxed.after)}`);
+  // conductor lifecycle: restarts must not stack conductors; scene.stop must silence it
+  const life = await page.evaluate(async () => {
+    const g = window.__game; const bps = async () => { const s = g.scene.getScene('GameScene'); const b0 = s.beatCount, t0 = performance.now(); await new Promise(r => setTimeout(r, 2500)); return +((s.beatCount - b0) / ((performance.now() - t0) / 1000)).toFixed(2); };
+    const r = { fresh: await bps(), after: [] };
+    for (let i = 0; i < 3; i++) { g.scene.getScene('GameScene').scene.restart(); await new Promise(res => setTimeout(res, 2500)); r.after.push(await bps()); }
+    return r;
+  });
+  const eStop = page.log.errors.length;
+  await page.evaluate(() => { const g = window.__game; g.scene.stop('GameScene'); g.scene.start('MenuScene'); });
+  await page.waitForTimeout(3000);
+  const bpmExpected = 128 / 60;
+  T('C15', 'conductor lifecycle: beat rate stays ≈2.1/s across 3 scene restarts (no stacked conductors) and scene.stop silences it (0 errors)', Math.abs(life.fresh - bpmExpected) < 0.6 && life.after.every(v => Math.abs(v - bpmExpected) < 0.6) && page.log.errors.length === eStop, `beats/s fresh=${life.fresh} after restarts=${life.after.join('/')} · errors after stop=${page.log.errors.length - eStop}`);
+  // markers land ON grid beats: targetTime ≡ emitted beat times (mod beatInterval)
+  await page.mouse.click(640, 430);
+  await startScene(page, 'GameScene');
+  await page.waitForTimeout(3000);                      // past the track start + grid re-sync (cached-BPM path)
+  const quant = await page.evaluate(async () => {
+    const s = window.__game.scene.getScene('GameScene'); const beats = []; const seen = new Set(s.beatMarkers); const rows = [];
+    s.rhythmSystem.on('beat', (info) => beats.push(info.atTime * 1000));   // v2.3: markers sit on the RAW audio beat
+    const t0 = performance.now();                       // only markers spawned AFTER the first observed beat count (steady state)
+    // 8 s ≈ 6 markers at 128 BPM (5 s sometimes caught only 3)
+    while (performance.now() - t0 < 8000) { if (beats.length) for (const m of s.beatMarkers) if (!seen.has(m)) { seen.add(m); rows.push(m.targetTime); } await new Promise(r => setTimeout(r, 30)); }
+    const bi = s.rhythmSystem.beatInterval; const anchor = beats[0];
+    const offs = rows.filter(t => t > anchor).map(t => { const r = ((t - anchor) % bi + bi) % bi; return +Math.min(r, bi - r).toFixed(1); });
+    return { n: offs.length, maxOffMs: Math.max(...offs), offs: offs.slice(0, 8), beatInterval: bi };
+  });
+  T('C16', 'markers are anchored to the conductor\'s scheduled beat time: every marker lands ON a grid beat (|offset| ≤ 8 ms)', quant.n >= 4 && quant.maxOffMs <= 8, JSON.stringify(quant));
+  await page.evaluate(() => { window.__game.registry.set('timingMode', 'normal'); window.__game.registry.set('noFail', false); });
+  await page.ctx.close();
+}
+
+// ═══════════════════ D. MEDIA PIPELINE + PERSISTENCE (the headline fix) ═══════
+if (want('D')) {
+  const page = await newPage();
+  await boot(page, true);
+  await page.mouse.click(640, 430);
+  const mp = await page.evaluate(async () => {
+    const MP = await import('/MediaPipeline.js');
+    const r = {};
+    r.rejectExe = !MP.validateFile({ name: 'x.exe', type: 'application/x-dos', size: 10 }).ok;
+    r.rejectBigVideo = !MP.validateFile({ name: 'v.mp4', type: 'video/mp4', size: MP.LIMITS.video + 1 }).ok;
+    const wavBuf = await (await fetch('/assets/rave-planet-by-matrika.mp3')).arrayBuffer();
+    const audioFile = new File([wavBuf], 'click128.wav', { type: 'audio/wav' });
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const a = await MP.prepareAudio(audioFile, ctx);
+    r.audio = { dur: +a.duration.toFixed(2), sr: a.sampleRate, bpm: a.grid.bpm, offset: +a.grid.offset.toFixed(3), conf: +a.grid.confidence.toFixed(2), blob: a.blob.size };
+    const pngBuf = await (await fetch('/assets/ipod_1.png')).arrayBuffer();
+    const img = await MP.prepareImage(new File([pngBuf], 'd.png', { type: 'image/png' }), 1024);
+    r.image = { w: img.width, h: img.height, dataURL: img.dataURL.startsWith('data:image/png'), blob: img.blob && img.blob.size > 0 };
+    r.classify = [MP.classifyFile({ name: 'a.gif', type: 'image/gif', size: 1 }), MP.classifyFile({ name: 'a.flac', type: '', size: 1 }), MP.classifyFile({ name: 'a.mov', type: '', size: 1 })];
+    return r;
+  });
+  T('D1', 'MediaPipeline in-browser: validate caps, decodeAudioData + beat grid (bpm≈128, offset≈0.25), createImageBitmap image path', mp.rejectExe && mp.rejectBigVideo && Math.abs(mp.audio.bpm - 128) <= 2 && Math.abs(mp.audio.offset - 0.25) < 0.06 && mp.image.w === 64 && mp.image.dataURL && mp.image.blob && mp.classify.join() === 'gif,audio,video', JSON.stringify(mp));
+  // THE FIX: custom track survives reload via IndexedDB
+  const key = 'custom-track-rt-' + Date.now();
+  const stored = await page.evaluate(async (key) => {
+    const r = window.__game.registry;
+    const buf = await (await fetch('/assets/supercell-by-tatami.mp3')).arrayBuffer(); // 14 s 128-BPM click track
+    const b64 = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(new Blob([buf], { type: 'audio/wav' })); });
+    const tracks = (r.get('customTracks') || []).slice(); tracks.push({ key, title: 'RT Test', artist: 'Harness' });
+    const audio = Object.assign({}, r.get('customAudioData') || {}); audio[key] = b64;
+    r.set('customTracks', tracks); r.set('customAudioData', audio);
+    const ML = (await import('/MediaLibrary.js')).default; const t0 = performance.now(); let blob = null;
+    while (performance.now() - t0 < 8000 && !blob) { blob = await ML.getBlob('audio:' + key); if (!blob) await new Promise(res => setTimeout(res, 100)); }
+    return { idbBlob: blob ? blob.size : 0, flushedMs: Math.round(performance.now() - t0), b64len: b64.length, usage: await ML.estimateUsage() };
+  }, key);
+  T('D2', 'custom track (1.2 MB — far past the old localStorage comfort zone) written through registry → IndexedDB blob exists', stored.idbBlob > 1000000, JSON.stringify(stored));
+  await page.reload({ waitUntil: 'load' });
+  await waitFor(page, () => !!window.__game && window.__game.isBooted, 20000);
+  await page.waitForTimeout(1000);
+  const afterReload = await page.evaluate((key) => { const r = window.__game.registry; const t = (r.get('customTracks') || []).find(x => x.key === key); const a = (r.get('customAudioData') || {})[key]; return { track: !!t, audioLen: a ? a.length : 0 }; }, key);
+  const hyd = page.log.console.find(l => l.includes('Hydrated:'));
+  T('D3', 'THE FIX — custom track + audio SURVIVE a page reload (the "lost on refresh" bug)', afterReload.track && afterReload.audioLen > 1000, JSON.stringify(afterReload) + ' · ' + hyd);
+  // custom track is in the GameScene playlist and decodes/plays
+  await page.mouse.click(640, 430);
+  await startScene(page, 'GameScene');
+  await page.waitForTimeout(2500);
+  const inPlaylist = await page.evaluate(async (key) => { const s = window.__game.scene.getScene('GameScene'); const t = s.playlist.find(x => x.key === key); const cached = s.cache.audio.exists(key); if (t) { await s.playSpecificTrack(t); await new Promise(r => setTimeout(r, 1500)); } return { inPlaylist: !!t, cached, playingKey: s.currentTrackKey, playing: !!(s.currentTrack && s.currentTrack.isPlaying), seek: s.currentTrack && +s.currentTrack.seek.toFixed(2), bpmAfter: s.currentBPM }; }, key);
+  T('D4', 'restored custom track appears in the playlist, decodes, and plays', inPlaylist.inPlaylist && inPlaylist.cached && inPlaylist.playingKey === key && inPlaylist.playing, JSON.stringify(inPlaylist));
+  // delete → IDB blob removed
+  const removed = await page.evaluate(async (key) => { const r = window.__game.registry; r.set('customTracks', (r.get('customTracks') || []).filter(x => x.key !== key)); const a = Object.assign({}, r.get('customAudioData')); delete a[key]; r.set('customAudioData', a); const ML = (await import('/MediaLibrary.js')).default; const t0 = performance.now(); while (performance.now() - t0 < 6000) { if (!(await ML.getBlob('audio:' + key))) return true; await new Promise(res => setTimeout(res, 100)); } return false; }, key);
+  T('D5', 'deleting a track removes its IndexedDB blob (no orphan storage)', removed, `removed=${removed}`);
+  T('D6', 'no page errors across media/persistence tests', page.log.errors.length === 0, page.log.errors.slice(0, 3).join(' | ') || 'clean');
+  await page.ctx.close();
+}
+
+// ═══════════════════ E. LEGACY MIGRATION (fresh profile, pre-seeded localStorage) ═══
+if (want('E')) {
+  const page = await newPage({}, () => {
+    if (location.pathname.endsWith('index.html') && !localStorage.getItem('__seeded')) {
+      localStorage.setItem('__seeded', '1');
+      localStorage.setItem('shuffleRushCustomTracks', JSON.stringify([{ key: 'legacy-1', title: 'Legacy Song', artist: 'Old Build' }]));
+      // tiny valid WAV (44-byte header + 100 samples of silence) as data URL
+      const hdr = new Uint8Array([82,73,70,70,0,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,68,172,0,0,136,88,1,0,2,0,16,0,100,97,116,97,200,0,0,0]);
+      const body = new Uint8Array(200); const all = new Uint8Array(hdr.length + body.length); all.set(hdr); all.set(body, hdr.length);
+      let bin = ''; all.forEach(b => bin += String.fromCharCode(b));
+      localStorage.setItem('shuffleRushCustomAudioData', JSON.stringify({ 'legacy-1': 'data:audio/wav;base64,' + btoa(bin) }));
+      localStorage.setItem('shuffleRushBuiltInMusicEnabled', 'false');
+    }
+  });
+  await boot(page, true);
+  await page.waitForTimeout(600);
+  const mig = page.log.console.filter(l => l.includes('MediaLibrary migration complete'));
+  const st = await page.evaluate(() => ({ tracks: (window.__game.registry.get('customTracks') || []).map(t => t.key), audio: Object.keys(window.__game.registry.get('customAudioData') || {}), builtIn: window.__game.registry.get('builtInMusicEnabled'), lsBig: localStorage.getItem('shuffleRushCustomAudioData') }));
+  T('E1', 'legacy localStorage data migrates to IndexedDB once; registry contract preserved; quota hog cleared', mig.length === 1 && st.tracks.includes('legacy-1') && st.audio.includes('legacy-1') && st.builtIn === false && st.lsBig === null, `migrationLogs=${mig.length} ${JSON.stringify({ tracks: st.tracks, audio: st.audio, builtIn: st.builtIn, lsBig: !!st.lsBig })}`);
+  await page.reload({ waitUntil: 'load' });
+  await waitFor(page, () => !!window.__game && window.__game.isBooted, 20000);
+  await page.waitForTimeout(800);
+  const mig2 = page.log.console.filter(l => l.includes('MediaLibrary migration complete'));
+  const st2 = await page.evaluate(() => (window.__game.registry.get('customTracks') || []).map(t => t.key));
+  T('E2', 'second boot: migration does NOT re-run; migrated track still present', mig2.length === 1 && st2.includes('legacy-1'), `migrationLogs(total)=${mig2.length} tracks=${st2}`);
+  await page.ctx.close();
+}
+
+// ═══════════════════ F. VIDEO (VideoActor) + CALIBRATION + OTHER SCENES + MOBILE ═══
+if (want('F')) {
+  // make a tiny webm with Playwright's ffmpeg if possible
+  let webmOk = false;
+  try {
+    const { execSync } = await import('node:child_process');
+    const pwRoot = process.env.PLAYWRIGHT_BROWSERS_PATH || '/opt/pw-browsers';
+    let pwBin = null; try { const ff = fs.readdirSync(pwRoot).find(d => d.startsWith('ffmpeg')); const f = ff && fs.readdirSync(path.join(pwRoot, ff)).find(x => x.startsWith('ffmpeg')); if (f) pwBin = path.join(pwRoot, ff, f); } catch (e) { /* no playwright ffmpeg */ }
+    const out = path.join(dir, 'assets', 'rt-test.webm');
+    for (const bin of ['ffmpeg', '/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg', pwBin].filter(Boolean)) {
+      try { execSync(`${bin} -y -loglevel error -f lavfi -i testsrc=duration=2:size=96x64:rate=12 -c:v libvpx -b:v 200k ${out}`, { stdio: 'pipe' }); } catch (e) { continue; }
+      if (fs.existsSync(out) && fs.statSync(out).size > 1000) { webmOk = true; break; }
+    }
+  } catch (e) { webmOk = false; }
+  const page = await newPage();
+  await boot(page, true);
+  await page.mouse.click(640, 430);
+  if (webmOk) {
+    const va = await page.evaluate(async () => {
+      const VA = (await import('/VideoActor.js')).default; const ML = (await import('/MediaLibrary.js')).default; const MP = await import('/MediaPipeline.js');
+      const blob = await (await fetch('/assets/rt-test.webm')).blob(); const file = new File([blob], 'rt-test.webm', { type: 'video/webm' });
+      const v = MP.validateFile(file); const probe = await MP.prepareVideo(file);
+      const scene = window.__game.scene.getScene('MenuScene');
+      const actor = new VA(scene, probe.blob, { key: 'rt-video', sound: false, maxDim: 96, fps: 12 });
+      await new Promise(r => setTimeout(r, 1800));
+      const tex = scene.textures.get('rt-video'); const src = tex && tex.getSourceImage && tex.getSourceImage();
+      let nonBlack = 0; if (src && src.getContext) { const d = src.getContext('2d').getImageData(0, 0, src.width, src.height).data; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] > 60) nonBlack++; }
+      const stored = await ML.putBlob('video:rt-video', probe.blob, probe.meta);
+      actor.destroy();
+      return { valid: v.ok && v.kind === 'video', meta: probe.meta, textureExists: scene.textures.exists('rt-video'), nonBlack, stored, videoEls: document.querySelectorAll('video').length };
+    });
+    T('F1', 'VideoActor: real webm probed, decoded into a live CanvasTexture (non-black pixels), stored in IDB, destroyed cleanly', va.valid && va.meta.width === 96 && va.nonBlack > 500 && va.stored && !va.textureExists && va.videoEls === 0, JSON.stringify(va));
+    // video background + guest inside GameScene
+    await page.evaluate(() => { const r = window.__game.registry; r.set('customVideos', [{ key: 'rt-video', name: 'rt-test.webm', duration: 2, w: 96, h: 64 }]); r.set('videoBgEnabled', true); r.set('videoOpponentEnabled', true); });
+    await startScene(page, 'GameScene');
+    await page.waitForTimeout(3000);
+    const vg = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { bg: !!(s.videoBg && s.videoBg.ready && s.videoBgImage), guest: !!(s.videoGuest && s.videoGuest.ready && s.videoGuestImage), videos: document.querySelectorAll('video').length }; });
+    T('F2', 'GameScene video background + VIDEO GUEST panel come up from the stored video', vg.bg && vg.guest && vg.videos === 2, JSON.stringify(vg));
+    await shot(page, '06-gameplay-video-guest');
+    await page.evaluate(() => { const r = window.__game.registry; r.set('videoBgEnabled', false); r.set('videoOpponentEnabled', false); });
+  } else {
+    T('F1', 'VideoActor real-video test', false, 'SKIPPED — no ffmpeg available to synthesize a webm');
+  }
+  // Calibration: synthetic taps 40 ms after each click
+  await startScene(page, 'SettingsScene');
+  await page.waitForTimeout(500);
+  const cal = await page.evaluate(async () => {
+    const Cal = (await import('/Calibration.js')).default; const s = window.__game.scene.getScene('SettingsScene'); const ctx = s.sound.context;
+    const c = new Cal(s); let result = null;
+    const ok = c.start((off, err) => { result = { off, err }; }, 100, 8);
+    if (!ok) return { ok };
+    const timers = c.clickTimes.map(t => { const delay = Math.max(0, t - ctx.currentTime * 1000 + 40); return new Promise(r => setTimeout(() => { c.tap(ctx.currentTime * 1000); r(); }, delay)); });
+    await Promise.all(timers); const tw = performance.now(); while (!result && performance.now() - tw < 5000) await new Promise(r => setTimeout(r, 100));
+    return { ok, result, waitedMs: Math.round(performance.now() - tw), reg: window.__game.registry.get('latencyOffsetMs'), taps: c.taps.length };
+  });
+  T('F3', 'Calibration: 8 audio-clock clicks, synthetic taps +40 ms → median offset ≈ 40 ms persisted', cal.ok && cal.result && !cal.result.err && Math.abs(cal.result.off - 40) <= 30 && cal.reg === cal.result.off, JSON.stringify(cal));
+  await page.evaluate(() => window.__game.registry.set('latencyOffsetMs', 0));
+  // Credits + Dancer Lab boot clean
+  const e0 = page.log.errors.length;
+  await startScene(page, 'CreditsScene'); await page.waitForTimeout(700); await shot(page, '07-credits');
+  const credPal = await page.evaluate(() => window.__game.scene.getScene('CreditsScene').colors[0].main);
+  await startScene(page, 'ImageUploadScene'); await page.waitForTimeout(1500); await shot(page, '08-dancer-lab');
+  const lab = await page.evaluate(() => { const s = window.__game.scene.getScene('ImageUploadScene'); return { active: s.scene.isActive(), children: s.children.list.length }; });
+  T('F4', 'Credits (themed palette) and Dancer Lab boot without errors', credPal === 0xff00ff && lab.active && lab.children > 20 && page.log.errors.length === e0, `creditsPal=0x${credPal.toString(16)} lab=${JSON.stringify(lab)} errors=${page.log.errors.length - e0}: ${page.log.errors.slice(e0).slice(0, 2).join(' | ')}`);
+  await page.ctx.close();
+
+  // Mobile emulation
+  const mob = await newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' });
+  await boot(mob, true);
+  await mob.waitForTimeout(800);
+  await shot(mob, '09-mobile-menu');
+  await mob.touchscreen.tap(195, 500);
+  await startScene(mob, 'GameScene'); await mob.waitForTimeout(2500);
+  const mi = await mob.evaluate(async () => { const s = window.__game.scene.getScene('GameScene'); const tw = performance.now(); while (!s.beatMarkers.length && performance.now() - tw < 3000) await new Promise(r => setTimeout(r, 30)); const m = s.beatMarkers[0]; return { isMobile: s.isMobile, ratio: m ? +(m.travelTime / s.rhythmSystem.beatInterval / (s.powerups.travelScale())).toFixed(2) : null, markers: s.beatMarkers.length }; });
+  await shot(mob, '10-mobile-gameplay');
+  // a TOUCH tap in the target zone (bottom 15%) must be judged as WILDCARD input and not throw
+  const tapRes = await (async () => {
+    const t = await mob.evaluate(async () => { const s = window.__game.scene.getScene('GameScene'); const tw = performance.now(); let m = null; while (!m && performance.now() - tw < 4000) { const now = s.rhythmSystem.nowMs(); m = s.beatMarkers.filter(x => !x.hit && x.targetTime - now > 250).sort((a, b) => a.targetTime - b.targetTime)[0]; if (!m) await new Promise(r => setTimeout(r, 20)); } return m ? { remaining: Math.round(m.targetTime - s.rhythmSystem.nowMs()), x: m.sprite.x, score: s.score, misses: s.totalMisses } : null; });
+    if (!t) return null;
+    await mob.waitForTimeout(Math.max(0, t.remaining - 90));
+    const pt = await mob.evaluate(([x]) => { const sm = window.__game.scale; const b = sm.canvasBounds; return { x: b.x + x / sm.displayScale.x, y: b.y + (sm.height * 0.85) / sm.displayScale.y }; }, [t.x]);
+    await mob.touchscreen.tap(pt.x, pt.y); await mob.waitForTimeout(150);
+    const after = await mob.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { score: s.score, misses: s.totalMisses }; });
+    return { before: t, after };
+  })();
+  T('F5', 'mobile emulation (iPhone UA, 390×844): boots, isMobile=true, 1.4× marker speed, markers spawn, a real TOUCH tap in the lane scores', mi.isMobile === true && mi.ratio === 1.4 && mi.markers > 0 && tapRes && tapRes.after.score > tapRes.before.score && mob.log.errors.length === 0, JSON.stringify(mi) + ` tap=${JSON.stringify(tapRes)} errors=${mob.log.errors.length}`);
+  await mob.ctx.close();
+}
+
+// ═══════════════════ G. v2.2 — leaderboard/ghosts, safety, settings page 2, gallery, perf, theming, search, hardening, online mode ═══
+if (want('G')) {
+  const page = await newPage();
+  await boot(page, true);
+  await page.waitForTimeout(800);
+  const g1 = await page.evaluate(() => { const r = window.__game.registry; return { reduced: r.get('reducedMotion'), ghost: r.get('ghostMode'), sel: r.get('selectedVideoKey') }; });
+  const localLines = page.log.console.filter(l => l === 'leaderboard: local mode').length;
+  T('G1', 'v2.2 boot: "leaderboard: local mode" once; new settings seeded (reducedMotion, ghostMode, selectedVideoKey); 0 errors', localLines === 1 && typeof g1.reduced === 'boolean' && g1.ghost === 'local' && g1.sel === null && page.log.errors.length === 0, `localModeLines=${localLines} ${JSON.stringify(g1)} errors=${page.log.errors.length}${page.log.errors[0] ? ' first=' + page.log.errors[0] : ''}`);
+
+  // G2 — WCAG 2.3.1 flash budget + reduced motion, through the real GameScene camera
+  await startScene(page, 'GameScene'); await page.waitForTimeout(1200);
+  const g2 = await page.evaluate(async () => {
+    const s = window.__game.scene.getScene('GameScene'); const cam = s.cameras.main; const st = s.safetyFX;
+    const before = { shown: st.flashesShown, dropped: st.flashesDropped };
+    for (let i = 0; i < 8; i++) cam.flash(200, 255, 0, 0);
+    const fe = cam.flashEffect; const colour = [fe.red, fe.green, fe.blue];
+    const burst = { shown: st.flashesShown - before.shown, dropped: st.flashesDropped - before.dropped, running: fe.isRunning };
+    await new Promise(r => setTimeout(r, 1200));
+    window.__game.registry.set('reducedMotion', true);
+    const d0 = st.flashesDropped, s0 = st.shakesSkipped;
+    cam.flash(200); cam.shake(200, 0.02);
+    const reduced = { flashDropped: st.flashesDropped - d0, shakeSkipped: st.shakesSkipped - s0, shaking: cam.shakeEffect.isRunning };
+    window.__game.registry.set('reducedMotion', false);
+    return { burst, colour, reduced };
+  });
+  T('G2', 'WCAG 2.3.1: 8 rapid red camera flashes → ≤3 shown (rest dropped), red lightened below the saturated-red ratio; REDUCED MOTION blocks flash + shake', g2.burst.shown <= 3 && g2.burst.dropped >= 5 && g2.burst.running && g2.colour[1] > 0 && g2.colour[0] / (g2.colour[0] + g2.colour[1] + g2.colour[2]) < 0.8 && g2.reduced.flashDropped === 1 && g2.reduced.shakeSkipped === 1 && !g2.reduced.shaking, JSON.stringify(g2));
+
+  // G3 — a run is recorded (conductor clock), saved to the local board with its replay, and raced as a ghost next run
+  await page.waitForTimeout(3500);                                   // markers pass unhit → MISS events
+  const g3 = await page.evaluate(async () => {
+    const s = window.__game.scene.getScene('GameScene');
+    const LB = (await import('/LeaderboardService.js')).default;
+    s.score = 4321; s.enemiesDefeated = 2;
+    s.replay.record(s.rhythmSystem.nowMs(), 1, 'PERFECT!', 4321);    // make sure the stream ends on the final score
+    s._submitRun('RT Tester');
+    const t0 = performance.now(); while (!s.lastSubmit && performance.now() - t0 < 3000) await new Promise(r => setTimeout(r, 50));
+    const top = await LB.top10('endless');
+    const g = await LB.ghost('endless', 1, { rules: s.replay.rules });
+    return { submit: s.lastSubmit, top: top.slice(0, 2).map(e => [e.name, e.score, e.hasReplay]), events: g ? g.replay.events.length : 0, misses: g ? g.replay.events.filter(e => e[2] === 'M').length : 0, ms: g ? g.replay.events.map(e => e[0]) : [] };
+  });
+  const mono = g3.ms.every((v, i, a) => i === 0 || v >= a[i - 1]);
+  T('G3', 'run → local board with replay ([ms,lane,code,score], monotonic, MISS events from real unhit markers)', g3.submit && g3.submit.rank === 1 && g3.submit.remote === 'skipped' && g3.top[0][0] === 'RT Tester' && g3.top[0][1] === 4321 && g3.top[0][2] && g3.events >= 2 && g3.misses >= 1 && mono, JSON.stringify({ ...g3, ms: g3.ms.slice(0, 6) }));
+  await startScene(page, 'GameScene'); await page.waitForTimeout(2500);
+  const g3b = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { ghost: !!s.ghost, name: s.ghost && s.ghost.name, text: s.ghostText && s.ghostText.text, advanced: s.ghost ? s.ghost.i : -1 }; });
+  await page.evaluate(() => window.__game.registry.set('timingMode', 'strict'));
+  await startScene(page, 'GameScene'); await page.waitForTimeout(1500);
+  const g3c = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { ghost: !!s.ghost }; });
+  await page.evaluate(() => window.__game.registry.set('timingMode', 'normal'));
+  T('G3b', 'next run races the best run as a ghost (HUD shows it, ghost clock advances); a run under different rules (STRICT) gets no ghost', g3b.ghost && g3b.name === 'RT Tester' && /GHOST · BEST RUN RT Tester/.test(g3b.text || '') && g3b.advanced > 0 && !g3c.ghost, JSON.stringify({ g3b, g3c }));
+  await shot(page, '11-ghost-hud');
+
+  // G4 — Settings page 2 through real clicks; values persist across a reload
+  await startScene(page, 'SettingsScene'); await page.waitForTimeout(600);
+  await clickWorld(page, 1024 - 112, 44); await page.waitForTimeout(500);
+  const g4a = await page.evaluate(() => { const s = window.__game.scene.getScene('SettingsScene'); return { page: s._page, labels: s._rows.map(r => r.label), values: s._rows.map(r => r.getter()) }; });
+  await clickWorld(page, 512 + 120, 132); await page.waitForTimeout(250);        // MOTION pill
+  await clickWorld(page, 512 + 270, 188); await page.waitForTimeout(250);        // GHOST RACE ▶
+  await page.waitForTimeout(600);
+  const g4b = await page.evaluate(() => { const s = window.__game.scene.getScene('SettingsScene'); const r = window.__game.registry; return { reduced: r.get('reducedMotion'), ghost: r.get('ghostMode'), values: s._rows.map(x => x.getter()) }; });
+  await shot(page, '12-settings-page2');
+  await page.waitForTimeout(500);
+  await boot(page, true); await page.waitForTimeout(500);
+  const g4c = await page.evaluate(() => { const r = window.__game.registry; return { reduced: r.get('reducedMotion'), ghost: r.get('ghostMode') }; });
+  T('G4', 'Settings MORE ▶ page: MOTION / GHOST RACE / VIDEO IN USE / STORAGE / ONLINE BOARD / CHARTS (v2.3); real clicks change values; they survive a reload', g4a.page === 2 && g4a.labels.join() === 'MOTION,GHOST RACE,VIDEO IN USE,STORAGE,ONLINE BOARD,CHARTS' && g4b.reduced === true && g4b.ghost === 'world' && g4b.values[4] === 'LOCAL ONLY' && !/CHECKING/.test(g4b.values[3]) && g4c.reduced === true && g4c.ghost === 'world', JSON.stringify({ g4a, g4b, g4c }));
+  await page.evaluate(() => { const r = window.__game.registry; r.set('reducedMotion', false); r.set('ghostMode', 'local'); });
+
+  // G5 — video gallery: thumbnails, USE → GameScene uses that video, two-tap DELETE removes list entry + blob
+  const hasWebm = fs.existsSync(path.join(dir, 'assets', 'rt-test.webm'));
+  if (hasWebm) {
+    await page.evaluate(async () => {
+      const ML = (await import('/MediaLibrary.js')).default; const blob = await (await fetch('/assets/rt-test.webm')).blob();
+      await ML.putBlob('video:vid-a', blob, {}); await ML.putBlob('video:vid-b', blob, {});
+      window.__game.registry.set('customVideos', [{ key: 'vid-a', name: 'first-clip.webm', duration: 2, w: 96, h: 64 }, { key: 'vid-b', name: 'second-clip.webm', duration: 2, w: 96, h: 64 }]);
+    });
+    await startScene(page, 'SettingsScene'); await page.waitForTimeout(400);
+    await clickWorld(page, 1024 - 112, 44); await page.waitForTimeout(400);
+    await clickWorld(page, 512 - 300, 686); await page.waitForTimeout(2500);      // 🎬 VIDEO GALLERY
+    const thumbs = await page.evaluate(() => { const s = window.__game.scene.getScene('SettingsScene'); return { a: s.textures.exists('vthumb-vid-a'), b: s.textures.exists('vthumb-vid-b'), overlay: !!s._overlay, videoEls: document.querySelectorAll('video').length }; });
+    await shot(page, '13-video-gallery');
+    await clickWorld(page, 512 + 200, 186 + 88); await page.waitForTimeout(400);   // USE on row 2
+    const sel = await page.evaluate(() => window.__game.registry.get('selectedVideoKey'));
+    await clickWorld(page, 512 + 330, 186); await page.waitForTimeout(250);        // DELETE row 1 → SURE?
+    await clickWorld(page, 512 + 330, 186); await page.waitForTimeout(800);        // confirm
+    const afterDel = await page.evaluate(async () => { const ML = (await import('/MediaLibrary.js')).default; return { list: window.__game.registry.get('customVideos').map(v => v.key), blobA: !!(await ML.getBlob('video:vid-a')), blobB: !!(await ML.getBlob('video:vid-b')), sel: window.__game.registry.get('selectedVideoKey') }; });
+    await page.evaluate(() => { const r = window.__game.registry; r.set('videoBgEnabled', true); });
+    await startScene(page, 'GameScene'); await page.waitForTimeout(2500);
+    const inUse = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { key: s.videoKeyInUse, bg: !!(s.videoBg && s.videoBg.ready) }; });
+    await page.evaluate(() => window.__game.registry.set('videoBgEnabled', false));
+    T('G5', 'VIDEO GALLERY: real thumbnails (no leftover <video>), USE selects, GameScene plays the selected video, two-tap DELETE removes entry + IndexedDB blob', thumbs.a && thumbs.b && thumbs.videoEls === 0 && sel === 'vid-b' && afterDel.list.join() === 'vid-b' && !afterDel.blobA && afterDel.blobB && afterDel.sel === 'vid-b' && inUse.key === 'vid-b' && inUse.bg, JSON.stringify({ thumbs, sel, afterDel, inUse }));
+  } else {
+    S('G5', 'video gallery', 'no test webm (ffmpeg unavailable)');
+  }
+
+  // G6 — Block P: ambient object/tween budget per PARTICLES setting
+  const census = async (d) => {
+    await page.evaluate((d) => window.__game.registry.set('particleDensity', d), d);
+    await startScene(page, 'GameScene'); await page.waitForTimeout(900);
+    return page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); const types = {}; s.children.list.forEach(c => { types[c.type] = (types[c.type] || 0) + 1; }); return { dots: s.halftoneDots.length, staticLayer: !!s.halftoneGraphics, tweens: s.tweens.getTweens().length, arcs: types.Arc || 0, objects: s.children.list.length }; });
+  };
+  const pFull = await census(1), pLow = await census(0.5), pOff = await census(0);
+  await page.evaluate(() => window.__game.registry.set('particleDensity', 1));
+  T('G6', 'PARTICLES budget: FULL = v1 grid (spacing 40), LOW = spacing 56 + half sparkles, OFF = one static halftone layer; objects and tweens fall at each step', pFull.dots === 567 && !pFull.staticLayer && pLow.dots === 300 && pOff.dots === 0 && pOff.staticLayer && pFull.objects > pLow.objects && pLow.objects > pOff.objects && pFull.tweens > pLow.tweens && pLow.tweens > pOff.tweens, JSON.stringify({ pFull, pLow, pOff }));
+
+  // G7 — Block 4: a non-default theme re-skins lanes, target zones, equalizer and the effect palette
+  const themeState = async (id) => {
+    await page.evaluate(async (id) => { const TM = (await import('/ThemeManager.js')).default; TM.set(id, window.__game.registry); }, id);
+    await startScene(page, 'GameScene'); await page.waitForTimeout(800);
+    await page.waitForTimeout(1500);                                  // let a few beats recolour the equalizer
+    return page.evaluate(async () => { const s = window.__game.scene.getScene('GameScene'); return { lanes: s.laneConfig.map(l => l.color), zones: s.targetZones.map(z => z.strokeColor), eq: [...new Set(s.equalizerBars.map(b => b.fillColor))], neon: s.neonColors.slice(0, 3) }; });
+  };
+  const tNeon = await themeState('neonRush');
+  await shot(page, '14-theme-neon-rush');
+  const tVapor = await themeState('vaporDusk');
+  await shot(page, '15-theme-vapor-dusk');
+  const VD = await page.evaluate(async () => (await import('/ThemeManager.js')).THEMES.vaporDusk);
+  await page.evaluate(async () => { const TM = (await import('/ThemeManager.js')).default; TM.set('neonRush', window.__game.registry); });
+  const vdSet = new Set([...VD.neon, VD.beam]);
+  T('G7', 'themes: NEON RUSH keeps v1 lanes (cyan/magenta/yellow) + rainbow EQ; VAPOR DUSK re-skins lanes, target zones, equalizer (only its own palette) and effect palette', tNeon.lanes.join() === [0x00ffff, 0xff00ff, 0xffff00].join() && tNeon.eq.some(c => !vdSet.has(c)) && tVapor.lanes.join() === VD.lanes.join() && tVapor.zones.join() === VD.lanes.join() && tVapor.eq.length >= 1 && tVapor.eq.every(c => vdSet.has(c)) && tVapor.neon.join() === VD.neon.slice(0, 3).join(), JSON.stringify({ tNeon, tVapor }));
+
+  // G8 — search: in-game playlist (real typing; game keys stay inert) and Dancer Lab
+  await startScene(page, 'GameScene'); await page.waitForTimeout(800);
+  await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); s.__hitInputs = 0; const o = s.onHitInput.bind(s); s.onHitInput = (...a) => { s.__hitInputs++; return o(...a); }; s.showPlaylistDisplay(); });
+  await page.waitForTimeout(500);
+  const inputCount = await page.evaluate(() => document.querySelectorAll('input[data-sr-search]').length);
+  await page.click('input[data-sr-search]'); await page.keyboard.type('super', { delay: 40 }); await page.waitForTimeout(400);
+  const typed = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { shown: s.playlistShownKeys.slice(), hits: s.__hitInputs, kbEnabled: s.input.keyboard.enabled, total: s.playlist.length, visible: s.playlistDisplayVisible }; });
+  await shot(page, '16-playlist-search');
+  await page.fill('input[data-sr-search]', ''); await page.dispatchEvent('input[data-sr-search]', 'input'); await page.waitForTimeout(400);
+  const cleared = await page.evaluate(() => window.__game.scene.getScene('GameScene').playlistShownKeys.length);
+  await page.evaluate(() => window.__game.scene.getScene('GameScene').hidePlaylistDisplay()); await page.waitForTimeout(400);
+  const afterHide = await page.evaluate(() => ({ inputs: document.querySelectorAll('input[data-sr-search]').length, kb: window.__game.scene.getScene('GameScene').input.keyboard.enabled }));
+  T('G8', 'playlist search: DOM box over the canvas, typing "super" → 1 row (Supercell) with 0 game hits fired; clear → all rows; closing removes the box and restores keys', inputCount === 1 && typed.visible && typed.shown.join() === 'supercell' && typed.hits === 0 && typed.kbEnabled === false && cleared === typed.total && afterHide.inputs === 0 && afterHide.kb === true, JSON.stringify({ inputCount, typed, cleared, afterHide }));
+  await page.evaluate(async () => {
+    // Dancer Lab drops "ghost" tracks that have no audio data, so give both a real (placeholder) clip
+    const b = await (await fetch('/assets/back-2-back-by-one-wave.mp3')).arrayBuffer();
+    let bin = ''; new Uint8Array(b).forEach(x => { bin += String.fromCharCode(x); });
+    const uri = 'data:audio/wav;base64,' + btoa(bin);
+    const r = window.__game.registry;
+    r.set('customAudioData', { 'custom-alpha': uri, 'custom-beta': uri });
+    r.set('customTracks', [{ key: 'custom-alpha', title: 'Alpha Song', artist: 'Ann' }, { key: 'custom-beta', title: 'Beta Beat', artist: 'Bo' }]);
+  });
+  const e8 = page.log.errors.length;
+  await startScene(page, 'ImageUploadScene'); await page.waitForTimeout(1200);
+  const lab0 = await page.evaluate(() => window.__game.scene.getScene('ImageUploadScene').labShown);
+  await page.click('input[data-sr-search]'); await page.keyboard.type('beta', { delay: 40 }); await page.waitForTimeout(600);
+  const lab1 = await page.evaluate(() => window.__game.scene.getScene('ImageUploadScene').labShown);
+  await shot(page, '17-dancer-lab-search');
+  await page.fill('input[data-sr-search]', 'zzzz'); await page.dispatchEvent('input[data-sr-search]', 'input'); await page.waitForTimeout(600);
+  const lab2 = await page.evaluate(() => { const s = window.__game.scene.getScene('ImageUploadScene'); return { shown: s.labShown, empty: s.emptyText && s.emptyText.text }; });
+  await startScene(page, 'MenuScene'); await page.waitForTimeout(300);
+  const labGone = await page.evaluate(() => document.querySelectorAll('input[data-sr-search]').length);
+  await page.evaluate(() => { const r = window.__game.registry; r.set('customTracks', []); r.set('customAudioData', {}); });
+  T('G8b', 'Dancer Lab search: 2 tracks → "beta" → 1 → "zzzz" → "No matches"; box removed when leaving the scene; no errors', lab0 && lab0.tracks === 2 && lab1.tracks === 1 && lab2.shown.tracks === 0 && /No matches/.test(lab2.empty || '') && labGone === 0 && page.log.errors.length === e8, JSON.stringify({ lab0, lab1, lab2, labGone, errors: page.log.errors.slice(e8, e8 + 2) }));
+
+  // G9 — hardening: restarts leave no orphan DOM; bad files fail politely
+  for (let i = 0; i < 5; i++) { await startScene(page, 'GameScene'); await page.waitForTimeout(500); }
+  await startScene(page, 'MenuScene'); await page.waitForTimeout(300);
+  const dom = await page.evaluate(() => ({ video: document.querySelectorAll('video').length, input: document.querySelectorAll('input').length }));
+  const e9 = page.log.errors.length;
+  const bad = await page.evaluate(async () => {
+    const MP = await import('/MediaPipeline.js');
+    const res = {};
+    res.empty = MP.validateFile(new File([], 'empty.mp3', { type: 'audio/mpeg' }));
+    res.exe = MP.validateFile(new File([new Uint8Array(10)], 'virus.exe', { type: 'application/x-msdownload' }));
+    res.hugeGif = MP.validateFile({ name: 'huge.gif', type: 'image/gif', size: 16 * 1024 * 1024 });
+    const junk = new Blob([new Uint8Array(4096).map((_, i) => (i * 37) & 255)], { type: 'audio/mpeg' });
+    try { await MP.prepareAudio(new File([junk], 'corrupt.mp3', { type: 'audio/mpeg' })); res.corruptAudio = 'accepted?!'; } catch (e) { res.corruptAudio = 'rejected: ' + String(e.message || e).slice(0, 60); }
+    try { await MP.prepareVideo(new File([junk], 'broken.mp4', { type: 'video/mp4' })); res.badVideo = 'accepted?!'; } catch (e) { res.badVideo = 'rejected: ' + String(e.message || e).slice(0, 60); }
+    return res;
+  });
+  T('G9', 'hardening: after Dancer Lab + 5 restarts → no orphan <video>/<input> (v1 left 2 invisible upload inputs per Dancer Lab visit — fixed); empty/exe/huge-GIF refused with reasons; corrupt MP3 + broken MP4 rejected with an error, no crash', dom.video === 0 && dom.input === 0 && !bad.empty.ok && !bad.exe.ok && !bad.hugeGif.ok && /^rejected/.test(bad.corruptAudio) && /^rejected/.test(bad.badVideo) && page.log.errors.length === e9, JSON.stringify({ dom, bad: { empty: bad.empty.reason, exe: bad.exe.reason, gif: bad.hugeGif.reason, audio: bad.corruptAudio, video: bad.badVideo } }));
+  await page.ctx.close();
+}
+
+// ═══════════════════ H. v2.3 — the score check on real play, kill guard, calibration, charts ═══
+if (want('H')) {
+  const page = await newPage();
+  await boot(page, true);
+  await page.evaluate(() => { const r = window.__game.registry; r.set('noFail', true); r.set('ghostMode', 'off'); r.set('chartMode', 'off'); r.set('latencyOffsetMs', 0); });
+  const SR = '/ScoreRules.js';
+
+  // H1 — a real run (bot hits, real misses, a DOUBLE DOWN after the first defeat) passes ScoreRules.checkRun in the browser
+  await startScene(page, 'GameScene'); await installBot(page);
+  const h1a = await page.evaluate(() => window.__rtBot.hit(6));
+  const dd = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); const k = s.enemiesDefeated; s.powerups.apply('double_down'); return { kills: k, fx: s.replay.fx.slice() }; });
+  const h1b = await page.evaluate(() => window.__rtBot.hit(5));
+  await page.waitForTimeout(1500);                                   // let a marker or two pass → MISS events
+  const h1 = await page.evaluate(async (SR) => {
+    const { checkRun } = await import(SR);
+    const s = window.__game.scene.getScene('GameScene');
+    const replay = s.replay.toJSON(s.rhythmSystem.nowMs());
+    const run = { board: 'endless', rules: replay.rules, score: s.score, enemies: s.enemiesDefeated, replay };
+    const v = checkRun(run);
+    return { ok: v.ok, code: v.code, reason: v.reason, stats: v.stats, score: s.score, enemies: s.enemiesDefeated, events: replay.events.length, codes: [...new Set(replay.events.map(e => e[2]))].join(''), fx: replay.fx };
+  }, SR);
+  T('H1', 'real play → the replay the game records passes the server\'s score check (ScoreRules.checkRun) — incl. a DOUBLE DOWN after a defeat and real MISS events', h1.ok && dd.kills >= 1 && h1.fx.length === 1 && h1.stats.doubled >= 1 && h1.stats.misses >= 1 && h1.enemies >= 1 && page.log.errors.length === 0, JSON.stringify({ h1, dd, hits: [h1a, h1b] }));
+
+  // H2 — kill guard: two hits inside the 500 ms respawn gap count as ONE defeat (v2.2 counted two)
+  const h2 = await page.evaluate(async () => {
+    const s = window.__game.scene.getScene('GameScene');
+    while (s._enemyRespawning) await new Promise(r => setTimeout(r, 20));
+    s.beatMarkers.slice().forEach(m => { if (m.sprite) m.sprite.destroy(); }); s.beatMarkers.length = 0;
+    s.enemy.health = 1;
+    const k0 = s.enemiesDefeated, raw = s.rhythmSystem.now() * 1000;
+    const a = s._spawnMarker(0, 'A', raw + 700, 600), b = s._spawnMarker(2, 'K', raw + 900, 600);
+    const waitFor = async (t) => { while (s.rhythmSystem.nowMs() < t - 2) await new Promise(r => setTimeout(r, 2)); };
+    await waitFor(a.targetTime); window.__rtBot.press('A');
+    await waitFor(b.targetTime); window.__rtBot.press('K');
+    await new Promise(r => setTimeout(r, 250));
+    const mid = { kills: s.enemiesDefeated - k0, respawning: s._enemyRespawning, hitA: a.hit, hitB: b.hit };
+    await new Promise(r => setTimeout(r, 700));
+    return { ...mid, after: { respawning: s._enemyRespawning, newEnemyHp: s.enemy.health } };
+  });
+  T('H2', 'kill guard: a hit during the 500 ms respawn gap still scores but is not a second defeat; the next enemy arrives with 100 + 20×defeats HP', h2.hitA && h2.hitB && h2.kills === 1 && h2.respawning === true && h2.after.respawning === false && h2.after.newEnemyHp >= 120, JSON.stringify(h2));
+
+  // H3 — calibration now changes judgment (v2.1–v2.2: the offset cancelled out)
+  await page.evaluate(() => window.__game.registry.set('latencyOffsetMs', 250));
+  await startScene(page, 'GameScene'); await installBot(page);
+  const h3 = await page.evaluate(async () => {
+    const s = window.__game.scene.getScene('GameScene');
+    const beats = []; const orig = s.onBeat.bind(s);
+    s.onBeat = (info) => { const n0 = s.beatMarkers.length; orig(info); if (s.beatMarkers.length > n0) beats.push({ atMs: info.atTime * 1000, m: s.beatMarkers[s.beatMarkers.length - 1] }); };
+    const t0 = performance.now(); while (beats.length < 1 && performance.now() - t0 < 8000) await new Promise(r => setTimeout(r, 20));
+    const b = beats[0];
+    return b ? { latency: s.rhythmSystem.userLatencyMs, targetMinusBeat: Math.round(b.m.targetTime - b.atMs), travel: Math.round(b.m.travelTime) } : null;
+  });
+  // a key is judged on the next frame (~16–60 ms later in headless), so the offset is big enough
+  // that "on the raw beat" stays clearly early and "250 ms later" stays PERFECT either way
+  const early = await page.evaluate(() => window.__rtBot.hit(1, { clock: 'raw', offsetMs: 0, minLead: 300 }));      // on the audio beat = 250 ms early for this player
+  const onTime = await page.evaluate(() => window.__rtBot.hit(1, { clock: 'raw', offsetMs: 250, minLead: 300 }));   // 250 ms after it = what they hear
+  await page.evaluate(() => window.__game.registry.set('latencyOffsetMs', 0));
+  T('H3', 'calibration works: with a 250 ms offset markers sit on the raw beat (target − beat = travel); a press on the raw beat is judged early (HIT/GOOD), 250 ms later PERFECT', h3 && h3.latency === 250 && Math.abs(h3.targetMinusBeat - h3.travel) <= 3 && (early[0] === 'H' || early[0] === 'G') && onTime[0] === 'P', JSON.stringify({ h3, early, onTime }));
+
+  // H4 — CHARTS = RECORD: no random markers; taps along the song become a saved, valid chart
+  await page.evaluate(() => window.__game.registry.set('chartMode', 'record'));
+  await startScene(page, 'GameScene'); await installBot(page);
+  await page.waitForTimeout(1500);
+  const h4 = await page.evaluate(async () => {
+    const s = window.__game.scene.getScene('GameScene');
+    const t0 = performance.now(); while (!s.chartRecorder && performance.now() - t0 < 5000) await new Promise(r => setTimeout(r, 20));
+    const markersBefore = s.beatMarkers.length, key = s.currentTrackKey;
+    const keys = ['A', 'R', 'K', 'S', 'SPACE', 'L', 'D', 'UP', 'J', 'Q'];
+    for (const k of keys) { window.__rtBot.press(k); await new Promise(r => setTimeout(r, 260)); }
+    window.__rtBot.press('MINUS_NOT_A_LANE');                      // not a lane key → ignored
+    await new Promise(r => setTimeout(r, 200));
+    const count = s.chartRecorder ? s.chartRecorder.count : -1;
+    const saved = s._saveChartRecording();
+    await new Promise(r => setTimeout(r, 500));
+    const { validateChart } = await import('/Charts.js');
+    const ML = (await import('/MediaLibrary.js')).default;
+    const stored = await ML.getKV('chart:' + key, null); const idx = await ML.getKV('charts:index', []);
+    return { key, markersBefore, markersAfter: s.beatMarkers.length, count, saved: saved && saved.notes.length, stored: stored && stored.notes.length, valid: stored ? validateChart(stored, s.laneConfig.map(l => l.keys)).ok : false, lanes: stored ? [...new Set(stored.notes.map(n => n[1]))].sort().join() : '', indexed: (idx || []).includes(key), score: s.score };
+  });
+  T('H4', 'CHARTS = RECORD: no random markers, 10 lane-key taps → a 10-note chart saved to IndexedDB (valid, all 3 lanes, indexed), non-lane keys ignored, no score', h4.markersBefore === 0 && h4.markersAfter === 0 && h4.count === 10 && h4.saved === 10 && h4.stored === 10 && h4.valid && h4.lanes === '0,1,2' && h4.indexed && h4.score === 0, JSON.stringify(h4));
+
+  // H5 — CHARTS = PLAY: a saved chart drives the markers (one song clock), the bot hits them PERFECT, the run goes to a per-song local board
+  const tracks = await page.evaluate(() => window.__game.scene.getScene('GameScene').playlist.map(t => t.key));
+  await page.evaluate(async (tracks) => {
+    const s = window.__game.scene.getScene('GameScene'); const lanes = s.laneConfig.map(l => l.keys);
+    const beat = 60000 / 128, notes = [];
+    for (let i = 0, t = 1250 + 2 * beat; t < 13000; i++, t += 2 * beat) { const lane = i % 3; notes.push([Math.round(t), lane, lanes[lane][i % 4]]); }
+    for (const k of tracks) await window.ShuffleRushCharts.import(k, { v: 1, meta: { title: 'RT ' + k, artist: 'bot', bpm: 128, offset: 0.25 }, notes });
+  }, tracks);
+  await page.evaluate(() => window.__game.registry.set('chartMode', 'play'));
+  await startScene(page, 'GameScene'); await installBot(page);
+  const h5load = await waitFor(page, () => { const s = window.__game.scene.getScene('GameScene'); return !!(s.chartRun && s.chartRun.key === s.currentTrackKey); }, 8000);
+  const h5hits = await page.evaluate(() => window.__rtBot.hit(5));
+  const h5 = await page.evaluate(async () => {
+    const s = window.__game.scene.getScene('GameScene'); const run = s.chartRun;
+    const notes = run.chart.notes; const spawned = run.spawner.i;
+    const live = s.beatMarkers.filter(m => !m.hit);
+    const songStart = live.map(m => { const lane = s.laneConfig.findIndex(l => l.x === m.laneX); const n = notes.find(x => x[1] === lane && x[2] === m.requiredKey && Math.abs((m.targetTime - x[0]) - (live[0].targetTime - notes.find(y => y[1] === s.laneConfig.findIndex(l => l.x === live[0].laneX) && y[2] === live[0].requiredKey)[0])) < 40); return n ? Math.round(m.targetTime - n[0]) : null; });
+    s._submitRun('Chart Bot');
+    const t0 = performance.now(); while (!s.lastSubmit && performance.now() - t0 < 3000) await new Promise(r => setTimeout(r, 30));
+    const LB = (await import('/LeaderboardService.js')).default;
+    const top = await LB.top10(s.runBoard);
+    return { board: s.runBoard, spawned, live: live.length, songStarts: songStart, matchedAll: songStart.every(x => x !== null), spread: songStart.length ? Math.max(...songStart) - Math.min(...songStart) : 0, submit: s.lastSubmit, top: top.slice(0, 1).map(e => [e.name, e.score]) };
+  });
+  T('H5', 'CHARTS = PLAY: markers come only from the saved chart, all on one song clock (target − note time constant), bot hits are PERFECT, the run lands on its own local board chart:<song>', h5load && h5hits.length === 5 && h5hits.every(c => c === 'P') && /^chart:/.test(h5.board) && h5.matchedAll && h5.spread <= 30 && h5.submit && h5.submit.remote === 'skipped' && h5.top[0] && h5.top[0][0] === 'Chart Bot', JSON.stringify({ h5load, h5hits, ...h5, songStarts: h5.songStarts.slice(0, 4) }));
+  await shot(page, '19-chart-play');
+
+  // H6 — Settings CHARTS row by real clicks, persisted across a reload
+  await page.evaluate(() => window.__game.registry.set('chartMode', 'off'));
+  await startScene(page, 'SettingsScene'); await page.waitForTimeout(500);
+  await clickWorld(page, 1024 - 112, 44); await page.waitForTimeout(500);
+  await clickWorld(page, 512 + 120, 132 + 5 * 56); await page.waitForTimeout(300);   // CHARTS pill
+  const h6a = await page.evaluate(() => ({ mode: window.__game.registry.get('chartMode'), label: window.__game.scene.getScene('SettingsScene')._rows[5].getter(), tip: window.__game.scene.getScene('SettingsScene')._videoStatus.text }));
+  await clickWorld(page, 512 + 120, 132 + 5 * 56); await page.waitForTimeout(600);
+  await boot(page, true); await page.waitForTimeout(400);
+  const h6b = await page.evaluate(() => window.__game.registry.get('chartMode'));
+  await page.evaluate(() => window.__game.registry.set('chartMode', 'off'));
+  T('H6', 'Settings ▸ MORE ▸ CHARTS cycles OFF → PLAY SAVED → RECORD by real clicks (with a tip) and survives a reload', h6a.mode === 'play' && h6a.label === 'PLAY SAVED' && /CHARTS · PLAY/.test(h6a.tip) && h6b === 'record' && page.log.errors.length === 0, JSON.stringify({ h6a, h6b, errors: page.log.errors.slice(0, 2) }));
+  await page.ctx.close();
+}
+
+// ═══════════════════ G10. ONLINE MODE in the browser: real supabase-js → (intercepted) → the REAL submit-score handler ═══
+if (want('G10')) {
+  const sbVendored = fs.existsSync(path.join(dir, 'vendor', 'supabase-js.js'));
+  const handlerPath = path.join(HERE, '..', 'supabase', 'functions', 'submit-score', 'handler.js');
+  if (!sbVendored || !fs.existsSync(handlerPath)) { S('G10', 'online leaderboard in the browser', 'vendor/supabase-js.js or the function handler missing (run make_test_app.sh from the package)'); }
+  else {
+    const { makeHandler } = await import(pathToFileURL(handlerPath).href);
+    const UID = '11111111-1111-1111-1111-111111111111', SECRET = 'sb_secret_RT_SERVER_ONLY';
+    const b64u = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const ACCESS = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({ sub: UID, role: 'authenticated', is_anonymous: true, exp: Math.floor(Date.now() / 1000) + 3600 })}.sig`;
+    const net = { signups: 0, fnCalls: [], inserts: [], reads: 0, browserKeys: new Set(), browserBodies: [] };
+    const table = [{ id: 1, user_id: '99999999-9999-9999-9999-999999999999', display_name: 'Ann', score: 900, enemies: 3, board: 'endless', rules: '', created_at: '2026-11-20T10:00:00Z', replay: null }];
+    const J = (status, body, headers = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+    // the function's own backend (Auth + PostgREST), in Node — only the handler talks to it
+    const backend = async (u, init = {}) => {
+      const url = new URL(u); const method = (init.method || 'GET').toUpperCase(); const h = Object.fromEntries(new Headers(init.headers || {}).entries());
+      if (h.apikey !== SECRET) return J(401, { message: 'bad apikey' });
+      if (url.pathname === '/auth/v1/user') return h.authorization === 'Bearer ' + ACCESS ? J(200, { id: UID }) : J(401, { msg: 'invalid JWT' });
+      if (url.pathname === '/rest/v1/scores' && method === 'GET') {
+        let rows = table.slice();
+        const v = (k) => (url.searchParams.get(k) || '').replace(/^[a-z]+\./, '');
+        if (url.searchParams.get('board')) rows = rows.filter(r => r.board === v('board'));
+        if (url.searchParams.get('user_id')) rows = rows.filter(r => r.user_id === v('user_id'));
+        if (url.searchParams.get('created_at')) rows = rows.filter(r => r.created_at >= v('created_at'));
+        if (url.searchParams.get('score')) rows = rows.filter(r => r.score > Number(v('score')));
+        return J(200, rows.slice(0, Number(url.searchParams.get('limit') || rows.length)).map(r => ({ id: r.id })), { 'content-range': `*/${rows.length}` });
+      }
+      if (url.pathname === '/rest/v1/scores' && method === 'POST') { const row = { id: table.length + 1, created_at: new Date().toISOString(), ...JSON.parse(init.body) }; table.push(row); net.inserts.push(row); return J(201, [row]); }
+      return J(404, {});
+    };
+    const handler = makeHandler({ env: { SUPABASE_URL: 'https://testproj.supabase.co', SUPABASE_SECRET_KEYS: JSON.stringify({ default: SECRET }) }, fetchImpl: backend, log: { error() {}, warn() {} } });
+    const page = await newPage();
+    await page.ctx.route('**/LeaderboardConfig.js', r => r.fulfill({ contentType: 'text/javascript', body: `export const SUPABASE_CONFIG = { url: 'https://testproj.supabase.co', publishableKey: 'sb_publishable_RT', esmUrl: '/vendor/supabase-js.js' };` }));
+    await page.ctx.route('https://testproj.supabase.co/**', async (route) => {
+      const req = route.request(); const u = new URL(req.url()); const h = req.headers();
+      const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*', 'content-type': 'application/json' };
+      if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+      net.browserKeys.add(h.apikey); net.browserBodies.push((req.postData() || '') + JSON.stringify(h));
+      if (u.pathname === '/auth/v1/settings') return route.fulfill({ status: 200, headers: cors, body: JSON.stringify({ external: { anonymous_users: true, email: true } }) });   // as the live project answers once switched on
+      if (u.pathname === '/auth/v1/signup') { net.signups++; return route.fulfill({ status: 200, headers: cors, body: JSON.stringify({ access_token: ACCESS, token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, refresh_token: 'r', user: { id: UID, aud: 'authenticated', role: 'authenticated', is_anonymous: true, app_metadata: {}, user_metadata: {} } }) }); }
+      if (u.pathname === '/functions/v1/submit-score') {
+        net.fnCalls.push({ auth: h.authorization, apikey: h.apikey, body: JSON.parse(req.postData() || '{}') });
+        if (h.authorization !== 'Bearer ' + ACCESS) return route.fulfill({ status: 401, headers: cors, body: '{"msg":"Invalid JWT"}' });   // verify_jwt = true
+        const res = await handler(new Request(req.url(), { method: 'POST', headers: h, body: req.postData() }));
+        return route.fulfill({ status: res.status, headers: { ...cors, ...Object.fromEntries(res.headers.entries()) }, body: await res.text() });
+      }
+      if (u.pathname === '/rest/v1/scores' && req.method() === 'GET') { net.reads++; const lim = Number(u.searchParams.get('limit') || 10), off = Number(u.searchParams.get('offset') || 0); const cols = (u.searchParams.get('select') || '*').split(','); if (cols.includes('user_id') || cols[0] === '*') return route.fulfill({ status: 401, headers: cors, body: '{"message":"permission denied for table scores"}' }); const rows = table.filter(r => r.board === (u.searchParams.get('board') || '').replace('eq.', '')).sort((a, b) => b.score - a.score).slice(off, off + lim).map(r => Object.fromEntries(cols.map(c => [c, r[c]]))); return route.fulfill({ status: 200, headers: cors, body: JSON.stringify(rows) }); }
+      if (u.pathname === '/rest/v1/scores') return route.fulfill({ status: 401, headers: cors, body: '{"message":"permission denied for table scores"}' });   // v2.3: no direct writes
+      return route.fulfill({ status: 404, headers: cors, body: '{}' });
+    });
+    await boot(page, true);
+    await page.evaluate(() => { const r = window.__game.registry; r.set('noFail', true); r.set('chartMode', 'off'); r.set('ghostMode', 'local'); });
+    const online = await waitFor(page, async () => (await import('/LeaderboardService.js')).default.status === 'online', 8000);
+    await startScene(page, 'GameScene'); await installBot(page);
+    const played = await page.evaluate(() => window.__rtBot.hit(6));
+    const sub = await page.evaluate(async () => { const s = window.__game.scene.getScene('GameScene'); s._submitRun('Online Max'); const t0 = performance.now(); while (!s.lastSubmit && performance.now() - t0 < 6000) await new Promise(r => setTimeout(r, 50)); return { ...s.lastSubmit, score: s.score }; });
+    const forged = await page.evaluate(async () => { const LB = (await import('/LeaderboardService.js')).default; const s = window.__game.scene.getScene('GameScene'); const replay = s.replay.toJSON(s.rhythmSystem.nowMs()); try { await LB.remote.submit({ name: 'Cheat', score: s.score + 5000, enemies: s.enemiesDefeated, board: 'endless', replay }); return 'accepted?!'; } catch (e) { return { status: e.status, permanent: e.permanent, msg: e.message }; } });
+    await startScene(page, 'SettingsScene'); await page.waitForTimeout(400);
+    await clickWorld(page, 1024 - 112, 44); await page.waitForTimeout(500);
+    const boardLabel = await page.evaluate(() => window.__game.scene.getScene('SettingsScene')._rows[4].getter());
+    await clickWorld(page, 512, 686); await page.waitForTimeout(1500);                 // 🏆 LEADERBOARD
+    const worldText = await page.evaluate(() => { const s = window.__game.scene.getScene('SettingsScene'); return (s._overlay || []).filter(o => o.type === 'Text').map(o => o.text).join(' | '); });
+    await shot(page, '18-online-leaderboard');
+    const signupsBefore = net.signups;
+    await boot(page, true);
+    await waitFor(page, async () => (await import('/LeaderboardService.js')).default.status === 'online', 8000);
+    const ins = net.inserts[0], fn = net.fnCalls[0];
+    const secretLeak = net.browserBodies.some(b => b.includes('sb_secret_'));
+    // Chromium logs every 4xx fetch as "Failed to load resource …" — the forged submit's 422 is expected here
+    const gameErrors = page.log.errors.filter(e => !/Failed to load resource: the server responded with a status of 422/.test(e));
+    T('G10', 'online (real supabase-js → the REAL submit-score handler): real play is accepted and stored as the looked-up player; browser uses only the publishable key + its session token, never the secret; a tampered score gets 422 (final); ONLINE ✓; world board lists both; reload reuses the session',
+      online && played.length === 6 && sub.remote === 'sent' && sub.remoteRank === 1 && fn && fn.auth === 'Bearer ' + ACCESS && fn.apikey === 'sb_publishable_RT' && !('user_id' in fn.body) && ins && ins.display_name === 'Online Max' && ins.user_id === UID && ins.score === sub.score && net.inserts.length === 1
+      && forged && forged.status === 422 && forged.permanent === true && [...net.browserKeys].every(k => k === 'sb_publishable_RT') && !secretLeak && boardLabel === 'ONLINE ✓' && /Online Max/.test(worldText) && /Ann/.test(worldText) && signupsBefore === 1 && net.signups === 1 && gameErrors.length === 0,
+      JSON.stringify({ online, played, sub, forged, boardLabel, world: worldText.slice(0, 120), inserts: net.inserts.length, signups: net.signups, keys: [...net.browserKeys], gameErrors: gameErrors.slice(0, 2), expected422Logs: page.log.errors.length - gameErrors.length }));
+    await page.ctx.close();
+  }
+}
+
+// ═══════════════════ G11. v2.3 — online board set up but anonymous sign-ins switched off ═══
+if (want('G10')) {
+  const page = await newPage();
+  const seen = { settings: 0, signups: 0, other: [] };
+  await page.ctx.route('**/LeaderboardConfig.js', r => r.fulfill({ contentType: 'text/javascript', body: `export const SUPABASE_CONFIG = { url: 'https://anonoff.supabase.co', publishableKey: 'sb_publishable_RT', esmUrl: '/vendor/supabase-js.js' };` }));
+  await page.ctx.route('https://anonoff.supabase.co/**', async (route) => {
+    const u = new URL(route.request().url()); const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'content-type': 'application/json' };
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    if (u.pathname === '/auth/v1/settings') { seen.settings++; return route.fulfill({ status: 200, headers: cors, body: JSON.stringify({ external: { anonymous_users: false, email: true }, disable_signup: false }) }); }
+    if (u.pathname === '/auth/v1/signup') { seen.signups++; return route.fulfill({ status: 422, headers: cors, body: '{"code":"anonymous_provider_disabled"}' }); }
+    seen.other.push(u.pathname); return route.fulfill({ status: 404, headers: cors, body: '{}' });
+  });
+  await boot(page, true);
+  const settled = await waitFor(page, async () => (await import('/LeaderboardService.js')).default.status === 'disabled', 8000);
+  const lines = page.log.console.filter(l => /^leaderboard:/.test(l));
+  await page.evaluate(() => { const r = window.__game.registry; r.set('noFail', true); r.set('chartMode', 'off'); });
+  await startScene(page, 'GameScene'); await installBot(page);
+  await page.evaluate(() => window.__rtBot.hit(3));
+  const sub = await page.evaluate(async () => { const s = window.__game.scene.getScene('GameScene'); s._submitRun('Queued Max'); const t0 = performance.now(); while (!s.lastSubmit && performance.now() - t0 < 5000) await new Promise(r => setTimeout(r, 50)); const LB = (await import('/LeaderboardService.js')).default; return { ...s.lastSubmit, pending: await LB.pendingCount(), status: LB.status }; });
+  await startScene(page, 'SettingsScene'); await page.waitForTimeout(400);
+  await clickWorld(page, 1024 - 112, 44); await page.waitForTimeout(500);
+  const label = await page.evaluate(() => window.__game.scene.getScene('SettingsScene')._rows[4].getter());
+  T('G11', 'set up but not switched on (anonymous sign-ins off): Auth settings checked once, NO sign-in attempted (no red 422), status COMING SOON, one clear console line, runs kept locally AND queued for when it goes live, no errors',
+    settled && seen.settings >= 1 && seen.signups === 0 && lines.some(l => /not switched on yet/.test(l)) && sub.remote === 'queued' && sub.rank >= 1 && sub.pending === 1 && sub.status === 'disabled' && label === 'COMING SOON' && page.log.errors.length === 0,
+    JSON.stringify({ settled, seen, lines, sub, label, errors: page.log.errors.slice(0, 2) }));
+  await page.ctx.close();
+}
+
+await browser.close(); await browserGL.close(); server.close();
+const passed = results.filter(r => r.ok === true).length, skipped = results.filter(r => r.ok === null).length, total = results.length - skipped;
+const md = [`# Shuffle Rush v2.3 — real-browser runtime test (headless Chromium, Phaser 3.70 vendored, placeholder assets)`, '', `**${passed}/${total} PASS** (${skipped} skipped for environment reasons — listed below)`, '', 'Groups A/B ran on WebGL (SwiftShader, the real look, slow); groups C–G ran on Phaser\'s Canvas renderer (`?forceCanvas=1`, test shim only — the game ships with `Phaser.AUTO`). Group G = the v2.2 additions; group H = v2.3 (score check on real play, kill guard, calibration, charts). G10 runs the real supabase-js client against the REAL submit-score handler, with the Supabase gateway, Auth and PostgREST faked by request interception.', '', '| id | check | result | evidence |', '|---|---|---|---|', ...results.map(r => `| ${r.id} | ${r.name} | ${r.ok === null ? 'SKIP' : r.ok ? 'PASS' : 'FAIL'} | ${r.evidence.slice(0, 300).replace(/\|/g, '/')} |`), '', `Screenshots: ${fs.readdirSync(OUT).filter(f => f.endsWith('.png')).join(', ')}`];
+fs.writeFileSync(path.join(OUT, 'RUNTIME_REPORT.md'), md.join('\n'));
+fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify(results, null, 2));
+console.log(`\n${passed}/${total} PASS, ${skipped} skipped → ${OUT}/RUNTIME_REPORT.md`);
+process.exit(passed === total ? 0 : 1);

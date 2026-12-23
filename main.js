@@ -7,7 +7,10 @@ import SettingsScene from './SettingsScene.js';
 import LZString from 'https://cdn.jsdelivr.net/npm/lz-string@1.5.0/+esm';
 import MediaLibrary, { base64ToBlob } from './MediaLibrary.js';
 import ThemeManager from './ThemeManager.js';
-import { installSfxRouting } from './Sfx.js';
+import Leaderboard from './LeaderboardService.js';
+import { SUPABASE_CONFIG } from './LeaderboardConfig.js';
+import { chartKvKey, validateChart, CHART_INDEX_KEY } from './Charts.js';
+import { prefersReducedMotion } from './SafetyFX.js';
 
 /**
  * SHUFFLE RUSH v2 boot.
@@ -72,6 +75,8 @@ const Storage = window.ShuffleRushStorage;
 console.log('=== SHUFFLE RUSH v2: Opening MediaLibrary (IndexedDB) ===');
 await MediaLibrary.open();
 await MediaLibrary.migrateFromLocalStorage(Storage);
+// v2.2: local-first leaderboard; the online adapter connects in the background only if configured.
+Leaderboard.init({ kv: MediaLibrary, config: SUPABASE_CONFIG });
 
 async function hydrate() {
     const boot = {};
@@ -112,7 +117,13 @@ console.log(`✓ Hydrated: ${BOOT.customTracks.length} tracks, ${BOOT.customDanc
 const SETTINGS_DEFAULTS = {
     themeId: 'neonRush', juiceOn: true, particleDensity: 1, latencyOffsetMs: 0,
     musicVol: 0.4, sfxVol: 0.5, videoBgEnabled: false, videoBgSound: false, videoOpponentEnabled: false,
-    selectedVideoKey: null // Block 3: Dancer Lab video gallery selection
+    timingMode: 'normal', noFail: false, backdropStyle: 'aurora',
+    // v2.2 — reducedMotion follows the OS setting until the player changes it; ghostMode:
+    // 'off' | 'local' (race your best run) | 'world' (race the online #1); selectedVideoKey:
+    // the video the game uses (null = the latest upload).
+    reducedMotion: prefersReducedMotion(), ghostMode: 'local', selectedVideoKey: null,
+    // v2.3 — chartMode: 'off' (random markers) | 'play' (saved charts) | 'record' (tap along to make one)
+    chartMode: 'off'
 };
 
 const config = {
@@ -145,11 +156,6 @@ const config = {
       }
       ThemeManager.init(game.registry);
       console.log('=== Registry ready (theme:', ThemeManager.currentId + ') ===');
-    },
-    postBoot: (game) => {
-      // Block 6: every scene's this.sound.play(key, {volume}) SFX call is
-      // scaled by the sfxVol setting (music uses sound.add — unaffected).
-      installSfxRouting(game);
     }
   }
 };
@@ -158,19 +164,6 @@ const game = new Phaser.Game(config);
 
 // ── Write-through persistence: registry → IndexedDB (+ small localStorage cache)
 const persistedBlobs = new Set((await MediaLibrary.listBlobKeys()).map(String));
-
-// Per-prefix serialization: registry.set fires once per uploaded file, and an
-// earlier (smaller) sync overlapping a later one could delete blobs the later
-// invocation just added. Each queued run reads the registry FRESH so it always
-// syncs against the latest map.
-const blobSyncChains = new Map();
-function queueBlobSync(prefix, registryKey, mimeFallback) {
-    const prev = blobSyncChains.get(prefix) || Promise.resolve();
-    const next = prev.then(
-        () => syncBlobMap(prefix, game.registry.get(registryKey), mimeFallback)
-    ).catch(e => console.error('blob sync failed for', prefix, e));
-    blobSyncChains.set(prefix, next);
-}
 
 async function syncBlobMap(prefix, map, mimeFallback) {
     const wanted = new Set(Object.keys(map || {}).map(k => prefix + k));
@@ -200,11 +193,11 @@ game.registry.events.on('changedata-customTracks', (p, value) => {
     MediaLibrary.setKV('shuffleRushCustomTracks', value);
     Storage.set('shuffleRushCustomTracks', value);
 });
-game.registry.events.on('changedata-customImageData', () => {
-    queueBlobSync('image:', 'customImageData', 'image/png');
+game.registry.events.on('changedata-customImageData', (p, value) => {
+    syncBlobMap('image:', value, 'image/png');
 });
-game.registry.events.on('changedata-customAudioData', () => {
-    queueBlobSync('audio:', 'customAudioData', 'audio/mpeg');
+game.registry.events.on('changedata-customAudioData', (p, value) => {
+    syncBlobMap('audio:', value, 'audio/mpeg');
 });
 game.registry.events.on('changedata-customAnimations', (p, value) => {
     MediaLibrary.setKV('customAnimations', value);
@@ -228,7 +221,34 @@ for (const key of Object.keys(SETTINGS_DEFAULTS)) {
         await MediaLibrary.setKV('settings', bundle);
     });
 }
-// Dev/test convenience: lets the browser console (and automated checks)
-// inspect the registry and scenes. No gameplay code reads this.
-window.ShuffleRushGame = game;
+// v2.3 — chart import/export from the browser console (dev tool; see Charts.js for the format):
+//   await ShuffleRushCharts.list() · .get(songKey) · .download(songKey) · .import(songKey, chartJson) · .remove(songKey)
+window.ShuffleRushCharts = {
+    async list() { return (await MediaLibrary.getKV(CHART_INDEX_KEY, [])) || []; },
+    async get(songKey) { return MediaLibrary.getKV(chartKvKey(songKey), null); },
+    async import(songKey, chart) {
+        const v = validateChart(chart);
+        if (!v.ok) throw new Error('chart rejected: ' + v.reason);
+        await MediaLibrary.setKV(chartKvKey(songKey), chart);
+        const idx = (await MediaLibrary.getKV(CHART_INDEX_KEY, [])) || [];
+        await MediaLibrary.setKV(CHART_INDEX_KEY, Array.from(new Set([...idx, songKey])));
+        return true;
+    },
+    async remove(songKey) {
+        await MediaLibrary.setKV(chartKvKey(songKey), null);
+        const idx = (await MediaLibrary.getKV(CHART_INDEX_KEY, [])) || [];
+        await MediaLibrary.setKV(CHART_INDEX_KEY, idx.filter(k => k !== songKey));
+        return true;
+    },
+    async download(songKey) {
+        const chart = await this.get(songKey);
+        if (!chart) return false;
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([JSON.stringify(chart)], { type: 'application/json' }));
+        a.download = 'chart-' + songKey + '.json';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+        return true;
+    }
+};
 console.log('=== SHUFFLE RUSH v2 boot complete ===');

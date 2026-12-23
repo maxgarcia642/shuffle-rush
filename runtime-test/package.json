@@ -1,0 +1,19 @@
+{
+  "name": "shuffle-rush-runtime-test",
+  "private": true,
+  "type": "module",
+  "description": "Test-only tools. The game itself is buildless and has no dependencies to install.",
+  "scripts": {
+    "unit": "node ../tests/run.mjs && node ../tests/function_handler.test.mjs",
+    "build": "node build-test-app.mjs .. app",
+    "test": "node runtime_test.mjs app --out rt-out"
+  },
+  "devDependencies": {
+    "@supabase/supabase-js": "2.119.2",
+    "esbuild": "0.24.0",
+    "gifuct-js": "2.1.2",
+    "lz-string": "1.5.0",
+    "phaser": "3.70.0",
+    "playwright": "1.59.1"
+  }
+}

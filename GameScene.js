@@ -3,18 +3,24 @@ import RhythmSystem from './RhythmSystem.js';
 import { ConductorMath } from './Conductor.js';
 import Player from './Player.js';
 import Enemy from './Enemy.js';
-import BeatDetector from './BeatDetector.js';
+import BeatDetector, { FALLBACK_GRID, UNSURE_BELOW } from './BeatDetector.js';
 import ThemeManager from './ThemeManager.js';
 import Juice from './Juice.js';
 import PowerupManager from './Powerups.js';
 import MediaLibrary from './MediaLibrary.js';
 import VideoActor from './VideoActor.js';
 import Backdrop from './Backdrop.js';
+import GlassUI from './GlassUI.js';
 import Leaderboard, { ReplayRecorder, rulesHash } from './LeaderboardService.js';
 import { installCameraSafety } from './SafetyFX.js';
 import { search } from './SearchIndex.js';
 import { createOverlayInput } from './DomInput.js';
+import { store } from './SafeStorage.js';
+import TapTempo, { gridKvKey } from './TapTempo.js';
 import { ChartRecorder, ChartSpawner, chartBoard, chartKvKey, validateChart, CHART_INDEX_KEY, CHART_LIMITS } from './Charts.js';
+/** The shortest time a note is on its way down, however fast the run gets. */
+const MIN_FALL_MS = 600;
+
 export default class GameScene extends Phaser.Scene {
   constructor() {
     super({ key: 'GameScene' });
@@ -187,7 +193,13 @@ export default class GameScene extends Phaser.Scene {
     this.restoreCustomAudio();
     
     // Track current BPM and enemy count for endless mode
-    this.currentBPM = 120;
+    this.currentBPM = 120;           // the tempo the run asks for: the song's own, +10 per defeat and per 50 combo
+    // v2.4 — see _applyTempo(): the music speeds up with the run, so the notes stay on its beat
+    this.songGrid = null;            // { bpm, offset, confidence } of the song that is playing; null = not known yet
+    this.songRate = 1;               // playback speed of the music
+    this.subdivide = 1;              // notes per song beat: 2 = double time
+    this._gridReady = true;          // false while a new song's beat is being found: notes wait for it
+    this._trackToken = null;         // changes with every song; a late answer about an older song is dropped
     this.enemiesDefeated = 0;
     this._enemyRespawning = false;   // v2.3: true for the 500 ms between a defeat and the next enemy
     // v2.3 charts — 'off': random markers (default) · 'play': a saved chart drives the markers ·
@@ -202,9 +214,17 @@ export default class GameScene extends Phaser.Scene {
     this.events.once('shutdown', () => this._saveChartRecording());
     this.isPaused = false;
     this.highScoreCelebrated = false; // Track if we've celebrated this session
+    this._bestBefore = store.int('shuffleRushHighScore');   // the score to beat: the best from BEFORE this run
+    this.time.addEvent({ delay: 3000, loop: true, callback: () => this._saveHighScore() });
 
     // Ensure all sounds stop when leaving scene (fixes persistent low health alarm bug)
-    this.events.on('shutdown', () => {
+    this.events.once('shutdown', () => {
+        this._saveHighScore();
+        this._trackToken = null;
+        this._tapTempo?.close();
+        this._nameInput?.remove(); this._nameInput = null;
+        this._dropTrack();
+        this.warningAlarm?.destroy(); this.warningAlarm = null;
         this.sound.stopAll();
     });
     
@@ -387,7 +407,7 @@ export default class GameScene extends Phaser.Scene {
     
     // Keyboard shortcut for playlist (; key)
     this.input.keyboard.on('keydown-SEMICOLON', () => {
-      if (this.isDying) return; // Prevent input if dying
+      if (this.isDying || this._tapTempo) return; // Prevent input if dying
       
       // If we are showing playlist, just hide it
       if (this.playlistDisplayVisible) {
@@ -403,7 +423,8 @@ export default class GameScene extends Phaser.Scene {
     
     // Input
     this.input.keyboard.on('keydown', (event) => {
-        if (this.isDying) return;
+        // a held key repeats by itself: without this check, holding one down hit every note of a streak
+        if (this.isDying || event.repeat) return;
         this.onHitInput(event);
     });
     this.input.on('pointerdown', (pointer) => {
@@ -448,11 +469,14 @@ export default class GameScene extends Phaser.Scene {
     
     // Keyboard shortcuts for music, pause and DEV KILL - more robust key detection
     this.input.keyboard.on('keydown', (event) => {
+        if (this.isDying || event.repeat || this._tapTempo) return;
         if (event.key === '-' || event.code === 'Minus') {
             this.toggleMusicMode();
-        } else if (event.key === '=' || event.code === 'Equal') {
+        } else if (event.code === 'Escape' && this.playlistDisplayVisible) {
+            this.hidePlaylistDisplay();
+        } else if (event.key === '=' || event.code === 'Equal' || event.code === 'Escape') {
             this.togglePause();
-        } else if (event.key === '`' || event.key === '~' || event.key === "'" || event.code === 'Backquote' || event.code === 'Quote') {
+        } else if (event.key === '`' || event.key === '~' || event.code === 'Backquote') {   // not the quote key: it sits next to L and the arrows
             // INSTANT KILL (DEV)
             if (!this.isDying && !this.isPaused) {
                 console.log('DEV KILL TRIGGERED');
@@ -554,7 +578,7 @@ export default class GameScene extends Phaser.Scene {
     // Keep reference to center for backward compatibility if needed, 
     // though we should use specific lane coords for effects
     this.targetZone = this.targetZones[1]; 
-    this.detectedBPMs = new Map(); // Cache for track BPMs
+    this.detectedBPMs = this.detectedBPMs || new Map(); // song key → { bpm, offset, confidence }; kept across restarts
     this.rhythmSystem.start();
     this.rhythmSystem.on('beat', (info) => this.onBeat(info));
     this._startReplayAndGhost();
@@ -565,13 +589,56 @@ export default class GameScene extends Phaser.Scene {
     this.cameras.main.fadeIn(500, 0, 0, 0);
   }
 
-  updateSystemBPM(newBPM) {
-    console.log(`🥁 System BPM updated to: ${newBPM}`);
-    this.currentBPM = newBPM;
-    this.rhythmSystem.setBPM(newBPM);
-    
-    // Visual feedback for BPM change
-    this.showFeedback(`${newBPM} BPM DETECTED`, 0x00ffff);
+  /** This song's beat is known. The run's tempo starts again at the song's own. */
+  _useGrid(grid) {
+    this.songGrid = grid;
+    this.currentBPM = grid.bpm;
+    this._gridReady = true;
+    this._applyTempo();
+    console.log(`🥁 ${this.currentTrackKey}: ${grid.bpm} BPM, first beat at ${grid.offset.toFixed(3)} s, confidence ${grid.confidence.toFixed(2)}${grid.tapped ? ' (tapped by the player)' : ''}`);
+    if (grid.confidence < UNSURE_BELOW) this.showFeedback('BEAT UNCLEAR: PAUSE ▸ TAP TEMPO', 0xffaa00);
+    else this.showFeedback(`${Math.round(grid.bpm)} BPM`, 0x00ffff);
+  }
+
+  /** Charts are written for the song at its own speed. */
+  _playsAsWritten() { return this.chartMode === 'record' || (this.chartMode === 'play' && this.chartRun !== false); }
+
+  /**
+   * v2.4 — the one place that sets the speed. The run asks for a tempo (currentBPM, a little more in
+   * fever) and the MUSIC speeds up to meet it, so notes stay on the beat you hear however fast the run
+   * gets. Before, only the notes sped up: after the first defeat they no longer matched the song.
+   * Notes already falling keep their place in the song.
+   */
+  _applyTempo() {
+    const grid = this.songGrid, ask = Math.min(300, this.currentBPM * (this.feverMode ? 1.1 : 1));
+    const plan = grid ? ConductorMath.tempoPlan(grid.bpm, this._playsAsWritten() ? grid.bpm : ask) : { rate: 1, subdivide: 1, bpm: ask };
+    const ratio = this.songRate / plan.rate, track = this.currentTrack;
+    this.songRate = plan.rate; this.subdivide = plan.subdivide;
+    if (track && track.rate !== plan.rate) track.setRate(plan.rate);
+    this.rhythmSystem.setBPM(plan.bpm);
+    if (this.isPaused) return;                         // resuming re-syncs
+    if (grid) this._syncBeat();
+    if (ratio !== 1) {
+      const now = this.rhythmSystem.now() * 1000;
+      for (const m of this.beatMarkers) {
+        if (m.targetTime <= now) continue;
+        m.targetTime = ConductorMath.retime(m.targetTime, now, ratio);
+        m.travelTime *= ratio;                         // same place on screen, new speed
+      }
+    }
+  }
+  /** Put the beat grid back on the song (after a start, a resume or a change of speed). */
+  _syncBeat() {
+    const t = this.currentTrack;
+    if (t && t.isPlaying) this.rhythmSystem.syncToPhaserSound(t, this.songGrid ? this.songGrid.offset : 0, { rate: this.songRate });
+  }
+  /** +10 BPM for the run, 300 at most. → { bpm, doubleTime } when the player will hear it, else null. */
+  _raiseTempo() {
+    const heard = this.rhythmSystem.bpm, notes = this.subdivide;
+    this.currentBPM = Math.min(this.currentBPM + 10, 300);
+    this._applyTempo();
+    const now = this.rhythmSystem.bpm;
+    return now > heard + 0.5 ? { bpm: Math.round(now), doubleTime: this.subdivide > notes } : null;
   }
 
   onBeat(info) {
@@ -579,8 +646,14 @@ export default class GameScene extends Phaser.Scene {
     // here as well as in Conductor.nowMs(), so the two cancelled and calibration changed nothing.
     // Marker targets are raw audio times; judgment compares them with nowMs() = raw − offset.
     this._lastBeatAtMs = info && typeof info.atTime === 'number' ? info.atTime * 1000 : null;
-    const { width, height } = this.scale;
-    
+    // in double time the stage still moves on the song's own beats; only the notes come in between
+    if (this.subdivide === 1 || !info || info.beat % this.subdivide === 0) this._stageBeat();
+    this.beatCount++;
+    this._spawnOnBeat();
+  }
+
+  /** Everything on stage that moves with the beat. */
+  _stageBeat() {
     // 1. Camera Beat Punch (Zoom effect)
     const zoomAmount = this.feverMode ? 1.02 : 1.01;
     this.cameras.main.setZoom(zoomAmount);
@@ -603,15 +676,17 @@ export default class GameScene extends Phaser.Scene {
     this.updateEqualizer();
     // Fever Mode Effects (Run every beat)
     if (this.feverMode) {
-      this.cycleNeonColors(); 
+      this.cycleNeonColors();
       this.cameras.main.shake(100, 0.005);
     }
-    
-    this.beatCount++;
-    
+  }
+
+  /** The random note generator: at most one note per beat. */
+  _spawnOnBeat() {
     // v2.3: while recording a chart, or playing one (or still looking for it), no random markers
-    if (this.chartMode === 'record' || (this.chartMode === 'play' && this.chartRun !== false)) return;
-    
+    if (this._playsAsWritten()) return;
+    if (!this._gridReady) return;                      // v2.4: no notes until we know where the beat is
+        
     // Dynamic Spawn Logic: vary the gap between beats
     if (this.nextSpawnBeat === undefined) this.nextSpawnBeat = 0;
     
@@ -628,8 +703,8 @@ export default class GameScene extends Phaser.Scene {
         else if (chance < 0.7) gap = 2;  // 30% chance for medium (2 beat gap)
     } else {
         // Normal Mode = mostly 3, occasionally 2 for surprise
-        if (chance < 0.25) gap = 2;      // 25% chance for closer beats
-        else if (chance < 0.05) gap = 1; // 5% chance for rapid fire
+        if (chance < 0.05) gap = 1;      // 5% chance for rapid fire (v2.4: was tested second, so it never came up)
+        else if (chance < 0.25) gap = 2; // 20% chance for closer beats
     }
     
     this.nextSpawnBeat = this.beatCount + gap;
@@ -657,13 +732,18 @@ export default class GameScene extends Phaser.Scene {
     // Mobile devices get faster falling circles for increased difficulty (1.4x speed)
     // Desktop uses standard speed (tapping is easier than typing)
     const speedMultiplier = this.isMobile ? 1.4 : 2.0;
-    const travelTime = this.rhythmSystem.beatInterval * speedMultiplier * (this.powerups ? this.powerups.travelScale() : 1);
-    
+    const beatMs = this.rhythmSystem.beatInterval;
+    // v2.4: at least MIN_FALL_MS to read the letter and find the key (at 300 BPM it was 400 ms, on phones 280)
+    const travelTime = Math.max(MIN_FALL_MS, beatMs * speedMultiplier) * (this.powerups ? this.powerups.travelScale() : 1);
+
     // v2.1: anchor the marker to the conductor's SCHEDULED beat time (not the moment the
-    // beat callback happened to run), so with travelTime = N beats it lands exactly on a beat.
+    // beat callback happened to run).
     const rawNow = this.rhythmSystem.now() * 1000;
     const anchorMs = (this._lastBeatAtMs != null && Math.abs(this._lastBeatAtMs - rawNow) < 150) ? this._lastBeatAtMs : rawNow;
-    this._spawnMarker(laneIdx, selectedKey, anchorMs + travelTime, travelTime);
+    // v2.4: every note LANDS on a beat. A fall of 1.4 beats (phones) or 2.5 (SLOW GROOVE) ended between
+    // two beats; now it starts a little later instead, and stays hidden until then.
+    const targetMs = anchorMs + ConductorMath.beatsAhead(travelTime, beatMs) * beatMs;
+    this._spawnMarker(laneIdx, selectedKey, targetMs, travelTime);
   }
 
   /**
@@ -678,7 +758,7 @@ export default class GameScene extends Phaser.Scene {
     const markerColor = isFever ? 0xffffff : lane.color; // White in fever, or lane color
     
     // Create Container for Marker + Text
-    const markerContainer = this.add.container(lane.x, height * 0.2);
+    const markerContainer = this.add.container(lane.x, height * 0.2).setVisible(false);   // _renderMarkers shows it
     
     const circle = this.add.circle(0, 0, isFever ? 50 : 40, markerColor);
     circle.setStrokeStyle(4, 0xffffff);
@@ -720,7 +800,7 @@ export default class GameScene extends Phaser.Scene {
   _inputKeyOf(event) {
     let inputKey = 'WILDCARD'; // Default for pointer/touch
     if (event) {
-        const code = event.code;
+        const code = event.code || '';               // some phone keyboards send no code
         // Map event.code to our internal key IDs
         if (code === 'ArrowUp') inputKey = 'UP';
         else if (code === 'ArrowDown') inputKey = 'DOWN';
@@ -804,18 +884,11 @@ export default class GameScene extends Phaser.Scene {
       points = Math.round(points * (this.powerups ? this.powerups.scoreMult() : 1));
       this.score += points;
       
-      // Check for new high score during gameplay
-      const currentHighScore = parseInt(localStorage.getItem('shuffleRushHighScore') || '0');
-      const wasHighScore = currentHighScore > 0;
-      
-      if (this.score > currentHighScore) {
-          localStorage.setItem('shuffleRushHighScore', this.score.toString());
-          
-          // Celebrate only once when crossing the threshold
-          if (!this.highScoreCelebrated && wasHighScore) {
-              this.highScoreCelebrated = true;
-              this.celebrateHighScore();
-          }
+      // Celebrate once, on passing the best score from before this run. (It was read back from storage
+      // after every hit, so a new player's second hit already "beat" the first one.)
+      if (this._bestBefore > 0 && this.score > this._bestBefore && !this.highScoreCelebrated) {
+          this.highScoreCelebrated = true;
+          this.celebrateHighScore();
       }
       
       this.combo++;
@@ -872,6 +945,7 @@ export default class GameScene extends Phaser.Scene {
     }
   }
   handleMiss(markerData) {
+      if (this.isDying) return;                          // the run is over: nothing more to lose
       // v2: powerup interception before any penalty
       if (this.powerups && this.powerups.consumeShield()) {
           this.showFeedback('SHIELDED!', 0x05ffa1);
@@ -949,7 +1023,7 @@ export default class GameScene extends Phaser.Scene {
         strokeThickness: 4
       }
     );
-    feedbackText.setOrigin(0.5);
+    feedbackText.setOrigin(0.5).setDepth(this.isDying ? 2100 : 1200);   // over the stage; over GAME OVER once that is up
     this.tweens.add({
       targets: feedbackText,
       y: feedbackText.y - 80,
@@ -1000,8 +1074,7 @@ export default class GameScene extends Phaser.Scene {
     });
     
     // Increase BPM for next enemy (gets faster!)
-    this.currentBPM = Math.min(this.currentBPM + 10, 300); // Cap at 300 BPM
-    this.rhythmSystem.setBPM(this.currentBPM);
+    const tempo = this._raiseTempo();
     
     // Calculate new enemy health (increases with each spawn)
     const newHealth = 100 + (this.enemiesDefeated * 20);
@@ -1048,10 +1121,11 @@ export default class GameScene extends Phaser.Scene {
       this.enemy.setThemeColor(enemyColor);
       
       // Show new BPM indicator
+      if (!tempo || this.isDying) return;              // already as fast as this song goes
       const bpmText = this.add.text(
         width / 2,
         height * 0.35,
-        `TEMPO UP!\n${this.currentBPM} BPM`,
+        `${tempo.doubleTime ? 'DOUBLE TIME!' : 'TEMPO UP!'}\n${tempo.bpm} BPM`,
         {
           fontSize: '48px',
           fontFamily: 'Impact, Arial',
@@ -1083,7 +1157,7 @@ export default class GameScene extends Phaser.Scene {
     if (this.combo >= FEVER_THRESHOLD && !this.feverMode) {
       // ENTER FEVER MODE
       this.feverMode = true;
-      this.rhythmSystem.setBPM(150); // Speed up!
+      this._applyTempo();              // a tenth faster, from wherever the run is (was: always 150 BPM)
       
       // Fever Visual Explosion
       this.feverText.setVisible(true);
@@ -1109,7 +1183,7 @@ export default class GameScene extends Phaser.Scene {
     } else if (this.combo < FEVER_THRESHOLD && this.feverMode) {
       // EXIT FEVER MODE
       this.feverMode = false;
-      this.rhythmSystem.setBPM(120); // Reset speed
+      this._applyTempo();              // back to the run's own tempo (was: always 120 BPM)
     }
     // Visual text update
     if (this.combo > 1) {
@@ -1971,6 +2045,8 @@ export default class GameScene extends Phaser.Scene {
   }
   
   toggleMusicMode() {
+    if (this.isDying || this._tapTempo) return;
+    if (this.isPaused) { this.showPlaylistDisplay(); return; }   // paused: pick one, nothing starts behind the menu
     // Skip to next track
     // Pulse animation on the button
     this.tweens.add({
@@ -1986,6 +2062,7 @@ export default class GameScene extends Phaser.Scene {
   }
 
   togglePause() {
+    if (this.isDying || this._tapTempo) return;
     this.isPaused = !this.isPaused;
     
     if (this.isPaused) {
@@ -1997,7 +2074,8 @@ export default class GameScene extends Phaser.Scene {
       if (this.currentTrack && this.currentTrack.isPlaying) {
           this.currentTrack.pause();
       }
-      
+      this.videoBg?.pause(); this.videoGuest?.pause();
+
       // Stop Warning Alarm if playing
       if (this.warningAlarm && this.warningAlarm.isPlaying) {
           this.warningAlarm.pause();
@@ -2023,9 +2101,9 @@ export default class GameScene extends Phaser.Scene {
       this.tweens.resumeAll();
       if (this.currentTrack && this.currentTrack.isPaused) {
           this.currentTrack.resume();
-          const cached = this.detectedBPMs.get(this.currentTrackKey);
-          this.rhythmSystem.syncToPhaserSound(this.currentTrack, cached && typeof cached === 'object' ? cached.offset : 0);
       }
+      this._syncBeat();
+      this.videoBg?.resume(); this.videoGuest?.resume();
       
       // Resume Warning Alarm if it was active
       if (this.isLowHealth && this.warningAlarm) {
@@ -2080,131 +2158,80 @@ export default class GameScene extends Phaser.Scene {
       this.playRandomTrack();
     }
   }
+  /**
+   * Start a song. Its beat comes from this session's cache, from the player's own TAP TEMPO, or from the
+   * detector; notes wait until it is known. A newer choice of song makes all of this stale (_trackToken).
+   */
   async playSpecificTrack(track) {
-    // Stop current if playing
-    if (this.currentTrack) {
-        this.currentTrack.stop();
-    }
-    
-    console.log('=== PLAYING SPECIFIC TRACK ===');
-    console.log('Selected track:', track.title, 'by', track.artist, `(${track.key})`);
-    
+    const token = (this._trackToken = {});
+    const current = () => token === this._trackToken && !!this.sys && this.sys.isActive();
+    this._dropTrack();
+    this._clearMarkers();                              // the old song's notes would be off the new beat
     this.currentTrackKey = track.key;
-    
-    // Check if audio exists in cache before playing
-    if (this.cache.audio.exists(track.key)) {
-        console.log('✓ Audio file FOUND in cache, playing now...');
-        this.currentTrack = this.sound.add(track.key, { volume: this.registry.get('musicVol') ?? 0.4 });
-        
-        // AUTO BPM DETECTION
-        if (this.detectedBPMs.has(track.key)) {
-            const cached = this.detectedBPMs.get(track.key);
-            const cachedBPM = typeof cached === 'object' ? cached.bpm : cached;
-            const cachedOffset = typeof cached === 'object' ? cached.offset : 0;
-            console.log(`ℹ️ Using cached beat grid for ${track.key}: ${cachedBPM} BPM, offset ${cachedOffset.toFixed ? cachedOffset.toFixed(3) : cachedOffset}s`);
-            this.updateSystemBPM(cachedBPM);
-            this.time.delayedCall(50, () => this.rhythmSystem.syncToPhaserSound(this.currentTrack, cachedOffset));
-        } else {
-            // Get the actual AudioBuffer for analysis
-            // In Phaser 3 WebAudio, it's accessible via the sound instance
-            const audioBuffer = this.currentTrack.audioBuffer;
-            if (audioBuffer) {
-                console.log('🔍 Analyzing audio buffer for BPM...');
-                this.showFeedback('ANALYZING BEATS...', 0xffffff);
-                
-                // Use a slight delay to allow the UI to update if needed
-                this.time.delayedCall(100, async () => {
-                    const grid = await BeatDetector.detectBeatGrid(audioBuffer);
-                    this.detectedBPMs.set(track.key, { bpm: grid.bpm, offset: grid.offset });
-                    this.updateSystemBPM(grid.bpm);
-                    // Align the beat grid to the track's own first-beat offset
-                    this.rhythmSystem.syncToPhaserSound(this.currentTrack, grid.offset);
-                });
-            }
-        }
 
-        this.currentTrack.play();
-        this._onTrackStarted(track);   // v2.3 charts
-        
-        // When track ends, play another one (v2.3: a chart being played loops instead)
-        this.currentTrack.once('complete', () => {
-            if (this.scene.isActive()) {
-                if (this._onTrackComplete(track)) return;
-                this.playRandomTrack();
-            }
-        });
-        
-        this.showNowPlaying(track);
-    } else if (this.decodingAudio && this.decodingAudio.has(track.key)) {
-        // Track is still being decoded
-        console.warn(`⏳ Audio "${track.key}" is still decoding. Please wait...`);
-        this.showFeedback('Track is loading, please wait...', 0xffaa00);
-        
-        // Try again in 500ms
-        this.time.delayedCall(500, () => {
-            if (this.cache.audio.exists(track.key)) {
-                this.playSpecificTrack(track);
-            } else {
-                this.showFeedback('Track failed to load', 0xff0000);
-            }
-        });
-    } else {
-        console.warn(`✗ Audio key "${track.key}" missing from cache. Cannot play.`);
-        this.showFeedback('Track not loaded!', 0xff0000);
+    if (!this.cache.audio.exists(track.key)) {
+        const decoding = !!(this.decodingAudio && this.decodingAudio.has(track.key));
+        console.warn(`Audio "${track.key}" ${decoding ? 'is still decoding' : 'is missing'}`);
+        this.showFeedback(decoding ? 'LOADING THE SONG…' : 'SONG NOT LOADED', decoding ? 0xffaa00 : 0xff0000);
+        // try the same song again shortly, or move on to another when it will never arrive
+        this.time.delayedCall(decoding ? 500 : 1500, () => { if (current()) { if (decoding) this.playSpecificTrack(track); else this.playRandomTrack(); } });
+        return;
     }
+
+    console.log('♪ Playing', track.title, 'by', track.artist, `(${track.key})`);
+    const sound = this.currentTrack = this.sound.add(track.key, { volume: this.registry.get('musicVol') ?? 0.4 });
+    this.songGrid = null; this.songRate = 1; this.subdivide = 1;
+    sound.play();
+    this._onTrackStarted(track);   // v2.3 charts
+    // When track ends, play another one (v2.3: a chart being played loops instead)
+    sound.once('complete', () => { if (current() && !this._onTrackComplete(track)) this.playRandomTrack(); });
+    this.showNowPlaying(track);
+
+    let grid = this.detectedBPMs.get(track.key);
+    if (!grid) {
+        this._gridReady = false;
+        this.time.delayedCall(4000, () => { if (current()) this._gridReady = true; });   // a very slow device plays on without it
+        this.showFeedback('FINDING THE BEAT…', 0xffffff);
+        grid = await this._findGrid(track, sound.audioBuffer);
+        this.detectedBPMs.set(track.key, grid);
+        if (!current()) return;
+    }
+    this._useGrid(grid);
+  }
+  /** What the player tapped for this song wins over what the detector hears. */
+  async _findGrid(track, audioBuffer) {
+    const tapped = await MediaLibrary.getKV(gridKvKey(track.key), null);
+    if (tapped && tapped.bpm > 0) return { bpm: tapped.bpm, offset: Number(tapped.offset) || 0, confidence: 1, tapped: true };
+    return audioBuffer ? BeatDetector.detectBeatGrid(audioBuffer) : { ...FALLBACK_GRID };
+  }
+  _dropTrack() {
+    const t = this.currentTrack;
+    this.currentTrack = null;
+    if (t) { t.stop(); t.destroy(); }                  // stopped songs used to pile up in the sound manager
+  }
+  /** Takes the notes on their way down off the stage; nobody is charged for them. */
+  _clearMarkers() {
+    for (const m of (this.beatMarkers || []).splice(0)) { m.hit = true; m.sprite?.destroy(); }
   }
 
   playRandomTrack() {
-    // Stop current if playing
-    if (this.currentTrack) {
-        this.currentTrack.stop();
-    }
-    
-    // Use full playlist (all built-in tracks + custom tracks)
-    const fullPlaylist = this.playlist;
-    
-    console.log('=== TRACK SKIP TRIGGERED ===');
-    console.log('Current track key:', this.currentTrackKey);
-    console.log('Full playlist:', fullPlaylist.map(t => t.key));
-    
-    // Filter out the currently playing track and tracks still decoding
-    const availableTracks = fullPlaylist.filter(t => {
-      if (t.key === this.currentTrackKey) return false; // Skip current track
-      
-      // Check if track is ready to play
-      if (!this.cache.audio.exists(t.key)) {
-        if (this.decodingAudio && this.decodingAudio.has(t.key)) {
-          console.log(`⏳ Skipping ${t.key} - still decoding`);
-        } else {
-          console.warn(`⚠️ Skipping ${t.key} - not found in cache`);
-        }
-        return false;
-      }
-      
-      return true; // Track is ready
-    });
-    
-    console.log('Available tracks (excluding current & decoding):', availableTracks.map(t => t.key));
-    
-    if (availableTracks.length === 0) {
-        console.warn('No available tracks to play (all filtered out or still loading)');
-        this.showFeedback('No tracks ready yet, please wait...', 0xffaa00);
-        
-        // Try again in 1 second
-        this.time.delayedCall(1000, () => {
-          this.playRandomTrack();
-        });
+    if (this.isDying || !this.sys || !this.sys.isActive()) return;
+    const ready = this.playlist.filter(t => this.cache.audio.exists(t.key));
+    let choices = ready.filter(t => t.key !== this.currentTrackKey);
+    if (!choices.length) choices = ready;              // a one-song playlist plays its song again (it used to fall silent)
+    if (!choices.length) {
+        const decoding = !!(this.decodingAudio && this.decodingAudio.size);
+        if (!this._saidNoMusic) this.showFeedback(decoding ? 'LOADING YOUR MUSIC…' : 'NO MUSIC: ADD SOME IN DANCER LAB', 0xffaa00);
+        this._saidNoMusic = true;
+        this._waitForMusic?.remove();
+        this._waitForMusic = this.time.delayedCall(1000, () => this.playRandomTrack());
         return;
     }
-    
+    if (this.isPaused) { this._waitForMusic?.remove(); this._waitForMusic = this.time.delayedCall(500, () => this.playRandomTrack()); return; }
+    this._saidNoMusic = false;
     // v2.3: in CHARTS = PLAY, prefer songs that have a chart
-    const charted = (this.chartMode === 'play' && this.chartRun !== false) ? availableTracks.filter(t => this.chartIndex.includes(t.key)) : [];
-    // Pick random track from available tracks
-    const nextTrack = Phaser.Utils.Array.GetRandom(charted.length ? charted : availableTracks);
-    
-    console.log('✓ Selected next track:', nextTrack.title, 'by', nextTrack.artist, `(${nextTrack.key})`);
-    
-    this.playSpecificTrack(nextTrack);
+    const charted = (this.chartMode === 'play' && this.chartRun !== false) ? choices.filter(t => this.chartIndex.includes(t.key)) : [];
+    this.playSpecificTrack(Phaser.Utils.Array.GetRandom(charted.length ? charted : choices));
   }
   showNowPlaying(track) {
       const { width } = this.scale;
@@ -2395,16 +2422,41 @@ export default class GameScene extends Phaser.Scene {
     });
     
     this.pauseMenuElements = [
-        this.pauseOverlay, this.pauseTitle, 
-        resumeButton, resumeText, 
+        this.pauseOverlay, this.pauseTitle,
+        resumeButton, resumeText,
         restartButton, restartText,
         menuButton, menuText
     ];
+    // v2.4: which song this is, how fast it goes, and a way to put the beat right by hand
+    const song = (this.playlist || []).find(t => t.key === this.currentTrackKey), grid = this.songGrid;
+    if (song && this.currentTrack) {
+        const line = `♪ ${song.title}${grid ? ` · ${Math.round(grid.bpm)} BPM${grid.tapped ? ' (yours)' : grid.confidence < UNSURE_BELOW ? ' (a guess)' : ''}` : ''}`;
+        this.pauseMenuElements.push(
+            this.add.text(width / 2, height * 0.8, line, { fontSize: '20px', fontFamily: 'Arial', color: '#ffffff' }).setOrigin(0.5).setDepth(1502),
+            GlassUI.button(this, width / 2, height * 0.865, 280, 46, 'TAP TEMPO', { color: 0x9d00ff, fontSize: '20px', onClick: () => this._openTapTempo(song) }).setDepth(1501)
+        );
+    }
     
     // Resume tweens so hover effects work on pause menu
     this.tweens.resumeAll();
   }
   
+  /** TAP TEMPO: the player taps along, and the beat they mean is kept for this song. */
+  _openTapTempo(track) {
+    if (this._tapTempo || !this.currentTrack) return;
+    this._tapTempo = new TapTempo(this, {
+      track, from: this.currentTrack.seek || 0,
+      buffer: this.currentTrack.audioBuffer, latencyMs: this.rhythmSystem.userLatencyMs || 0,
+      onClose: (grid) => {
+        this._tapTempo = null;
+        if (!grid) return;
+        this.detectedBPMs.set(track.key, grid);
+        if (track.key === this.currentTrackKey) { this._clearMarkers(); this._useGrid(grid); }
+        this.hidePauseMenu(); this.showPauseMenu();     // with the new tempo on it
+      }
+    });
+  }
+
   hidePauseMenu() {
     if (this.pauseMenuElements) {
       this.pauseMenuElements.forEach(element => element.destroy());
@@ -2727,7 +2779,8 @@ export default class GameScene extends Phaser.Scene {
   
   playPlayerDeath() {
       this.isDying = true;
-      
+      this._clearMarkers();              // they used to fall on, and count as misses, behind GAME OVER
+
       // Close playlist display if open
       this.hidePlaylistDisplay();
       
@@ -2843,13 +2896,8 @@ export default class GameScene extends Phaser.Scene {
           this.currentTrack.stop();
       }
       // Save high score and total enemies
-      const currentHighScore = parseInt(localStorage.getItem('shuffleRushHighScore') || '0');
-      if (this.score > currentHighScore) {
-          localStorage.setItem('shuffleRushHighScore', this.score.toString());
-      }
-      
-      const currentTotalEnemies = parseInt(localStorage.getItem('shuffleRushTotalEnemies') || '0');
-      localStorage.setItem('shuffleRushTotalEnemies', (currentTotalEnemies + this.enemiesDefeated).toString());
+      this._saveHighScore();
+      store.set('shuffleRushTotalEnemies', store.int('shuffleRushTotalEnemies') + this.enemiesDefeated);
       
       const { width, height } = this.scale;
       
@@ -2894,8 +2942,7 @@ export default class GameScene extends Phaser.Scene {
       });
       
       // Show if new high score
-      const highScore = parseInt(localStorage.getItem('shuffleRushHighScore') || '0');
-      if (this.score >= highScore) {
+      if (this.score > this._bestBefore) {
           const newHighScoreText = this.add.text(width / 2, height * 0.52, '★ NEW HIGH SCORE! ★', {
               fontSize: '36px',
               fontFamily: 'Impact, Arial',
@@ -3040,8 +3087,11 @@ export default class GameScene extends Phaser.Scene {
           input.style.zIndex = '10000';
           input.style.textTransform = 'uppercase';
           
+          // typing a name must not press the game's own keys ('-' changed the song behind GAME OVER)
+          for (const type of ['keydown', 'keyup', 'keypress']) input.addEventListener(type, (e) => e.stopPropagation());
           document.body.appendChild(input);
-          
+          this._nameInput = input;                       // removed with the scene if it is still open then
+
           // Force focus immediately
           setTimeout(() => {
               input.focus();
@@ -3127,7 +3177,7 @@ export default class GameScene extends Phaser.Scene {
           this.sound.play('successful-hit', { volume: 0.5 * this._sfx() });
           
           // Save to Leaderboard
-          const leaderboard = JSON.parse(localStorage.getItem('shuffleRushLeaderboard') || '[]');
+          const leaderboard = store.json('shuffleRushLeaderboard', []);
           leaderboard.push({
               name: playerName,
               score: this.score,
@@ -3137,7 +3187,7 @@ export default class GameScene extends Phaser.Scene {
           
           // Sort and keep top 10
           leaderboard.sort((a, b) => b.score - a.score);
-          localStorage.setItem('shuffleRushLeaderboard', JSON.stringify(leaderboard.slice(0, 10)));
+          store.set('shuffleRushLeaderboard', JSON.stringify(leaderboard.slice(0, 10)));
           this._submitRun(playerName);                  // v2.2: per-board top 10 + ghost replay (local, and online if configured)
           
           // Visual feedback
@@ -3218,18 +3268,15 @@ celebrateHighScore() {
   }
   
   increaseTempo() {
-      // Cap at 300 BPM
-      if (this.currentBPM >= 300) return;
-      
-      this.currentBPM += 10;
-      this.rhythmSystem.setBPM(this.currentBPM);
+      const tempo = this._raiseTempo();
+      if (!tempo) return;
       
       // Visual feedback
       const { width, height } = this.scale;
       const bpmText = this.add.text(
         width / 2,
         height * 0.3,
-        `SPEED UP!\n${this.currentBPM} BPM`,
+        `${tempo.doubleTime ? 'DOUBLE TIME!' : 'SPEED UP!'}\n${tempo.bpm} BPM`,
         {
           fontSize: '64px',
           fontFamily: 'Impact, Arial',
@@ -3258,6 +3305,9 @@ celebrateHighScore() {
       
       // Sound effect visual (Screen flash)
       this.cameras.main.flash(200, 0, 255, 255);
+  }
+  _saveHighScore() {
+    if (this.score > store.int('shuffleRushHighScore')) store.set('shuffleRushHighScore', this.score);
   }
   createConfetti() {
       const { width, height } = this.scale;
@@ -3521,7 +3571,7 @@ celebrateHighScore() {
 
   /** v2.1 — position every live marker from the conductor clock; sweep misses. */
   _renderMarkers() {
-    if (this.isPaused || !this.beatMarkers || !this.beatMarkers.length) return;
+    if (this.isPaused || this.isDying || !this.beatMarkers || !this.beatMarkers.length) return;
     const now = this.rhythmSystem.nowMs();
     const missAfterMs = 300 * (this.powerups ? this.powerups.windowScale() : 1) * (this.timingScale || 1);
     for (let i = this.beatMarkers.length - 1; i >= 0; i--) {
@@ -3530,6 +3580,8 @@ celebrateHighScore() {
       const remaining = m.targetTime - now;
       if (remaining < -missAfterMs) { this.handleMiss(m); continue; }
       const p = ConductorMath.markerProgress(m.targetTime, now, m.travelTime);
+      m.sprite.setVisible(p > 0);                        // not on its way yet: see the landing beat in _spawnOnBeat
+      m.sprite.setScale(Math.min(1, 0.55 + p * 4));      // pops in over the first tenth of the fall
       m.sprite.y = m.spawnY + (m.targetY - m.spawnY) * p;
     }
   }

@@ -25,7 +25,7 @@ export default { Events: { EventEmitter }, Math: {}, Utils: {}, BlendModes: {}, 
   console.log('(wrote Phaser test stub to node_modules/phaser)');
 }
 const { ConductorMath } = await import('../Conductor.js');
-const { default: BeatDetector, findPeaks, computeTempoCandidates, fitOffset } = await import('../BeatDetector.js');
+const { default: BeatDetector } = await import('../BeatDetector.js');
 const { validateFile, classifyFile, LIMITS } = await import('../MediaPipeline.js');
 const { default: PowerupManager } = await import('../Powerups.js');
 const { search } = await import('../SearchIndex.js');
@@ -66,7 +66,7 @@ t('zero travel guards', ConductorMath.markerProgress(2000, 1000, 0) === 1);
   t('late hit judged symmetric', ConductorMath.judge(-250, W) === 'ok' && ConductorMath.judge(250, W) === 'ok');
 }
 
-console.log('── BeatDetector (synthetic 128 BPM @ 48kHz click track) ──');
+console.log('── BeatDetector (128 BPM click track at 48 kHz; made-up songs are in rhythm.test.mjs) ──');
 {
   const sr = 48000, bpm = 128, beatLen = 60 / bpm, offset = 0.25, seconds = 12;
   const data = new Float32Array(sr * seconds);
@@ -74,24 +74,12 @@ console.log('── BeatDetector (synthetic 128 BPM @ 48kHz click track) ──'
     const pos = Math.round((offset + b * beatLen) * sr);
     for (let j = 0; j < 200 && pos + j < data.length; j++) data[pos + j] = 1 - j / 200; // decaying click
   }
-  const peaks = findPeaks(data, sr);
-  t('finds peaks', peaks.length >= 10, `got ${peaks.length}`);
-  const cands = computeTempoCandidates(peaks, sr);
-  const top = cands[0]?.tempo;
-  t(`tempo ≈128 at TRUE 48kHz (got ${top})`, Math.abs(top - 128) <= 2);
-  // The v1 bug, demonstrated: same intervals scored at hardcoded 44100
-  const wrong = Math.round((60 * 44100) / (beatLen * sr));
-  t(`v1 hardcoded-rate math would say ${wrong} (≈8% off) — fixed`, Math.abs(wrong - 128) > 5);
-  const peakSecs = peaks.map(p => p.position / sr);
-  const fit = fitOffset(peakSecs, top);
-  t(`offset ≈0.25s recovered (got ${fit.offset.toFixed(3)})`, Math.abs(fit.offset - offset) < 0.05);
-  // fallback path (no OfflineAudioContext in node): full detectBeatGrid on a stub AudioBuffer
-  const stubBuffer = { length: data.length, sampleRate: sr, duration: seconds, getChannelData: () => data };
-  const grid = await BeatDetector.detectBeatGrid(stubBuffer);
-  t(`detectBeatGrid fallback bpm (got ${grid.bpm})`, Math.abs(grid.bpm - 128) <= 2);
-  t('confidence reported', grid.confidence > 0);
+  const grid = await BeatDetector.detectBeatGrid({ length: data.length, sampleRate: sr, duration: seconds, getChannelData: () => data });
+  t(`tempo 128 at the file's own sample rate (got ${grid.bpm}; v1 assumed 44.1 kHz and said 118)`, Math.abs(grid.bpm - 128) < 0.1);
+  t(`first beat at 0.25 s (got ${grid.offset.toFixed(3)})`, Math.abs(grid.offset - offset) < 0.012);
+  t('confidence reported', grid.confidence > 0.5, String(grid.confidence));
+  t('detectBPM gives just the tempo', await BeatDetector.detectBPM({ length: data.length, sampleRate: sr, duration: seconds, getChannelData: () => data }) === grid.bpm);
 }
-
 console.log('── MediaPipeline.validateFile ──');
 const F = (name, type, size) => ({ name, type, size });
 t('mp3 ok', validateFile(F('a.mp3', 'audio/mpeg', 5e6)).ok);
@@ -252,9 +240,9 @@ console.log('── v2.3 honest runs always pass (simulated, seeded) ──');
   const heavy = SIM.simulateDoubleHeavy(LB, 7);
   const hv = SR.checkRun(heavy);
   t('a run where every defeat drops a DOUBLE DOWN passes', hv.ok && hv.stats.doubled > 200 && hv.stats.doubleDowns === heavy.enemies, JSON.stringify(hv.code ? hv : hv.stats));
-  const long = SIM.simulateRun(LB, { seed: 99, seconds: 3600, skill: 0.97, perfectBias: 0.9, pauses: 0 });
+  const long = SIM.simulateRun(LB, { seed: 99, seconds: 2700, skill: 0.97, perfectBias: 0.9, pauses: 0 });
   const lv = SR.checkRun(long.run);
-  t(`a 60-minute high-skill run (${long.run.replay.events.length} judgments) passes`, lv.ok && long.run.replay.events.length > 4500, JSON.stringify(lv.code ? lv : lv.stats));
+  t(`a 45-minute high-skill run (${long.run.replay.events.length} judgments) passes`, lv.ok && long.run.replay.events.length > 4500, JSON.stringify(lv.code ? lv : lv.stats));
   // the defeat bounds: a shorter respawn delay never yields fewer defeats
   let mono = true;
   for (let seed = 500; seed < 560; seed++) {

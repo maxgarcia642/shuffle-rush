@@ -47,7 +47,13 @@ export default class Enemy {
     this.sprite = scene.add.sprite(x, y, this.currentImageKey);
     this.updateSpriteScale();
     
-    // Check if this dancer has a GIF animation
+    this.baseTint = 0xff0066;
+    this.sprite.setTint(this.baseTint);
+    // Add glow effect
+    this.glow = scene.add.sprite(x, y, this.currentImageKey);
+    this.updateGlowScale();
+
+    // Check if this dancer has a GIF animation (once sprite AND glow exist, so both move)
     const customAnims = scene.registry.get('customAnimations') || {};
     if (customAnims[this.currentImageKey]) {
         const animKey = `${this.currentImageKey}-anim`;
@@ -55,18 +61,12 @@ export default class Enemy {
         if (animation && animation.frames && animation.frames.length > 0) {
             try {
                 this.sprite.play(animKey);
-                if (this.glow) this.glow.play(animKey);
+                this.glow.play(animKey);
             } catch (e) {
                 console.warn(`⚠️ Enemy error playing ${animKey}:`, e);
             }
         }
     }
-    
-    this.baseTint = 0xff0066;
-    this.sprite.setTint(this.baseTint);
-    // Add glow effect
-    this.glow = scene.add.sprite(x, y, this.currentImageKey);
-    this.updateGlowScale();
     
     this.glow.setAlpha(0.3);
     this.glow.setTint(this.baseTint);
@@ -454,7 +454,6 @@ export default class Enemy {
     });
 
     // Shake sprite (preserve position after)
-    const originalX = this.sprite.x;
     this.scene.tweens.add({
       targets: [this.sprite, this.glow],
       x: this.sprite.x + 10,
@@ -485,7 +484,7 @@ export default class Enemy {
     const scene = this.scene;
     
     // Play death sound
-    scene.sound.play('enemy-death', { volume: 0.6 });
+    scene.sound.play('enemy-death', { volume: 0.6 * (scene._sfx ? scene._sfx() : 1) });
     
     // Stop all active tweens to prevent conflicts
     if (this.bopTween) {

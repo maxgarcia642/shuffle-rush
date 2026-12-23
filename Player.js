@@ -516,8 +516,7 @@ export default class Player {
         this.glow.setAlpha(0.3);
       }
     });
-    // Shake sprite (preserve position after)
-    const originalX = this.sprite.x;
+    // Shake sprite, then back to its own place (not to wherever a shake or a lunge had it)
     this.scene.tweens.add({
       targets: [this.sprite, this.glow],
       x: this.sprite.x - 10,
@@ -525,9 +524,8 @@ export default class Player {
       yoyo: true,
       repeat: 3,
       onComplete: () => {
-        // Ensure sprites return to original position
-        this.sprite.setX(originalX);
-        this.glow.setX(originalX);
+        this.sprite.setX(this.baseX);
+        this.glow.setX(this.baseX);
       }
     });
     

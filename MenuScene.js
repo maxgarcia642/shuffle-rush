@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import ThemeManager from './ThemeManager.js';
+import { store } from './SafeStorage.js';
 export default class MenuScene extends Phaser.Scene {
   constructor() {
     super({ key: 'MenuScene' });
@@ -400,8 +401,8 @@ export default class MenuScene extends Phaser.Scene {
     
     // Instructions at bottom
     // Stats display
-    const highScore = parseInt(localStorage.getItem('shuffleRushHighScore') || '0');
-    const totalEnemies = parseInt(localStorage.getItem('shuffleRushTotalEnemies') || '0');
+    const highScore = store.int('shuffleRushHighScore');
+    const totalEnemies = store.int('shuffleRushTotalEnemies');
     
     const statsStyle = {
       fontSize: '24px',
@@ -691,7 +692,9 @@ export default class MenuScene extends Phaser.Scene {
 
     const refreshList = () => {
         listContainer.removeAll(true);
-        const leaderboard = JSON.parse(localStorage.getItem('shuffleRushLeaderboard') || '[]');
+        const leaderboard = store.json('shuffleRushLeaderboard', [])
+            .filter(e => e && Number.isFinite(Number(e.score)))
+            .map(e => ({ ...e, name: String(e.name || 'PLAYER'), score: Number(e.score), enemies: Number(e.enemies) || 0, date: String(e.date || '') }));
         
         if (leaderboard.length === 0) {
             const noData = this.add.text(width/2, height/2, 'NO RECORDS YET', {
@@ -812,7 +815,7 @@ export default class MenuScene extends Phaser.Scene {
             });
         } else {
             // Actually clear
-            localStorage.removeItem('shuffleRushLeaderboard');
+            store.remove('shuffleRushLeaderboard');
             totalListHeight = refreshList();
             listContainer.y = 0;
             confirmClear = false;

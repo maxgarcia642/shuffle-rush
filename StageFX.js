@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import ThemeManager from './ThemeManager.js';
 import { ensureStageArt, keyTexture, rgb, hex, mix, SPEAKER_RINGS, RING_RADIUS, SHAPE_COUNT, NOTE_SHAPES, NOTE_RADIUS } from './StageArt.js';
 import { lightning } from './Lightning.js';
+import { liteShow } from './Quality.js';
 
 /**
  * StageFX (v2.4) — everything behind and under the dancers: halftone dots, speaker rings, drifting
@@ -41,6 +42,13 @@ export default class StageFX {
     ensureStageArt(scene);
     this._dots(); this._speakers(); this._shapes(); this._light(); this._sparkles(); this._rings(); this._equalizer(); this._frame();
     this.recolour(true);
+    if (liteShow(scene)) this.goLite();
+  }
+  /** Fewer big lights, for a device that can't keep up (see Quality.js). Notes, lanes, dots, bars and rings stay. */
+  goLite() {
+    if (this.lite) return; this.lite = true;
+    for (const o of [this.centre, this.wash, this.sweep.img, ...this.beams.map(b => b.img), ...this.speakers.filter((r, i) => i % 3)]) o.destroy();
+    this.beams = []; this.speakers = this.speakers.filter((r, i) => i % 3 === 0);
   }
 
   _img(key, x, y, depth, { scale = 1, alpha = 1, add = true, origin = null } = {}) {
@@ -177,8 +185,8 @@ export default class StageFX {
     this.sinceBeat = 0; this.beats++;
     const s = this.scene, now = s.neonColors[this.colour];
     if (this.sinceColour >= MIN_COLOUR_S) this.recolour();
-    if (this.density > 0) for (let i = 0; i < (this.density >= 1 ? 3 : 1); i++) this.ring(this.cx, this.cy, { to: 400 + i * 100, ms: 800 + i * 200, wait: i * 100, colour: now, alpha: 0.55 });
-    if (this.beats % 4 === 0 && this.density > 0) this.ring(this.cx, this.cy, { from: 50, to: 620, ms: 1500, colour: pick(s.neonColors), alpha: 0.45 });
+    if (this.density > 0) for (let i = 0; i < (this.density >= 1 && !this.lite ? 3 : 1); i++) this.ring(this.cx, this.cy, { to: 400 + i * 100, ms: 800 + i * 200, wait: i * 100, colour: now, alpha: 0.55 });
+    if (this.beats % 4 === 0 && this.density > 0 && !this.lite) this.ring(this.cx, this.cy, { from: 50, to: 620, ms: 1500, colour: pick(s.neonColors), alpha: 0.45 });
     if (!this.calm) for (const g of this.shapes) if (Math.random() > 0.7) {
       g.x = rnd(0, this.w); g.y = rnd(0, this.h); g.age = 0;
       g.img.setTexture('sr-shape-' + Math.floor(rnd(0, SHAPE_COUNT))).setTint(pick(s.neonColors));
@@ -244,10 +252,13 @@ export default class StageFX {
     }
     for (let i = 0; i < 3; i++) this.glow[i] += (this.glowTo[i] - this.glow[i]) * (1 - Math.exp(-dt * 9));
     const colour = hex(this.glow);
-    this.centre.setTint(colour).setAlpha(0.18 + 0.22 * kick).setScale(3.2 + (calm ? 0 : 0.5 * kick));
-    this.wash.setTint(colour).setAlpha(0.24 + 0.08 * sin(t * 1.57));
-    if (!calm) for (const b of this.beams) b.img.rotation = b.angle + t * b.turn;
-    this._moveSweep(dt); this._drawBolts(dt); this._moveBits(dt);
+    if (!this.lite) {
+      this.centre.setTint(colour).setAlpha(0.18 + 0.22 * kick).setScale(3.2 + (calm ? 0 : 0.5 * kick));
+      this.wash.setTint(colour).setAlpha(0.24 + 0.08 * sin(t * 1.57));
+      if (!calm) for (const b of this.beams) b.img.rotation = b.angle + t * b.turn;
+      this._moveSweep(dt);
+    }
+    this._drawBolts(dt); this._moveBits(dt);
     for (const p of this.sparkles) {
       const f = 0.5 + 0.5 * sin(t * p.twinkle + p.phase);
       p.img.setPosition(p.x + p.ax * sin(t * p.speed + p.phase), p.y + p.ay * sin(t * p.speed * 0.8 + p.phase)).setAlpha(0.2 + 0.6 * f).setScale(p.size * (0.5 + 0.8 * f));

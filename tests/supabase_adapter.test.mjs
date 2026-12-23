@@ -8,7 +8,7 @@
  * appears in a browser request. Offline fallback and the retry queue are checked too.
  * This proves our code and the HTTP contract, not Supabase's servers.
  *   node supabase_adapter.test.mjs   (needs @supabase/supabase-js in runtime-test/node_modules
- *                                     — runtime-test/make_test_app.sh installs it)
+ *                                     — npm install there installs it)
  */
 import path from 'node:path';
 import { createRequire } from 'node:module';

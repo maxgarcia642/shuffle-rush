@@ -1,3 +1,4 @@
+import Phaser from 'phaser';
 /**
  * StageArt (v2.4) — the stage's shapes, drawn once into textures. No image files.
  *
@@ -21,7 +22,7 @@ export const NOTE_SHAPES = ['circle', 'diamond', 'square'];
 export const NOTE_RADIUS = 50;
 const NOTE_SIZE = 160;
 
-function bake(scene, key, w, h, draw) {
+export function bake(scene, key, w, h, draw) {
   if (scene.textures.exists(key)) return key;
   const texture = scene.textures.createCanvas(key, w, h);
   if (texture) { draw(texture.getContext(), w, h); texture.refresh(); }
@@ -56,9 +57,35 @@ const SHAPES = [
 ];
 export const SHAPE_COUNT = SHAPES.length;
 
+/**
+ * Phaser's Canvas renderer ignores tints: without WebGL the whole stage came out white. There, setTint()
+ * on one of our own pictures swaps in a coloured copy. Colours are rounded and copies are limited.
+ */
+let copies = 0;
+function tintWithoutWebGL() {
+  const proto = Phaser.GameObjects.Image.prototype, plain = proto.setTint;
+  if (proto.srTints) return;
+  proto.srTints = true;
+  proto.setTint = function (colour = 0xffffff) {
+    const [base] = String(this.texture && this.texture.key).split('@');
+    if (base.startsWith('sr-') && this.scene) {
+      const step = this.width > 160 ? 0x33 : 0x11, near = hex(rgb(colour).map(v => Math.min(255, Math.round(v / step) * step))), key = near === 0xffffff ? base : base + '@' + near.toString(16), all = this.scene.textures;
+      if (key !== this.texture.key) {
+        if (!all.exists(key) && copies < 240) {
+          const source = all.get(base).getSourceImage(); copies++;
+          bake(this.scene, key, source.width, source.height, (ctx, w, h) => { ctx.drawImage(source, 0, 0); ctx.globalCompositeOperation = 'source-in'; ctx.fillStyle = '#' + near.toString(16).padStart(6, '0'); ctx.fillRect(0, 0, w, h); });
+        }
+        if (all.exists(key)) this.setTexture(key);
+      }
+    }
+    return plain.call(this, colour);
+  };
+}
+
 /** Make whatever is missing. Textures belong to the game, so this does work only once. */
 export function ensureStageArt(scene) {
   if (!scene.textures || scene.textures.exists('sr-ready')) return;
+  if (scene.sys.renderer && scene.sys.renderer.type === Phaser.CANVAS) tintWithoutWebGL();
   const disc = (ctx, w) => { ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(w / 2, w / 2, w / 2 - 1.5, 0, TAU); ctx.fill(); };
   bake(scene, 'sr-dot', 8, 8, disc);
   bake(scene, 'sr-disc', 32, 32, disc);

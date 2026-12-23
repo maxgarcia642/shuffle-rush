@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { ensureStageArt, picture, glyphTexture, mix, RING_RADIUS } from './StageArt.js';
+import { DANCE_FRAMES } from './DrawnDancer.js';
 
 /**
  * Dancer (v2.4) — the body that Player and Enemy share.
@@ -18,7 +19,7 @@ const bounceOut = (k) => { const n = 7.5625, d = 2.75; if (k < 1 / d) return n *
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
 
 /** k = how far through the move (0..1), d = 1 or -1. Every move ends the way it began. */
-const MOVES = [
+export const MOVES = [
   { beats: 1, pose: (k, d) => ({ rot: d * TAU * smooth(k) }) },                                                        // spin
   { beats: 2, pose: (k, d) => ({ rot: d * 2 * TAU * smooth(k) }) },                                                    // double spin
   { beats: 2, pose: (k) => ({ sx: Math.cos(TAU * smooth(k)) }) },                                                      // turn around
@@ -39,7 +40,7 @@ export function dancerPool(scene, role = null) {
 export default class Dancer {
   /** dir: 1 = stands on the left and lunges right, -1 = the other way round. */
   constructor(scene, x, y, { dir, tint, health, role, name, bar, meter, sign }) {
-    Object.assign(this, { scene, dir, health, maxHealth: health, baseX: x, baseY: y, baseTint: tint, tintNow: tint });
+    Object.assign(this, { scene, dir, role, health, maxHealth: health, baseX: x, baseY: y, baseTint: tint, tintNow: tint });
     ensureStageArt(scene);
     this.calm = scene.registry.get('reducedMotion') === true;
     this.pool = dancerPool(scene, role);
@@ -71,9 +72,10 @@ export default class Dancer {
     this.currentImageKey = key;
     const s = this.scene, name = `${key}-anim`, anim = s.anims.exists(name) ? s.anims.get(name) : null;
     this.live = !!(anim && anim.frames && anim.frames.length);
+    this.dance = !!s.textures.get(key).customData.dance;      // made by DrawnDancer.js: one picture for every 1/12 of a beat
     for (const part of [this.sprite, this.glow]) {
       part.anims?.stop();
-      part.setTexture(this.live ? key : picture(s, key));
+      if (this.dance) part.setTexture(key, 0); else part.setTexture(this.live ? key : picture(s, key)).setFlipX(false);
       if (this.live) try { part.play(name); } catch (e) { this.live = false; console.warn('GIF will not play:', key, e); }
     }
     // uploads come in every size: show them all about 200 px tall. The built-in dancers keep their old size.
@@ -82,6 +84,13 @@ export default class Dancer {
     this.size = this.own ? Math.min(200 / h, 240 / w) : 250 * (SIZES[key] || 0.6) * Math.max(1, (s.textures.get(key).getSourceImage().height || 1000) / 1000) / h;
     this.half = Math.min(110, h * this.size / 2);
   }
+  /** Look again who may dance: uploads can finish loading after the show has begun. */
+  recast() {
+    this.pool = dancerPool(this.scene, this.role);
+    if (this.sprite.active && !this.pool.includes(this.currentImageKey)) this._show(this.pool[0]);
+  }
+  /** Dance as this picture or live video from now on. */
+  play(key) { this.pool = [key]; if (this.sprite.active) this._show(key); }
   /** The next picture: never the one on screen, never the other dancer's; uploads come up half the time. */
   _swap(force = false) {
     if (!this.sprite.active || this.pool.length < 2 || (this.live && this.stay > 0 && !force)) return;
@@ -99,7 +108,7 @@ export default class Dancer {
   _lunge(ms) { this.lunge = { t: 0, half: ms / 2000, from: this._lungeNow() }; this._ghosts(); this.burstT = 0; }
   _lungeNow() { const l = this.lunge; if (!l) return 0; if (l.t < l.half) return l.from + (1 - l.from) * backOut(l.t / l.half); return Math.max(0, 1 - smooth(Math.min(1, (l.t - l.half) / l.half))); }
   _ghosts() {
-    for (const g of this.trail) { g.t = 0; g.x = this.sprite.x; g.scale = Math.abs(this.sprite.scaleY); g.img.setTexture(this.sprite.texture.key, this.sprite.frame.name).setPosition(g.x, this.sprite.y).setRotation(this.sprite.rotation).setTint(this.baseTint); }
+    for (const g of this.trail) { g.t = 0; g.x = this.sprite.x; g.scale = Math.abs(this.sprite.scaleY); g.img.setTexture(this.sprite.texture.key, this.sprite.frame.name).setFlipX(this.sprite.flipX).setPosition(g.x, this.sprite.y).setRotation(this.sprite.rotation).setTint(this.baseTint); }
   }
   _hpTo(health) { this.health = Math.max(0, Math.min(this.maxHealth, health)); this.want.hp = 100 * this.health / this.maxHealth; }
   _meterTo(current, max) {
@@ -142,7 +151,8 @@ export default class Dancer {
     this.clock += dt;
     const p = Math.min(1, Math.max(0, beat.phase)), land = Math.exp(-p * 7), sway = Math.sin(Math.PI * (beat.n + p)), k = calm ? 0.25 : 1;
     // feet down ON the beat, in the air between beats, weight from one foot to the other
-    let x = 6 * sway * k, y = -(18 + 14 * this.combo) * Math.sin(Math.PI * p) * k, rot = 0.05 * sway * k, sx = 1 + 0.05 * land * k, sy = 1 - 0.07 * land * k, size = 1, alpha = 1;
+    if (this.dance) for (const part of [sprite, glow]) part.setFrame(Math.min(DANCE_FRAMES - 1, Math.floor(p * DANCE_FRAMES)), false, false).setFlipX(beat.n % 2 !== 0);
+    let x = 6 * sway * k, y = -(this.dance ? 5 + 14 * this.combo : 18 + 14 * this.combo) * Math.sin(Math.PI * p) * k, rot = 0.05 * sway * k, sx = 1 + 0.05 * land * k, sy = 1 - 0.07 * land * k, size = 1, alpha = 1;
 
     if (this.move) {
       const at = (beat.n - this.move.from + p) / this.move.beats;

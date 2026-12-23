@@ -143,6 +143,16 @@ export default class Conductor extends Phaser.Events.EventEmitter {
 /** Shipped-feel defaults (matches the live 100/200/300ms tiers); Settings can scale. */
 Conductor.DEFAULT_WINDOWS = { perfect: 100, good: 200, ok: 300 };
 
+/**
+ * How many ms ago a key or finger went down. A press waits for the next frame before the game sees it: about
+ * 30 ms at 60 frames a second, over 200 on a busy phone. The player should not pay for that, so whatever turns
+ * a press into a time on the audio clock takes this off. event: a DOM event, a Phaser pointer, or null.
+ */
+export function inputAge(event, now = performance.now()) {
+  const dom = event && event.event ? event.event : event, age = dom && dom.timeStamp > 0 ? now - dom.timeStamp : 0;
+  return age > 0 && age < 600 ? age : 0;                 // anything else is a clock that counts from somewhere else
+}
+
 /** Pure math — unit-testable without Phaser or WebAudio. */
 export const ConductorMath = {
   beatLenMs(bpm) { return 60000 / bpm; },

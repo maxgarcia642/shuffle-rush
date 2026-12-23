@@ -59,7 +59,9 @@ const GlassUI = {
       if (opts.onClick) opts.onClick();
     });
 
-    c.setLabel = (s) => { text.setText(s); return c; };
+    const fit = () => text.setScale(Math.min(1, (w - 16) / Math.max(1, text.width)));   // a long label shrinks, it never spills out
+    c.setLabel = (s) => { text.setText(s); fit(); return c; };
+    fit();
     c.labelText = text;
     return c;
   },

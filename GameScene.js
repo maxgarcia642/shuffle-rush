@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import RhythmSystem from './RhythmSystem.js';
-import { ConductorMath } from './Conductor.js';
+import { ConductorMath, inputAge } from './Conductor.js';
 import Player from './Player.js';
 import Enemy from './Enemy.js';
 import BeatDetector, { FALLBACK_GRID, UNSURE_BELOW } from './BeatDetector.js';
@@ -9,10 +9,14 @@ import Juice from './Juice.js';
 import PowerupManager from './Powerups.js';
 import MediaLibrary from './MediaLibrary.js';
 import VideoActor from './VideoActor.js';
+import { useStandIns } from './StandIns.js';
+import { ROLES, ensureDancers, videoBlob } from './Uploads.js';
 import Backdrop from './Backdrop.js';
 import StageFX from './StageFX.js';
+import { SpeedWatch, liteShow } from './Quality.js';
 import Callouts from './Callouts.js';
 import GlassUI from './GlassUI.js';
+import TouchPads from './TouchPads.js';
 import Leaderboard, { ReplayRecorder, rulesHash } from './LeaderboardService.js';
 import { installCameraSafety } from './SafetyFX.js';
 import { search } from './SearchIndex.js';
@@ -28,44 +32,6 @@ export default class GameScene extends Phaser.Scene {
     super({ key: 'GameScene' });
   }
   
-  restoreGIFAnimations() {
-    // Recreate GIF animations for this scene based on customAnimations metadata
-    const customAnims = this.registry.get('customAnimations') || {};
-    
-    Object.keys(customAnims).forEach(key => {
-      const animData = customAnims[key];
-      const animKey = `${key}-anim`;
-      
-      // Only create if it doesn't already exist in this scene
-      if (!this.anims.exists(animKey) && animData.frameKeys && animData.frameKeys.length > 0) {
-        // CRITICAL: Recreate frame textures from base64 data if they don't exist
-        if (animData.frameData && animData.frameData.length > 0) {
-          animData.frameData.forEach(frameInfo => {
-            if (!this.textures.exists(frameInfo.key)) {
-              this.textures.addBase64(frameInfo.key, frameInfo.base64);
-            }
-          });
-          console.log(`✓ GameScene: Recreated ${animData.frameData.length} frame textures for ${key}`);
-        }
-        
-        // Now check if all frame textures exist
-        const allFramesExist = animData.frameKeys.every(fk => this.textures.exists(fk));
-        
-        if (allFramesExist) {
-          this.anims.create({
-            key: animKey,
-            frames: animData.frameKeys.map(fk => ({ key: fk })),
-            frameRate: animData.frameRate || 10,
-            repeat: -1
-          });
-          console.log(`✓ GameScene: Restored animation ${animKey} with ${animData.frameKeys.length} frames`);
-        } else {
-          console.warn(`⚠️ GameScene: Cannot restore animation ${animKey} - frame textures still missing`);
-          console.log(`Missing frames for ${key}:`, animData.frameKeys.filter(fk => !this.textures.exists(fk)));
-        }
-      }
-    });
-  }
   
   init(data) {
     // Simplified - no stage progression yet
@@ -131,6 +97,7 @@ export default class GameScene extends Phaser.Scene {
     this.load.audio('player-death', encodeURI('assets/player-death-game-explosion-by-soundreality.mp3'));
     this.load.audio('game-over', encodeURI('assets/game-over-by-ivan_luzan.mp3'));
     this.load.audio('severe-warning', encodeURI('assets/severe-warning-alarm-by-freesound_community.mp3'));
+    useStandIns(this);
   }
   create() {
     const { width, height } = this.scale;
@@ -141,8 +108,6 @@ export default class GameScene extends Phaser.Scene {
     // Detect mobile device for difficulty adjustment
     this.isMobile = !this.sys.game.device.os.desktop;
     
-    // Restore GIF animations for this scene
-    this.restoreGIFAnimations();
     
     // Restore custom audio from localStorage
     this.restoreCustomAudio();
@@ -227,10 +192,12 @@ export default class GameScene extends Phaser.Scene {
       this.backdrop?.destroy();
       this.videoBg?.destroy();
       this.videoGuest?.destroy();
+      this._roleVideos?.forEach(v => v.destroy()); this._roleVideos = null;
     });
     
     this.player = this.enemy = null;                 // from the last run: this scene object is reused
     this.stage = new StageFX(this);
+    this.speedWatch = liteShow(this) ? null : new SpeedWatch();
     this.callouts = new Callouts(this, width / 2, 100);
 
     this._cornerButtons = [];
@@ -243,6 +210,9 @@ export default class GameScene extends Phaser.Scene {
     // Player and Enemy with fixed health
     this.player = new Player(this, width * 0.25, height * 0.52);
     this.enemy = new Enemy(this, width * 0.75, height * 0.52, 100);
+    // normally the menu has loaded these already
+    ensureDancers(this.game).then(() => { if (this.sys.isActive() && !this.isDying) { this.player?.recast(); this.enemy?.recast(); this._dressRival(); } });
+    this._startRoleVideos();
     // Simple UI
     this.scoreText = this.add.text(20, 18, 'SCORE: 0', {
       fontSize: '32px',
@@ -362,7 +332,7 @@ export default class GameScene extends Phaser.Scene {
       }
       
       // Pass the tapped lane to onHitInput for lane-specific matching
-      this.onHitInput(null, tappedLaneIdx);
+      this.onHitInput(null, tappedLaneIdx, inputAge(pointer));
     });
     
     // Keyboard shortcuts for music, pause and DEV KILL - more robust key detection
@@ -444,6 +414,10 @@ export default class GameScene extends Phaser.Scene {
     }
     
     this.targetZones = this.stage.buildLanes(this.laneConfig, height * 0.2, height * 0.85);
+    if (this.isMobile) {                                   // upright phone: big pads in the empty room under the stage
+      this.pads = new TouchPads(this, this.laneConfig, (lane, event) => { if (!this.isDying) this.onHitInput(null, lane, inputAge(event)); });
+      this.events.once('shutdown', () => { this.pads.destroy(); this.pads = null; });
+    }
     this.detectedBPMs = this.detectedBPMs || new Map(); // song key → { bpm, offset, confidence }; kept across restarts
     this.rhythmSystem.start();
     this.rhythmSystem.on('beat', (info) => this.onBeat(info));
@@ -518,6 +492,12 @@ export default class GameScene extends Phaser.Scene {
     this._spawnOnBeat();
   }
 
+  /** This device can't keep up: fewer lights for the rest of the visit (see Quality.js). */
+  _useLiteShow() {
+    this.registry.set('liteShow', true); this.speedWatch = null; this.stage.goLite();
+    this.backdrop?.destroy(); this.backdrop = Backdrop.create(this, this.registry.get('backdropStyle'));
+    console.log('slow device: fewer lights from now on');
+  }
   /** Everything on stage that moves with the beat. */
   _stageBeat() {
     if (!this.stage.calm) {                            // the camera leans in on the beat
@@ -593,7 +573,8 @@ export default class GameScene extends Phaser.Scene {
     // v2.1: anchor the marker to the conductor's SCHEDULED beat time (not the moment the
     // beat callback happened to run).
     const rawNow = this.rhythmSystem.now() * 1000;
-    const anchorMs = (this._lastBeatAtMs != null && Math.abs(this._lastBeatAtMs - rawNow) < 150) ? this._lastBeatAtMs : rawNow;
+    // v2.4: a beat handed over late (a slow frame) is still a beat: count on from it, never from "now".
+    const anchorMs = this._lastBeatAtMs == null ? rawNow : Math.abs(this._lastBeatAtMs - rawNow) < 150 ? this._lastBeatAtMs : this._lastBeatAtMs + Math.round((rawNow - this._lastBeatAtMs) / beatMs) * beatMs;
     // v2.4: every note LANDS on a beat. A fall of 1.4 beats (phones) or 2.5 (SLOW GROOVE) ended between
     // two beats; now it starts a little later instead, and stays hidden until then.
     const targetMs = anchorMs + ConductorMath.beatsAhead(travelTime, beatMs) * beatMs;
@@ -654,12 +635,14 @@ export default class GameScene extends Phaser.Scene {
     return inputKey;
   }
 
-  onHitInput(event, tappedLaneIdx = null) {
+  /** ageMs: how long ago the key or finger went down. The hit is judged at that moment, not at the frame that gets to it. */
+  onHitInput(event, tappedLaneIdx = null, ageMs = inputAge(event)) {
     if (this.isPaused) return; // Don't allow input when paused
+    const pressedAt = this.rhythmSystem.nowMs() - ageMs;
     
     const { height } = this.scale;
     const inputKey = this._inputKeyOf(event);
-    if (this.chartMode === 'record') { this._recordChartTap(inputKey, tappedLaneIdx); return; }   // v2.3
+    if (this.chartMode === 'record') { this._recordChartTap(inputKey, tappedLaneIdx, ageMs); return; }   // v2.3
     // Find closest marker to target that MATCHES the input key (or any if wildcard)
     let closestMarker = null;
     let closestDiff = Infinity;
@@ -667,7 +650,7 @@ export default class GameScene extends Phaser.Scene {
     // Filter markers that are within hit window AND match the key/lane
     const hittableMarkers = this.beatMarkers.filter(marker => {
         if (marker.hit) return false;
-        const diff = Math.abs(marker.targetTime - this.rhythmSystem.nowMs());
+        const diff = Math.abs(marker.targetTime - pressedAt);
         // Basic window 300ms
         if (diff >= 300 * (this.powerups ? this.powerups.windowScale() : 1) * (this.timingScale || 1)) return false;
         
@@ -687,7 +670,7 @@ export default class GameScene extends Phaser.Scene {
     });
     // Find the absolute closest among the valid candidates
     hittableMarkers.forEach(marker => {
-        const diff = Math.abs(marker.targetTime - this.rhythmSystem.nowMs());
+        const diff = Math.abs(marker.targetTime - pressedAt);
         if (diff < closestDiff) {
             closestDiff = diff;
             closestMarker = marker;
@@ -878,6 +861,7 @@ export default class GameScene extends Phaser.Scene {
       // Spawn new enemy
       this.enemy = new Enemy(this, width * 0.75, height * 0.52, newHealth);
       this._enemyRespawning = false;
+      this._dressRival();
       
       // Persist miss meter visual state
       if (this.totalMisses > 0) {
@@ -999,6 +983,32 @@ export default class GameScene extends Phaser.Scene {
     }
   }
   
+  /** PLAY AS / PLAY AGAINST a video: it loops, live, as the body of the dancer. */
+  async _startRoleVideos() {
+    this._roleVideos = new Map();                        // video key → actor; one can play both parts
+    const started = this._roleVideos;
+    for (const role of ROLES) {
+      const value = this.registry.get(role), key = value && value.startsWith('video:') ? value.slice(6) : null;
+      if (!key || started.has(key)) continue;
+      try {
+        const blob = await videoBlob(key);
+        if (this._roleVideos !== started || !this.sys.isActive()) return;                         // a new run has begun
+        if (!blob) continue;
+        const actor = new VideoActor(this, blob, { key: 'vdancer-' + key, maxDim: 420, fps: 24 });
+        actor.onReady = () => { if (this.registry.get('playAs') === value || this.registry.get('playAgainst') === value) this._dressRival(true); };
+        actor.onError = () => { this.showFeedback('THIS VIDEO WILL NOT PLAY', 0xffaa00); };
+        started.set(key, actor);
+      } catch (e) { console.warn('video dancer unavailable:', e); }
+    }
+  }
+  /** Gives a dancer the video that was chosen for it. New rivals need it too. */
+  _dressRival(both = false) {
+    for (const [role, who] of [['playAgainst', this.enemy], ...(both ? [['playAs', this.player]] : [])]) {
+      const value = this.registry.get(role), actor = value && value.startsWith('video:') && this._roleVideos?.get(value.slice(6));
+      if (actor && actor.ready && who && !this.isDying) who.play(actor.key);
+    }
+  }
+
   async _setupVideoLayers() {
     const vids = this.registry.get('customVideos') || [];
     if (!vids.length) return;
@@ -1009,7 +1019,7 @@ export default class GameScene extends Phaser.Scene {
     const { width, height } = this.scale;
     try {
       if (this.registry.get('videoBgEnabled')) {
-        const blob = await MediaLibrary.getBlob('video:' + latest.key);
+        const blob = await videoBlob(latest.key);
         if (blob) {
           this.videoBg = new VideoActor(this, blob, {
             key: 'vbg-' + latest.key, sound: !!this.registry.get('videoBgSound'), maxDim: 1024, fps: 24
@@ -1022,7 +1032,7 @@ export default class GameScene extends Phaser.Scene {
         }
       }
       if (this.registry.get('videoOpponentEnabled')) {
-        const blob = await MediaLibrary.getBlob('video:' + latest.key);
+        const blob = await videoBlob(latest.key);
         if (blob) {
           this.videoGuest = new VideoActor(this, blob, { key: 'vguest-' + latest.key, sound: false, maxDim: 360, fps: 24 });
           this.videoGuest.onReady = () => {
@@ -1090,7 +1100,8 @@ export default class GameScene extends Phaser.Scene {
   togglePause() {
     if (this.isDying || this._tapTempo) return;
     this.isPaused = !this.isPaused;
-    
+    this.pads?.show(!this.isPaused);
+        
     if (this.isPaused) {
       // Pause the game
       this._pausedAtMs = this.rhythmSystem.nowMs();
@@ -1100,7 +1111,7 @@ export default class GameScene extends Phaser.Scene {
       if (this.currentTrack && this.currentTrack.isPlaying) {
           this.currentTrack.pause();
       }
-      this.videoBg?.pause(); this.videoGuest?.pause();
+      this.videoBg?.pause(); this.videoGuest?.pause(); this._roleVideos?.forEach(v => v.pause());
 
       // Stop Warning Alarm if playing
       if (this.warningAlarm && this.warningAlarm.isPlaying) {
@@ -1129,7 +1140,7 @@ export default class GameScene extends Phaser.Scene {
           this.currentTrack.resume();
       }
       this._syncBeat();
-      this.videoBg?.resume(); this.videoGuest?.resume();
+      this.videoBg?.resume(); this.videoGuest?.resume(); this._roleVideos?.forEach(v => v.resume());
       
       // Resume Warning Alarm if it was active
       if (this.isLowHealth && this.warningAlarm) {
@@ -1805,7 +1816,7 @@ export default class GameScene extends Phaser.Scene {
   }
   
   playPlayerDeath() {
-      this.isDying = true;
+      this.isDying = true; this.pads?.show(false);
       this._clearMarkers();              // they used to fall on, and count as misses, behind GAME OVER
 
       // Close playlist display if open
@@ -2309,6 +2320,7 @@ celebrateHighScore() {
     this._renderMarkers();
     this._updateGhost();
     if (this.isPaused || !this.stage) return;
+    if (this.speedWatch?.frame(performance.now())) this._useLiteShow();
     const slow = this.tweens.timeScale;                // hit-stop
     this.stage.update(delta, slow * (this.isDying ? 0.35 : 1));
     const beat = this._songBeat();
@@ -2395,7 +2407,7 @@ celebrateHighScore() {
       this._spawnMarker(lane, key, rawNow + (t - songMs), travel);
     }
   }
-  _recordChartTap(inputKey, tappedLaneIdx) {
+  _recordChartTap(inputKey, tappedLaneIdx, ageMs = 0) {
     const rec = this.chartRecorder;
     const songMs = this._songMs();
     if (!rec || songMs == null) return;
@@ -2404,7 +2416,7 @@ celebrateHighScore() {
     if (lane == null || lane < 0 || !this.laneConfig[lane]) return;
     const key = inputKey !== 'WILDCARD' && this.laneConfig[lane].keys.includes(inputKey) ? inputKey : this.laneConfig[lane].keys[0];
     // what the player HEARD: the song position minus the calibration offset
-    if (!rec.tap(songMs - (this.rhythmSystem.userLatencyMs || 0), lane, key)) return;
+    if (!rec.tap(songMs - ageMs - (this.rhythmSystem.userLatencyMs || 0), lane, key)) return;
     const { height } = this.scale;
     this.stage?.shockwave(this.laneConfig[lane].x, height * 0.85, this.laneConfig[lane].color); this.stage?.flashLane(lane);
     if (!this._recText || !this._recText.active) {

@@ -2,9 +2,10 @@ import Phaser from 'phaser';
 import ThemeManager, { THEMES } from './ThemeManager.js';
 import Calibration from './Calibration.js';
 import MediaLibrary from './MediaLibrary.js';
-import { validateFile, prepareVideo } from './MediaPipeline.js';
+import { saveVideo, deleteVideo, videoThumb } from './Uploads.js';
 import Backdrop, { BACKDROP_STYLES } from './Backdrop.js';
 import GlassUI from './GlassUI.js';
+import { useStandIns } from './StandIns.js';
 import Leaderboard from './LeaderboardService.js';
 
 /**
@@ -29,6 +30,7 @@ export default class SettingsScene extends Phaser.Scene {
     if (!this.cache.audio.exists('menu-click')) {
       this.load.audio('menu-click', encodeURI('assets/menu-click-by-leszek_szary-of-freesound_community.mp3'));
     }
+    useStandIns(this);
   }
 
   create(data) {
@@ -63,7 +65,7 @@ export default class SettingsScene extends Phaser.Scene {
       fontSize: '17px', color: t.glow, onClick: () => { this._page = this._page === 1 ? 2 : 1; this._build(); }
     }).setDepth(6);
 
-    GlassUI.panel(this, width / 2, 392, 760, 560, { alpha: 0.5 }).setDepth(1);
+    GlassUI.panel(this, width / 2, 378, 760, 560, { alpha: 0.5 }).setDepth(1);
 
     const defs = this._page === 1 ? this._defsPage1() : this._defsPage2();
     let y = 132;
@@ -242,7 +244,7 @@ export default class SettingsScene extends Phaser.Scene {
         img.setScale(Math.min(108 / img.width, 66 / img.height));
         items.push(img);
       };
-      if (this.textures.exists(thumbKey)) placeThumb(); else this._makeThumb(v.key).then(ok => { if (ok) placeThumb(); });
+      if (this.textures.exists(thumbKey)) placeThumb(); else videoThumb(this.game, v.key).then(ok => { if (ok) placeThumb(); });
       const mark = v.key === inUse ? '  ✓ IN USE' : '';
       items.push(this.add.text(width / 2 - 228, y - 14, shorten(v.name, 26) + mark, {
         fontSize: '19px', fontFamily: 'Arial Black, sans-serif', color: v.key === inUse ? '#9dffb0' : '#ffffff', stroke: '#000000', strokeThickness: 3
@@ -271,39 +273,9 @@ export default class SettingsScene extends Phaser.Scene {
     }
   }
 
-  /** One frame from the stored video → small canvas texture. Revokes its object URL either way. */
-  async _makeThumb(key) {
-    const blob = await MediaLibrary.getBlob('video:' + key);
-    if (!blob) return false;
-    const url = URL.createObjectURL(blob);
-    const v = document.createElement('video');
-    v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = url;
-    try {
-      await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error('decode')); setTimeout(() => rej(new Error('timeout')), 6000); });
-      const target = Math.min(0.5, (v.duration || 1) / 2);
-      if (target > 0.01) await new Promise((res) => { v.onseeked = res; v.currentTime = target; setTimeout(res, 1500); });
-      const c = document.createElement('canvas');
-      const s = Math.min(160 / (v.videoWidth || 160), 100 / (v.videoHeight || 100));
-      c.width = Math.max(1, Math.round((v.videoWidth || 160) * s)); c.height = Math.max(1, Math.round((v.videoHeight || 100) * s));
-      c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-      if (!this.sys || !this.textures) return false;
-      if (this.textures.exists('vthumb-' + key)) this.textures.remove('vthumb-' + key);
-      this.textures.addCanvas('vthumb-' + key, c);
-      return true;
-    } catch (e) {
-      return false;
-    } finally {
-      v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url);
-    }
-  }
-
   async _deleteVideo(key) {
-    const list = (this.registry.get('customVideos') || []).filter(v => v.key !== key);
-    this.registry.set('customVideos', list);                  // main.js persists the list
-    if (this.registry.get('selectedVideoKey') === key) this.registry.set('selectedVideoKey', null);
-    await MediaLibrary.deleteBlob('video:' + key);
-    if (this.textures.exists('vthumb-' + key)) this.textures.remove('vthumb-' + key);
-    const pages = Math.max(1, Math.ceil(list.length / 5));
+    await deleteVideo(this.game, key);
+    const pages = Math.max(1, Math.ceil((this.registry.get('customVideos') || []).length / 5));
     this._openGallery(Math.min(this._galleryPage || 0, pages - 1));
     this._refresh();
   }
@@ -372,19 +344,13 @@ export default class SettingsScene extends Phaser.Scene {
       const file = input.files && input.files[0];
       this._removeInput();
       if (!file) return;
-      const check = validateFile(file);
-      if (!check.ok || check.kind !== 'video') { this._videoStatus.setText('✗ ' + (check.reason || 'not a video')); return; }
-      this._videoStatus.setText('probing video…');
+      this._videoStatus.setText('checking the video…');
       try {
-        const { blob, meta } = await prepareVideo(file);
-        const key = `custom-video-${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
-        const stored = await MediaLibrary.putBlob('video:' + key, blob, meta);
-        const list = (this.registry.get('customVideos') || []).slice();
-        list.push({ key, name: file.name, duration: Math.round(meta.duration), w: meta.width, h: meta.height });
-        this.registry.set('customVideos', list);
-        this._videoStatus.setText(stored
-          ? `✓ ${file.name} saved (${Math.round(meta.duration)}s) — turn on VIDEO BG or VIDEO GUEST`
-          : `✓ ${file.name} loaded (session only — storage unavailable)`);
+        const v = await saveVideo(this.game, file);
+        if (!this.sys.isActive()) return;
+        this._videoStatus.setText(v.stored
+          ? `✓ ${v.name} saved (${v.seconds}s) — turn on VIDEO BG or VIDEO GUEST, or pick it in the DANCER LAB`
+          : `✓ ${v.name} is here until you close the page (storage is full)`);
       } catch (e) {
         this._videoStatus.setText('✗ video failed: ' + (e.message || 'unreadable'));
       }

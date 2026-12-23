@@ -1,5 +1,5 @@
 /**
- * ThemeManager — six Frutiger Metro / Vectordelia palettes (v2).
+ * ThemeManager — nine Frutiger Metro / Vectordelia / Y2K palettes (v2, three more in v2.4).
  * The game's effect generators (neon cycling, light beams, gradients, lanes,
  * silhouette glow) currently pull from hardcoded color arrays. Themes make
  * those data-driven. Player/Enemy already expose setThemeColor() — themes feed
@@ -13,7 +13,9 @@ export const THEMES = {
     bgTop: 0x1a0033, bgBottom: 0x000011,
     beam: 0x00ffff, glow: 0xff00ff,
     floaters: ['♪', '♫', '✦', '◆'],
-    particle: 0x00ffff
+    particle: 0x00ffff,
+    // the menu of the first release; starting with the pink of the title screen
+    menu: [[0xff00ff, 0x990099], [0x00ff99, 0x009966], [0xff9900, 0xcc6600], [0x0099ff, 0x0066cc], [0xff0066, 0x990044]]
   },
   vaporDusk: {
     label: 'VAPOR DUSK',
@@ -59,6 +61,33 @@ export const THEMES = {
     floaters: ['·', '✦', '○', '♪'],
     beam: 0xffffff, glow: 0xcfd8dc,
     particle: 0xffffff
+  },
+  candyChrome: {
+    label: 'CANDY CHROME',
+    neon: [0xff8ad8, 0x8ab6ff, 0xd9c8ff, 0xff5fa2, 0x9ff3ff],
+    lanes: [0xff8ad8, 0x9ff3ff, 0xd9c8ff],
+    bgTop: 0x3a1848, bgBottom: 0x0c0a24,
+    beam: 0x9ff3ff, glow: 0xff8ad8,
+    floaters: ['♡', '✿', '✦', '♪'],
+    particle: 0xffd1f0
+  },
+  limeSoda: {
+    label: 'LIME SODA',
+    neon: [0xa6ff00, 0xff7b00, 0x00e0a4, 0xffd500, 0x5cff5c],
+    lanes: [0xa6ff00, 0xff7b00, 0x00e0a4],
+    bgTop: 0x0d2b12, bgBottom: 0x020a06,
+    beam: 0xa6ff00, glow: 0xff7b00,
+    floaters: ['○', '●', '✶', '♫'],
+    particle: 0xd8ff7a
+  },
+  midnightRave: {
+    label: 'MIDNIGHT RAVE',
+    neon: [0x4d5dff, 0xff3df2, 0x00f0ff, 0xff4b2b, 0x9b5cff],
+    lanes: [0x00f0ff, 0xff3df2, 0xff7a4b],
+    bgTop: 0x0a0f45, bgBottom: 0x02020f,
+    beam: 0x00f0ff, glow: 0x7a5cff,
+    floaters: ['✦', '✧', '♪', '⚡'],
+    particle: 0x8fa0ff
   }
 };
 
@@ -73,6 +102,7 @@ const ThemeManager = {
       const r = (hex >> 16) & 255, g = (hex >> 8) & 255, b = hex & 255;
       return ((r * 0.55) << 16) | ((g * 0.55) << 8) | (b * 0.55);
     };
+    if (this.current.menu) return this.current.menu.map(([main, shade]) => ({ main, dark: shade }));
     return this.current.neon.slice(0, 5).map(c => ({ main: c, dark: dark(c) }));
   },
 

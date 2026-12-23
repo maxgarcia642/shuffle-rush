@@ -10,6 +10,7 @@
 import BeatDetector, { gridFromTaps } from './BeatDetector.js';
 import MediaLibrary from './MediaLibrary.js';
 import GlassUI from './GlassUI.js';
+import { inputAge } from './Conductor.js';
 
 export const gridKvKey = (songKey) => 'grid:' + songKey;
 export const MIN_TAPS = 6;
@@ -54,7 +55,7 @@ export default class TapTempo {
     this.sound = scene.sound.add(track.key, { volume: Math.max(0.3, scene.registry.get('musicVol') ?? 0.4), loop: true });
     this.sound.play({ seek: length && from > length - 20 ? 0 : from });
     this._build();
-    this._key = (e) => { if (e.repeat) return; if (e.code === 'Escape') this.close(); else if (e.code === 'Enter') this._save(); else this._tap(); };
+    this._key = (e) => { if (e.repeat) return; if (e.code === 'Escape') this.close(); else if (e.code === 'Enter') this._save(); else this._tap(e); };
     scene.input.keyboard?.on('keydown', this._key);
     this._tick = () => this._pulse();
     scene.events.on('update', this._tick);
@@ -69,7 +70,7 @@ export default class TapTempo {
     this.ring = put(s.add.circle(cx, 350, 145).setStrokeStyle(6, 0x00ffff, 0.9));
     this.pad = put(s.add.circle(cx, 350, 130, 0x9d00ff, 0.9).setStrokeStyle(5, 0xffffff)).setInteractive({ useHandCursor: true });
     this.padText = put(s.add.text(cx, 350, 'TAP', { fontSize: '54px', fontFamily: 'Impact, Arial', color: '#ffffff', align: 'center' }).setOrigin(0.5), 3202);
-    this.pad.on('pointerdown', () => this._tap());
+    this.pad.on('pointerdown', (pointer) => this._tap(pointer));
     this.hint = say(576, 22, '#ffffff', 'Tap the circle, or any key, in time with the music.');
     const btn = (x, label, color, onClick) => put(GlassUI.button(s, x, 660, 220, 54, label, { color, fontSize: '20px', onClick }));
     this.saveBtn = btn(cx - 250, 'SAVE', 0x00aa55, () => this._save()).setAlpha(0.35);
@@ -79,11 +80,11 @@ export default class TapTempo {
 
   _songSeconds() { return this.sound && this.sound.isPlaying ? this.sound.seek : null; }
 
-  _tap() {
+  _tap(event) {
     const at = this._songSeconds();
     if (at === null || this._closed) return;
     this.scene.tweens.add({ targets: [this.pad, this.padText], scale: { from: 1.12, to: 1 }, duration: 140 });
-    this.counter.tap(at - this.latency).then(() => this._show());   // what the player HEARD: less the calibration offset
+    this.counter.tap(at - this.latency - inputAge(event) / 1000).then(() => this._show());   // what the player HEARD: less the calibration offset
     this._show();
   }
   _show() {

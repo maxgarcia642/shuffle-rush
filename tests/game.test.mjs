@@ -52,6 +52,8 @@ await quiet(async () => {
   console.log = () => {};
   const n = scene({ playlist: [a] }); n.playSpecificTrack(a); n._spawnOnBeat(); const early = n.beatMarkers.length; await wait(90); n._spawnOnBeat();
   console.log = say; t('no notes until the song\'s beat is known', early === 0 && n.beatMarkers.length === 1, `${early} then ${n.beatMarkers.length}`); console.log = () => {};
+  const off = [0, 40, 149, 151, 290, 499, 730, 2210].map(late => { const s = scene({ playlist: [a] }); s._lastBeatAtMs = 100000 - late; s._spawnOnBeat(); const r = (((s.beatMarkers[0].targetTime - s._lastBeatAtMs) % 500) + 500) % 500; return Math.min(r, 500 - r); });
+  console.log = say; t('a beat that is handed over late (slow frames) still gives a note on the beat', off.every(ms => ms < 0.001), off.join()); console.log = () => {};
   const none = scene({ playlist: [{ key: 'missing', title: 'M', artist: '-' }] }); none.playRandomTrack(); none.timers.at(-1).fn(); none.timers.at(-1).fn();
   console.log = say;
   t('no music at all: says so once, keeps looking, notes still come', none.said.length === 1 && none.timers.length === 3 && none._gridReady === true, JSON.stringify(none.said));
@@ -64,6 +66,13 @@ await quiet(async () => {
   const gone = scene({ playlist: [] }); grids.late = { bpm: 99, offset: 0, ms: 30 };
   gone.playSpecificTrack({ key: 'late', title: 'L', artist: '-' }); gone._trackToken = null; gone._dropTrack(); await wait(60);
   console.log = say; t('leaving the scene while a song is being analysed: nothing happens afterwards', gone.songGrid === null && gone.currentTrack === null);
+});
+
+say('── a press counts when it was made ──');
+await quiet(async () => {
+  const s = scene(), points = (...press) => { s.score = 0; s.beatMarkers.length = 0; note(s, -240); s.onHitInput(...press); return s.score; };
+  const slow = points({ code: 'KeyA', key: 'a' }), key = points({ code: 'KeyA', key: 'a', timeStamp: performance.now() - 240 }), tap = points(null, 0, 240);
+  console.log = say; t('pressed on the beat, but handed over 240 ms late: still PERFECT, by key and by touch', slow === 100 && key === 200 && tap === 200, JSON.stringify([slow, key, tap]));
 });
 
 say('── tempo in the run ──');

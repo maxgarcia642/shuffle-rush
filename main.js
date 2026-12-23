@@ -87,7 +87,7 @@ async function hydrate() {
         || Storage.get('shuffleRushCustomDancers') || [];
     boot.customAnimations = (await MediaLibrary.getKV('customAnimations'))
         || Storage.get('shuffleRushCustomAnimations') || {};
-    boot.customVideos = (await MediaLibrary.getKV('customVideos')) || [];
+    boot.customVideos = ((await MediaLibrary.getKV('customVideos')) || []).filter(v => v && !v.onlyHere);   // those are gone
     // Big payloads: rebuild the base64 maps scenes expect, from stored blobs.
     const blobKeys = await MediaLibrary.listBlobKeys();
     const audioKeys = blobKeys.filter(k => String(k).startsWith('audio:')).map(k => String(k).slice(6));
@@ -123,7 +123,9 @@ const SETTINGS_DEFAULTS = {
     // the video the game uses (null = the latest upload).
     reducedMotion: prefersReducedMotion(), ghostMode: 'local', selectedVideoKey: null,
     // v2.3 — chartMode: 'off' (random markers) | 'play' (saved charts) | 'record' (tap along to make one)
-    chartMode: 'off'
+    chartMode: 'off',
+    // v2.4 — who dances: a picture's key, 'video:<key>', or null = everybody takes turns
+    playAs: null, playAgainst: null
 };
 
 const config = {
@@ -160,7 +162,23 @@ const config = {
   }
 };
 
-const game = new Phaser.Game(config);
+/**
+ * Phaser's loop ends for good when a single frame throws: one broken picture and the game stood still
+ * until the page was reloaded. Now the error is reported once, whatever can not be drawn is taken off
+ * the screen, and the next frame comes as usual.
+ */
+class Game extends Phaser.Game {
+  step(time, delta) {
+    try { super.step(time, delta); } catch (e) {
+      const what = String((e && e.stack) || e);
+      this._reported = this._reported || new Set();
+      if (!this._reported.has(what) && this._reported.size < 50) { this._reported.add(what); console.error('A frame failed, the game goes on:', e); }
+      const gone = (list) => { for (const o of list) { if (o.list) gone(o.list); const f = o.frame; if (f && (!f.source || !f.texture || !f.texture.manager)) o.setVisible(false); } };
+      for (const scene of this.scene.getScenes(true)) gone(scene.children.list);
+    }
+  }
+}
+const game = new Game(config);
 
 // ── Write-through persistence: registry → IndexedDB (+ small localStorage cache)
 const persistedBlobs = new Set((await MediaLibrary.listBlobKeys()).map(String));

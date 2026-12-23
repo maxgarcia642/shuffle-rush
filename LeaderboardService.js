@@ -134,6 +134,7 @@ export class LocalAdapter {
     return { id, rank: top.findIndex(e => e.id === id) + 1 };   // 0 = didn't make the top 10
   }
   async top10(board) { return (await this._list(board)).slice(0, LOCAL_KEEP).map(summarize); }
+  async clear(board) { await this.kv.setKV(this._key(board), []); }
   async ghost(board, rank = 1) {
     const e = (await this._list(board))[rank - 1];
     return e && e.replay ? { replay: e.replay, name: e.name, score: e.score } : null;
@@ -328,6 +329,8 @@ export class LeaderboardService {
     }
     return this.local ? this.local.top10(board) : [];
   }
+  /** Forgets the runs saved on this device. The online board is not touched. */
+  async clearLocal(board = 'endless') { if (this.local) await this.local.clear(board); }
   /** → GhostPlayer or null. rules must match the current run's rulesHash. */
   async ghost(board = 'endless', rank = 1, { source = 'local', rules = null } = {}) {
     let g = null;

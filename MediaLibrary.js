@@ -185,28 +185,46 @@ const MediaLibrary = {
     const db = await this.open(); if (!db) return { migrated: false };
     const done = await this.getKV('migration-v1-done', false);
     if (done) return { migrated: false, already: true };
-    const report = { tracks: 0, images: 0, anims: 0 };
+    const report = { tracks: 0, images: 0, anims: 0, failures: 0 };
+    // One corrupt payload or one failed write must not stop the rest, and an old payload key may be
+    // deleted only once EVERYTHING in it is in IndexedDB; otherwise that upload would be lost for good.
+    const migrateMap = async (storageKey, prefix, mime, onOk) => {
+      const map = (Storage && Storage.get(storageKey)) || {};
+      let failed = 0;
+      for (const k of Object.keys(map)) {
+        try {
+          if (await this.putBlob(prefix + k, base64ToBlob(map[k], mime))) onOk();
+          else failed++;
+        } catch (e) { console.warn('migration item failed:', prefix + k, e); failed++; }
+      }
+      return failed;
+    };
     try {
-      const audio = (Storage && Storage.get('shuffleRushCustomAudioData')) || {};
-      for (const k of Object.keys(audio)) {
-        if (await this.putBlob('audio:' + k, base64ToBlob(audio[k], 'audio/mpeg'))) report.tracks++;
-      }
-      const images = (Storage && Storage.get('shuffleRushCustomImageData')) || {};
-      for (const k of Object.keys(images)) {
-        if (await this.putBlob('image:' + k, base64ToBlob(images[k], 'image/png'))) report.images++;
-      }
+      const audioFailed = await migrateMap('shuffleRushCustomAudioData', 'audio:', 'audio/mpeg', () => report.tracks++);
+      const imageFailed = await migrateMap('shuffleRushCustomImageData', 'image:', 'image/png', () => report.images++);
+      let animsFailed = 0;
       const anims = (Storage && Storage.get('shuffleRushCustomAnimations')) || {};
-      if (Object.keys(anims).length) { await this.setKV('customAnimations', anims); report.anims = Object.keys(anims).length; }
+      if (Object.keys(anims).length) {
+        if (await this.setKV('customAnimations', anims)) report.anims = Object.keys(anims).length;
+        else animsFailed = 1;
+      }
       for (const meta of ['shuffleRushCustomTracks', 'shuffleRushCustomDancers']) {
         const v = Storage && Storage.get(meta);
         if (v) await this.setKV(meta, v);
       }
-      // Free the quota hogs (payloads only — metadata cache stays).
-      for (const big of ['shuffleRushCustomAudioData', 'shuffleRushCustomImageData', 'shuffleRushCustomAnimations']) {
+      // Free the quota hogs (payloads only — the metadata cache stays), fully migrated ones only.
+      for (const [failed, big] of [[audioFailed, 'shuffleRushCustomAudioData'], [imageFailed, 'shuffleRushCustomImageData'], [animsFailed, 'shuffleRushCustomAnimations']]) {
+        if (failed) continue;
         try { localStorage.removeItem(big); localStorage.removeItem(big + '_lz'); } catch (e) { /* ignore */ }
       }
-      await this.setKV('migration-v1-done', true);
-      console.log('✅ MediaLibrary migration complete:', report);
+      report.failures = audioFailed + imageFailed + animsFailed;
+      if (report.failures === 0) {
+        await this.setKV('migration-v1-done', true);
+        console.log('✅ MediaLibrary migration complete:', report);
+      } else {
+        // not marked done: what failed is still in localStorage and is tried again on the next start
+        console.warn('⚠ MediaLibrary migration incomplete — the rest is tried again next time:', report);
+      }
       return { migrated: true, ...report };
     } catch (e) {
       console.error('MediaLibrary migration failed (legacy data left intact):', e);

@@ -16,6 +16,8 @@ export default class Juice {
     this.density = Number(scene.registry?.get('particleDensity'));
     if (!Number.isFinite(this.density)) this.density = 1;      // 0 .. 1.5
     this._floaterTimer = null;
+    this._hitstopTimer = null;
+    this._hitstopPrev = null;
   }
 
   setEnabled(on) { this.enabled = !!on; this.scene.registry?.set('juiceOn', this.enabled); }
@@ -32,12 +34,18 @@ export default class Juice {
     const s = this.scene;
     if (s._juiceStopped) return;
     s._juiceStopped = true;
-    const prevTime = s.time.timeScale, prevTween = s.tweens.timeScale;
+    this._hitstopPrev = { time: s.time.timeScale, tween: s.tweens.timeScale };
     s.time.timeScale = scale; s.tweens.timeScale = scale;
-    setTimeout(() => {
-      s.time.timeScale = prevTime; s.tweens.timeScale = prevTween;
-      s._juiceStopped = false;
-    }, ms);
+    this._hitstopTimer = setTimeout(() => this._endHitstop(), ms);
+  }
+  _endHitstop() {
+    if (this._hitstopTimer) { clearTimeout(this._hitstopTimer); this._hitstopTimer = null; }
+    const s = this.scene, prev = this._hitstopPrev;
+    this._hitstopPrev = null;
+    if (!prev || !s) return;
+    if (s.time) s.time.timeScale = prev.time;
+    if (s.tweens) s.tweens.timeScale = prev.tween;
+    s._juiceStopped = false;
   }
 
   burst(x, y, color, n = 12) {
@@ -90,5 +98,5 @@ export default class Juice {
     this.scene.tweens.add({ targets: g, alpha: 0, duration: 180, onComplete: () => g.destroy() });
   }
 
-  destroy() { this.stopFloaters(); }
+  destroy() { this.stopFloaters(); this._endHitstop(); }
 }

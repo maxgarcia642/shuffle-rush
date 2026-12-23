@@ -3,6 +3,7 @@
 import Phaser from 'phaser';
 import { search } from './SearchIndex.js';
 import { createOverlayInput } from './DomInput.js';
+import { LIMITS } from './MediaPipeline.js';
 import { parseGIF, decompressFrames } from 'https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm';
 import LZString from 'https://cdn.jsdelivr.net/npm/lz-string@1.5.0/+esm';
 
@@ -19,9 +20,8 @@ export default class ImageUploadScene extends Phaser.Scene {
     this.dropCooldownDuration = 500; // 500ms cooldown between drops
     this.isProcessingBatch = false; // Prevent overlapping batch uploads
     
-    // File size limits (1GB each file, no total batch limit to allow bulk uploads)
-    this.MAX_IMAGE_SIZE = 1024 * 1024 * 1024; // 1GB per image
-    this.MAX_AUDIO_SIZE = 1024 * 1024 * 1024; // 1GB per audio file
+    // Per-file limits come from MediaPipeline.LIMITS, the one place that sets them. This screen used
+    // to accept 1 GB: files that size are held in memory as base64 and crash the tab.
     this.MAX_TOTAL_UPLOAD = Number.MAX_SAFE_INTEGER; // No batch limit - rely on per-file limit instead
     
     // Debounced gallery refresh to prevent excessive rebuilding during batch uploads
@@ -414,41 +414,45 @@ export default class ImageUploadScene extends Phaser.Scene {
     
     // Get canvas element
     const canvas = this.game.canvas;
-    
-    // Prevent default drag behavior on the entire document
+    // The canvas outlives this scene: each handler is noted here and removed in shutdown(). Before,
+    // every visit added another set, and one drop ran them all.
+    this._canvasDragHandlers = [];
+    const on = (eventName, fn) => { canvas.addEventListener(eventName, fn, false); this._canvasDragHandlers.push([eventName, fn]); };
+
+    // Keep the browser from opening the dropped file
     ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
-      canvas.addEventListener(eventName, (e) => {
+      on(eventName, (e) => {
         e.preventDefault();
         e.stopPropagation();
-      }, false);
+      });
     });
     
     // Show drop zone when dragging files over
-    canvas.addEventListener('dragenter', (e) => {
+    on('dragenter', (e) => {
       if (e.dataTransfer.types.includes('Files')) {
         this.showDropZone();
       }
-    }, false);
+    });
     
     // Keep drop zone visible while hovering
-    canvas.addEventListener('dragover', (e) => {
+    on('dragover', (e) => {
       if (e.dataTransfer.types.includes('Files')) {
         this.showDropZone();
       }
-    }, false);
+    });
     
     // Hide drop zone when leaving
-    canvas.addEventListener('dragleave', (e) => {
+    on('dragleave', (e) => {
       // Only hide if we're leaving the canvas entirely
       const rect = canvas.getBoundingClientRect();
       if (e.clientX < rect.left || e.clientX >= rect.right ||
           e.clientY < rect.top || e.clientY >= rect.bottom) {
         this.hideDropZone();
       }
-    }, false);
+    });
     
     // Handle file drop
-    canvas.addEventListener('drop', (e) => {
+    on('drop', (e) => {
       this.hideDropZone();
       
       // Check cooldown to prevent rapid successive drops
@@ -462,7 +466,7 @@ export default class ImageUploadScene extends Phaser.Scene {
         // Set cooldown AFTER files finish processing, not before
         this.handleDroppedFiles(files);
       }
-    }, false);
+    });
   }
   
   showDropZone() {
@@ -512,9 +516,15 @@ export default class ImageUploadScene extends Phaser.Scene {
     }
   }
   
+  maxSizeFor(file, isAudio = false) {
+      if (isAudio) return LIMITS.audio;
+      return file.type === 'image/gif' || /\.gif$/i.test(file.name || '') ? LIMITS.gif : LIMITS.image;
+  }
   validateFileSize(file, isAudio = false) {
-      const maxSize = isAudio ? this.MAX_AUDIO_SIZE : this.MAX_IMAGE_SIZE;
-      return file.size <= maxSize;
+      return file.size > 0 && file.size <= this.maxSizeFor(file, isAudio);
+  }
+  sizeProblem(file, isAudio = false) {
+      return file.size > 0 ? `exceeds ${this.formatFileSize(this.maxSizeFor(file, isAudio))} limit` : 'the file is empty';
   }
   
   formatFileSize(bytes) {
@@ -550,7 +560,7 @@ export default class ImageUploadScene extends Phaser.Scene {
         if (!this.validateFileSize(file, false)) {
           rejectedFiles.push({
             name: file.name,
-            reason: `exceeds ${this.formatFileSize(this.MAX_IMAGE_SIZE)} limit`
+            reason: this.sizeProblem(file, false)
           });
         } else {
           imageFiles.push(file);
@@ -560,7 +570,7 @@ export default class ImageUploadScene extends Phaser.Scene {
         if (!this.validateFileSize(file, true)) {
           rejectedFiles.push({
             name: file.name,
-            reason: `exceeds ${this.formatFileSize(this.MAX_AUDIO_SIZE)} limit`
+            reason: this.sizeProblem(file, true)
           });
         } else {
           audioFiles.push(file);
@@ -1019,6 +1029,8 @@ export default class ImageUploadScene extends Phaser.Scene {
   // invisible file inputs stayed on the page, over the next screen, after every Dancer Lab
   // visit (two more per visit). create() now runs this on the scene's shutdown event.
   shutdown() {
+    for (const [eventName, fn] of this._canvasDragHandlers || []) this.game.canvas.removeEventListener(eventName, fn, false);
+    this._canvasDragHandlers = [];
       if (this.fileInputs) {
           this.fileInputs.forEach(item => {
               if (item.element && item.element.parentNode) {
@@ -1258,7 +1270,7 @@ export default class ImageUploadScene extends Phaser.Scene {
         if (!this.validateFileSize(file, false)) {
             rejectedFiles.push({
                 name: file.name,
-                reason: `exceeds ${this.formatFileSize(this.MAX_IMAGE_SIZE)} limit`
+                reason: this.sizeProblem(file, false)
             });
         } else {
             validFiles.push(file);
@@ -1423,7 +1435,7 @@ export default class ImageUploadScene extends Phaser.Scene {
             if (!this.validateFileSize(file, true)) {
                 rejectedFiles.push({
                     name: file.name,
-                    reason: `exceeds ${this.formatFileSize(this.MAX_AUDIO_SIZE)} limit`
+                    reason: this.sizeProblem(file, true)
                 });
             } else {
                 audioFiles.push(file);

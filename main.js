@@ -185,6 +185,16 @@ async function syncBlobMap(prefix, map, mimeFallback) {
     }
 }
 
+// Syncs of one kind run one after another, each reading the registry as it is when its turn comes.
+// Side by side, an older snapshot could delete a blob that a newer one had just stored.
+const blobSyncChains = new Map();
+function queueBlobSync(prefix, registryKey, mimeFallback) {
+    const next = (blobSyncChains.get(prefix) || Promise.resolve())
+        .then(() => syncBlobMap(prefix, game.registry.get(registryKey), mimeFallback))
+        .catch(e => console.error('blob sync failed for', prefix, e));
+    blobSyncChains.set(prefix, next);
+}
+
 game.registry.events.on('changedata-customDancers', (p, value) => {
     MediaLibrary.setKV('shuffleRushCustomDancers', value);
     Storage.set('shuffleRushCustomDancers', value);
@@ -193,12 +203,8 @@ game.registry.events.on('changedata-customTracks', (p, value) => {
     MediaLibrary.setKV('shuffleRushCustomTracks', value);
     Storage.set('shuffleRushCustomTracks', value);
 });
-game.registry.events.on('changedata-customImageData', (p, value) => {
-    syncBlobMap('image:', value, 'image/png');
-});
-game.registry.events.on('changedata-customAudioData', (p, value) => {
-    syncBlobMap('audio:', value, 'audio/mpeg');
-});
+game.registry.events.on('changedata-customImageData', () => queueBlobSync('image:', 'customImageData', 'image/png'));
+game.registry.events.on('changedata-customAudioData', () => queueBlobSync('audio:', 'customAudioData', 'audio/mpeg'));
 game.registry.events.on('changedata-customAnimations', (p, value) => {
     MediaLibrary.setKV('customAnimations', value);
 });

@@ -26,7 +26,8 @@ export default class Conductor extends Phaser.Events.EventEmitter {
     this._beatNumber = 0;
     this._timer = null;
     this._boundSound = null;
-    this._pausedAt = null;
+    this._ownsCtx = false;                              // true when WE made the AudioContext (destroy() then closes it)
+    this._gen = 0;                                      // raised by start/stop/re-sync: beats queued before it never fire
   }
 
   /** ms per beat — legacy name kept because GameScene reads it. */
@@ -38,9 +39,9 @@ export default class Conductor extends Phaser.Events.EventEmitter {
       if (sm && sm.context && typeof sm.context.currentTime === 'number') {
         this._ctx = sm.context;                          // reuse Phaser's WebAudio context
       } else if (typeof AudioContext !== 'undefined') {
-        this._ctx = new AudioContext();
+        this._ctx = new AudioContext(); this._ownsCtx = true;
       } else if (typeof webkitAudioContext !== 'undefined') {
-        this._ctx = new webkitAudioContext();            // eslint-disable-line no-undef
+        this._ctx = new webkitAudioContext(); this._ownsCtx = true;   // eslint-disable-line no-undef
       }
     }
     return this._ctx;
@@ -61,6 +62,7 @@ export default class Conductor extends Phaser.Events.EventEmitter {
     const c = this.ctx;
     if (c && c.state === 'suspended') { try { c.resume(); } catch (e) { /* gesture-gated */ } }
     this._running = true;
+    this._gen++;
     this._beatNumber = 0;
     this._nextBeatTime = this.now() + 0.1;
     this._timer = setInterval(() => this._schedule(), this._lookaheadMs);
@@ -69,6 +71,7 @@ export default class Conductor extends Phaser.Events.EventEmitter {
 
   stop() {
     this._running = false;
+    this._gen++;
     if (this._timer) { clearInterval(this._timer); this._timer = null; }
   }
 
@@ -84,7 +87,8 @@ export default class Conductor extends Phaser.Events.EventEmitter {
 
   _emitAt(atTime, beat) {
     const delayMs = Math.max(0, (atTime - this.now()) * 1000);
-    setTimeout(() => { if (this._running) this.emit('beat', { beat, atTime }); }, delayMs);
+    const gen = this._gen;                               // a pause/resume or re-sync inside the 120 ms window must not let old beats through
+    setTimeout(() => { if (this._running && gen === this._gen) this.emit('beat', { beat, atTime }); }, delayMs);
     // NOTE: the setTimeout jitter (±few ms) affects VISUAL beat events only.
     // Judgment never uses event timing — it compares against nowMs() directly.
   }
@@ -100,38 +104,40 @@ export default class Conductor extends Phaser.Events.EventEmitter {
   setOffset(offsetSec) { this.offsetMs = (Number(offsetSec) || 0) * 1000; }
 
   /**
-   * Align the beat grid to a Phaser WebAudio sound that just started playing.
-   * Call right after sound.play(). gridOffsetSec = detected first-beat offset.
+   * Put the beat grid on a playing Phaser sound (call after sound.play(), sound.setRate() or resume()).
+   * gridOffsetSec = the song's first beat, in SONG seconds. rate = its playback rate (v2.4): this.bpm
+   * is what the player hears, so one grid step is 60/bpm × rate seconds of song.
    */
-  syncToPhaserSound(sound, gridOffsetSec = 0) {
+  syncToPhaserSound(sound, gridOffsetSec = 0, { rate = 1 } = {}) {
     this._boundSound = sound || null;
     this.setOffset(gridOffsetSec);
-    let anchor;
+    const off = Number(gridOffsetSec) || 0;
+    const r = rate > 0 ? rate : 1;
+    this._gen++;
     if (sound && typeof sound.seek === 'number' && sound.isPlaying) {
-      // Mid-song alignment: place the next beat on the track's own grid.
-      const beatLen = 60 / this.bpm;
       const pos = sound.seek;
-      const off = Number(gridOffsetSec) || 0;
-      const sinceGrid = ((pos - off) % beatLen + beatLen) % beatLen;
-      anchor = this.now() + ((beatLen - sinceGrid) % beatLen);
-      if (anchor <= this.now() + 0.02) anchor += beatLen;
+      const wait = ConductorMath.secondsToNextLine(pos, this.bpm, off, r);
+      this._beatNumber = Math.round((pos + wait * r - off) / (60 / this.bpm * r));   // the song's own beat count
+      this._nextBeatTime = this.now() + wait;
     } else {
-      anchor = this.now() + Math.max(0.05, Number(gridOffsetSec) || 0);
+      this._beatNumber = 0;
+      this._nextBeatTime = this.now() + Math.max(0.05, off / r);
     }
-    this._beatNumber = 0;
-    this._nextBeatTime = anchor;
   }
 
-  /** Song position in ms if a sound is bound (uses Phaser's context-derived seek). */
-  songPositionMs() {
-    const s = this._boundSound;
-    if (s && typeof s.seek === 'number' && s.isPlaying) return s.seek * 1000 - this.offsetMs;
-    return this.nowMs();
+  /** Where we are inside the current beat, 0..1 (0 = on the beat), as the player hears it. For visuals. */
+  beatPhase() {
+    const x = (this.nowMs() / 1000 - this._nextBeatTime) / (60 / this.bpm);
+    return x - Math.floor(x);
   }
 
   judge(deltaMs, windows) { return ConductorMath.judge(deltaMs, windows || Conductor.DEFAULT_WINDOWS); }
 
-  destroy() { this.stop(); this.removeAllListeners(); this._boundSound = null; }
+  destroy() {
+    this.stop(); this.removeAllListeners(); this._boundSound = null;
+    if (this._ownsCtx && this._ctx) { try { this._ctx.close(); } catch (e) { /* already closed */ } }
+    this._ctx = null; this._ownsCtx = false;
+  }
 }
 
 /** Shipped-feel defaults (matches the live 100/200/300ms tiers); Settings can scale. */
@@ -159,6 +165,36 @@ export const ConductorMath = {
     const p = 1 - (targetTimeMs - nowMs) / travelTimeMs;
     return Math.max(0, Math.min(maxOver, p));
   },
-  /** Phase continuity check helper: next beat time after a bpm change. */
-  nextBeatAfter(nowS, lastScheduledS, bpm) { return lastScheduledS + 60 / bpm > nowS; }
+  /** Real seconds until the song reaches its next grid line, when it plays at `rate` and `bpm` is what you hear. */
+  secondsToNextLine(songPosS, bpm, offsetS = 0, rate = 1, minWaitS = 0.02) {
+    const step = 60 / bpm * rate;                        // one grid step in song seconds
+    const since = ((songPosS - offsetS) % step + step) % step;
+    let wait = ((step - since) % step) / rate;
+    if (wait <= minWaitS) wait += step / rate;           // too close to schedule: take the one after
+    return wait;
+  },
+  /**
+   * v2.4 — play a song at a target tempo with the notes still on its beat. The music speeds up with
+   * the run (never below its own speed, at most maxRate). When double time is nearer to the target
+   * than that ceiling, notes come twice per song beat and the music drops back to its own speed.
+   * → { rate, subdivide, bpm }; bpm = beats per minute heard and played, never above 300.
+   */
+  tempoPlan(songBpm, targetBpm, maxRate = 1.5) {
+    const song = Math.max(40, Math.min(300, Number(songBpm) || 120));
+    const target = Math.max(song, Math.min(300, Number(targetBpm) || song));
+    let best = null;
+    for (const subdivide of [1, 2, 4]) {
+      const base = song * subdivide;
+      if (base > 300) break;
+      const rate = Math.max(1, Math.min(maxRate, target / base, 300 / base));
+      const bpm = base * rate;
+      const off = Math.abs(bpm - target);
+      if (!best || off < best.off - 1e-6) best = { rate, subdivide, bpm, off };
+    }
+    return { rate: best.rate, subdivide: best.subdivide, bpm: best.bpm };
+  },
+  /** Whole beats a note needs so it LANDS on a beat, however long it takes to fall. */
+  beatsAhead(travelMs, beatMs) { return Math.max(1, Math.ceil(travelMs / beatMs - 1e-6)); },
+  /** A note already falling when the tempo changes keeps its place in the song. ratio = old rate / new rate. */
+  retime(targetMs, nowMs, ratio) { return targetMs > nowMs ? nowMs + (targetMs - nowMs) * ratio : targetMs; }
 };

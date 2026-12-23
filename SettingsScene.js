@@ -37,6 +37,7 @@ export default class SettingsScene extends Phaser.Scene {
     this._page = (data && data.page) || 1;
     this._overlay = null;
     this._storage = null;
+    this._calibrating = false; this._calText = null;     // the scene object is reused between visits
     this._build();
     this._offStatus = Leaderboard.onStatus(() => { if (this.sys.isActive()) this._refresh(); });
     this._refreshStorage();
@@ -346,13 +347,16 @@ export default class SettingsScene extends Phaser.Scene {
   _toggle(key) { this.registry.set(key, !this.registry.get(key)); }
 
   _runCalibration() {
+    if (this._calibrating) return;                       // the taps of a running calibration also land on this row
+    this._calibrating = true;
     this._calText = 'TAP THE CLICKS…'; this._refresh();
     const cal = new Calibration(this);
     const ok = cal.start((offset, err) => {
+      this._calibrating = false;
       this._calText = err ? 'FAILED — RETRY' : null;
       this._refresh();
     });
-    if (!ok) { this._calText = 'NO AUDIO CTX'; this._refresh(); }
+    if (!ok) { this._calibrating = false; this._calText = 'NO AUDIO CTX'; this._refresh(); }
   }
 
   _pickVideo() {

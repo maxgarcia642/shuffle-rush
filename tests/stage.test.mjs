@@ -31,7 +31,7 @@ console.log('── equalizer and colours ──');
 console.log('── flashes: one budget for the camera and the lanes; the lights on the beat ──');
 {
   const { default: StageFX, DIM_LANE, LIT_LANE } = await import('../StageFX.js'), { FlashLimiter } = await import('../SafetyFX.js'), { default: Juice } = await import('../Juice.js');
-  let at = 0; const limiter = new FlashLimiter({ now: () => at }), lane = () => ({ flash: 0, pop: 0, bright: false, colour: 0x00ffff, light: { setTint() {} } });
+  let at = 0; const limiter = new FlashLimiter({ now: () => at }), lane = () => ({ flash: 0, pop: 0, bright: false, colour: 0x00ffff, shown: 0x00ffff, light: { tint: 0x00ffff, setTint(c) { this.tint = c; } } });
   const stage = { lanes: [lane(), lane(), lane()], scene: { safetyFX: { limiter } }, calm: false }, hit = (i, miss) => StageFX.prototype.flashLane.call(stage, i, miss);
   let lit = 0, answered = 0;
   for (at = 0; at < 1000; at += 100) { const l = stage.lanes[(at / 100) % 3]; Object.assign(l, { flash: 0, pop: 0, bright: false }); hit((at / 100) % 3); if (l.bright) lit++; if (l.flash === 1 && l.pop === 1) answered++; }
@@ -39,6 +39,10 @@ console.log('── flashes: one budget for the camera and the lanes; the lights
   at = 950; t('and a camera flash still finds room in that second, a second one does not', limiter.allow() === true && limiter.allow() === false);
   const fading = stage.lanes[0]; Object.assign(fading, { flash: 0.6, bright: true, pop: 0 }); hit(0);
   t('a lane that is fading from a full light is not cut short by a hit that may not flash', fading.bright === true && fading.flash === 0.6 && fading.pop === 1);
+  const red = 0xff3355, now = (l) => `${l.bright ? 'bright' : 'dim'} ${l.light.tint === red ? 'red' : l.light.tint === l.colour ? 'own' : '?'} ${l.flash}`;
+  hit(0, true); const missed = now(fading); hit(0, true); Object.assign(fading, { flash: 0.6, bright: true }); hit(0); const back = now(fading);
+  t('a lane that is still bright never changes its colour: a miss that may not flash is shown dim and red, and a hit after a bright miss dim and its own', missed === 'dim red 1' && back === 'dim own 1', `${missed}, ${back}`);
+  at = 30000; hit(0, true); t('with room in the budget a miss lights the lane red', now(fading) === 'bright red 1', now(fading));
   stage.calm = true; at = 60000; const calmLane = stage.lanes[1]; Object.assign(calmLane, { flash: 0, bright: false, pop: 0 }); hit(1, true);
   t('REDUCED MOTION: a lane answers, and never lights up fully', calmLane.flash === 1 && calmLane.pop === 1 && calmLane.bright === false);
   t('what a lane shows when it may not flash is under a tenth of full brightness', DIM_LANE > 0 && DIM_LANE < 0.1 && LIT_LANE >= 0.3);

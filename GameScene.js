@@ -122,7 +122,7 @@ export default class GameScene extends Phaser.Scene {
     this._trackToken = null;         // changes with every song; a late answer about an older song is dropped
     this.enemiesDefeated = 0;
     this._enemyRespawning = false;   // v2.3: true for the 500 ms between a defeat and the next enemy
-    this._respawnTimer = null;       // the timer of those 500 ms: a pause holds it (togglePause)
+    this._nextEnemy = null;          // who comes after that gap, and when: see _enemyArrives()
     // v2.3 charts — 'off': random markers (default) · 'play': a saved chart drives the markers ·
     // 'record': tap along to a song to make its chart. chartRun: null = looking for this song's
     // chart (no random markers meanwhile) · false = none, random markers · object = playing one.
@@ -176,6 +176,7 @@ export default class GameScene extends Phaser.Scene {
     this.juice = new Juice(this);
     this.juice.startFloaters();
     this.powerups = new PowerupManager(this, {
+      nowFn: () => this._runMs(),
       onApply: (id, def) => {
         this.showFeedback(def.label + '!', def.color);
         if (id === 'double_down') this._recordFx('D');   // v2.3: the score check needs DOUBLE DOWN moments
@@ -763,6 +764,7 @@ export default class GameScene extends Phaser.Scene {
       // v2.3 fix: while the next enemy is on its way (500 ms), the defeated one stays on screen
       // with 0 HP. Before, every hit in that gap counted as ANOTHER defeat (extra BPM jumps and
       // power-up rolls, inflated ENEMIES DEFEATED). Now hits in the gap deal no damage.
+      this._enemyArrives();                            // the gap may be over and no frame has come since
       if (!this._enemyRespawning) {
         this.enemy.takeDamage(damage);
         // Check if enemy defeated - spawn new one for endless mode
@@ -846,11 +848,8 @@ export default class GameScene extends Phaser.Scene {
   }
   
   spawnNewEnemy() {
-    const { width, height } = this.scale;
-    
     this._enemyRespawning = true;    // v2.3: cleared when the next enemy appears
     this.enemiesDefeated++;
-    // Moved totalMisses reset to callback to ignore transition misses
     this.enemyCountText.setText(`ENEMIES DEFEATED: ${this.enemiesDefeated}`);
     
     // Flash effect with NEON color
@@ -862,34 +861,42 @@ export default class GameScene extends Phaser.Scene {
     // Increase BPM for next enemy (gets faster!)
     const tempo = this._raiseTempo();
     
-    // Calculate new enemy health (increases with each spawn)
-    const newHealth = 100 + (this.enemiesDefeated * 20);
-    
-    // Destroy old enemy with proper cleanup. A pause holds this timer (togglePause): replay time leaves pauses
-    // out, and the score check counts on the next enemy never coming sooner than that (ScoreRules respawnMinMs).
-    this._respawnTimer = this.time.delayedCall(500, () => {
-      if (this.enemy) this.enemy.destroy();
-
-      // Spawn new enemy
-      this.enemy = new Enemy(this, width * 0.75, height * 0.52, newHealth);
-      this._enemyRespawning = false;
-      this._respawnTimer = null;
-      this._dressRival();
-      
-      // Persist miss meter visual state
-      if (this.totalMisses > 0) {
-          this.enemy.updateMissProgress(this.totalMisses % 10, 10);
-      }
-      // Update color to match current theme
-      const availableColors = this.neonColors.filter((_, i) => i !== this.currentColorIndex);
-      const enemyColor = Phaser.Utils.Array.GetRandom(availableColors);
-      this.enemy.setThemeColor(enemyColor);
-      
-      if (!tempo || this.isDying) return;              // already as fast as this song goes
-      this.showFeedback(`${tempo.doubleTime ? 'DOUBLE TIME' : 'TEMPO UP'}!  ${tempo.bpm} BPM`, 0xff66ff, true);
-    });
+    // Every enemy has more health than the one before, and comes half a second after it
+    this._nextEnemy = { at: this._runMs() + 500, health: 100 + (this.enemiesDefeated * 20), tempo };
   }
-  
+
+  /** How long this run has been played, pauses left out: the clock of the replay, so of the score check too. */
+  _runMs() {
+    const now = this.isPaused && this._pausedAtMs != null ? this._pausedAtMs : this.rhythmSystem.nowMs();
+    return this.replay ? this.replay.elapsed(now) : now;
+  }
+
+  /**
+   * Brings in the next enemy once its half second is over. Every frame asks, and every hit, so a hit after the gap
+   * always meets the next enemy. (v2.4: this was a Phaser timer, and that clock slows down with the picture. On a
+   * struggling device the gap grew past the 2.5 s the score check allows for: the check counted more defeats than
+   * the game had, and an honest run was kept off the online board.)
+   */
+  _enemyArrives() {
+    const next = this._nextEnemy;
+    if (!next || this._runMs() < next.at) return;
+    this._nextEnemy = null;
+    if (this.enemy) this.enemy.destroy();
+
+    const { width, height } = this.scale;
+    this.enemy = new Enemy(this, width * 0.75, height * 0.52, next.health);
+    this._enemyRespawning = false;
+    this._dressRival();
+
+    // Persist miss meter visual state
+    if (this.totalMisses > 0) this.enemy.updateMissProgress(this.totalMisses % 10, 10);
+    // Update color to match current theme
+    this.enemy.setThemeColor(Phaser.Utils.Array.GetRandom(this.neonColors.filter((_, i) => i !== this.currentColorIndex)));
+
+    if (!next.tempo || this.isDying) return;           // already as fast as this song goes
+    this.showFeedback(`${next.tempo.doubleTime ? 'DOUBLE TIME' : 'TEMPO UP'}!  ${next.tempo.bpm} BPM`, 0xff66ff, true);
+  }
+
   updateComboVisuals() {
     // Check for Fever Mode Threshold (20 Combo)
     const FEVER_THRESHOLD = 20;
@@ -947,19 +954,18 @@ export default class GameScene extends Phaser.Scene {
    * whether it had arrived.)
    */
   restoreCustomAudio() {
-    this.decodingAudio = new Set();
-    this.deadSongs = new Set();
+    const decoding = this.decodingAudio = new Set(), dead = this.deadSongs = new Set();        // this run's own: an answer that comes after it says nothing about the next one
     this._saidNoMusic = this._saidLoading = null;      // what a run before this one said does not count
     const audioData = this.registry.get('customAudioData') || {};
     for (const track of this.registry.get('customTracks') || []) {
       if (this.cache.audio.exists(track.key)) continue;
-      if (!audioData[track.key]) { this.deadSongs.add(track.key); continue; }
-      this.decodingAudio.add(track.key);
+      if (!audioData[track.key]) { dead.add(track.key); continue; }
+      decoding.add(track.key);
       ensureSong(this.game, track.key).then((ok) => {
-        this.decodingAudio.delete(track.key);
-        if (ok) return;
+        decoding.delete(track.key);
+        if (ok || this.deadSongs !== dead) return;
         console.warn('This song can not be played here:', track.title, `(${track.key})`);
-        this.deadSongs.add(track.key);
+        dead.add(track.key);
         if (this.playlist) this.playlist = this.playlist.filter(t => t.key !== track.key);
       });
     }
@@ -1090,7 +1096,6 @@ export default class GameScene extends Phaser.Scene {
       this.rhythmSystem.stop();
       this.physics.pause();
       this.tweens.pauseAll();
-      if (this._respawnTimer) this._respawnTimer.paused = true;    // the next enemy waits with the game
       if (this.currentTrack && this.currentTrack.isPlaying) {
           this.currentTrack.pause();
       }
@@ -1119,7 +1124,6 @@ export default class GameScene extends Phaser.Scene {
       this.rhythmSystem.start();
       this.physics.resume();
       this.tweens.resumeAll();
-      if (this._respawnTimer) this._respawnTimer.paused = false;
       if (this.currentTrack && this.currentTrack.isPaused) {
           this.currentTrack.resume();
       }
@@ -2282,7 +2286,7 @@ celebrateHighScore() {
 
   _updateGhost(force = false) {
     if (!this.ghost || !this.ghostText || this.isPaused || !this.replay) return;
-    const gScore = this.ghost.advance(this.replay.elapsed(this.rhythmSystem.nowMs()));
+    const gScore = this.ghost.advance(this._runMs());
     const lead = this.ghost.lead(this.score);
     const key = gScore + '|' + lead;
     if (!force && key === this._ghostShown) return;     // only touch the text when it changes
@@ -2308,6 +2312,8 @@ celebrateHighScore() {
     this._renderMarkers();
     this._updateGhost();
     if (this.isPaused || !this.stage) return;
+    this._enemyArrives();
+    this.powerups?.update();
     if (this.speedWatch?.frame(performance.now())) this._useLiteShow();
     const slow = this.tweens.timeScale;                // hit-stop
     this.stage.update(delta, slow * (this.isDying ? 0.35 : 1));

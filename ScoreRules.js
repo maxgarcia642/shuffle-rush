@@ -23,11 +23,11 @@ export const REPLAY_VERSION = 1;
 export const SCORE_RULES = Object.freeze({
   points: Object.freeze({ P: 200, G: 150, H: 100, M: 0 }),   // GameScene.onHitInput
   damage: Object.freeze({ P: 30, G: 25, H: 20, M: 0 }),      // GameScene.onHitInput → enemy.takeDamage
-  doubleDownMs: 12000,      // Powerups.js double_down (wall clock, so a pause only shortens it in replay time)
-  pickupLifeMs: 6000,       // Powerups.js: an uncollected pickup disappears after 6 s
+  doubleDownMs: 12000,      // Powerups.js double_down, in replay time (up to v2.3 on the wall clock: a pause could shorten it)
+  pickupLifeMs: 6000,       // Powerups.js: an uncollected pickup disappears after 6 s of play
   firstEnemyHp: 100,        // GameScene: new Enemy(…, 100)
   enemyHpStep: 20,          // GameScene.spawnNewEnemy: 100 + defeated × 20
-  respawnMs: 500,           // GameScene.spawnNewEnemy: the next enemy appears 500 ms after a defeat
+  respawnMs: 500,           // GameScene.spawnNewEnemy: the next enemy comes after 500 ms of play
   maxBpm: 300,              // Conductor.setBPM clamps to 40..300, and onBeat spawns at most one marker per beat
   timingModes: Object.freeze(['relaxed', 'normal', 'strict'])
 });
@@ -38,9 +38,9 @@ export const CHECK_LIMITS = Object.freeze({
   maxDurationMs: 6 * 3600 * 1000,
   maxScore: 50000000,       // = the database check on scores.score
   maxEnemies: 1000000,
-  doubleToleranceMs: 250,   // audio clock vs wall clock around a DOUBLE DOWN
+  doubleToleranceMs: 250,   // around a DOUBLE DOWN: audio clock vs wall clock, up to v2.3
   respawnMinMs: 400,        // the 500 ms respawn is never shorter in replay time…
-  respawnMaxMs: 2500,       // …and a struggling device stretches it (Phaser's clock) — generous on purpose
+  respawnMaxMs: 2500,       // …but up to v2.3 it ran on Phaser's clock, which a struggling device slows down
   burstWindowMs: 1000,
   burstMaxHits: 20,         // ≤ 5 markers/s at 300 BPM; stacked markers after a long stall can bunch up
   avgHitsPerSecond: 5.2,    // over the whole run: one marker per beat at 300 BPM = 5/s
@@ -128,9 +128,9 @@ export function validateReplayShape(r, limits = CHECK_LIMITS) {
 
 /**
  * Replays the enemy fights. GameScene (v2.3) ignores hits while the next enemy is on its way,
- * so with a fixed respawn delay the defeats are fully determined by the hits. The real delay
- * varies a little (Phaser's clock vs the audio clock), so callers run this twice — with the
- * shortest and longest plausible delay — and the true count lies between the two results
+ * so with a fixed respawn delay the defeats are fully determined by the hits. Since v2.4 that
+ * delay is 500 ms of replay time. In a v2.3 run it varies (Phaser's clock), so callers run this
+ * twice — with the shortest and longest plausible delay — and the true count lies between the two
  * (a shorter delay never produces fewer defeats; see tests).
  */
 export function simulateKills(events, respawnMs, R = SCORE_RULES) {

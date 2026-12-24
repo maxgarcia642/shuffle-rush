@@ -26,14 +26,16 @@ fs.mkdirSync(OUT, { recursive: true });
 // ── static server ───────────────────────────────────────────────────────────
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.webm': 'video/webm', '.mp4': 'video/mp4' };
 const PIXEL_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+// The test app is read once, before the server starts. A request picks one of these by its address: it never names a file on the disk.
+const files = new Map(), serve = (name, body) => files.set('/' + name.replaceAll('\\', '/'), { type: MIME[path.extname(name).toLowerCase()] || 'application/octet-stream', body });
+for (const name of fs.readdirSync(dir, { recursive: true })) if (fs.statSync(path.join(dir, name)).isFile()) serve(name, fs.readFileSync(path.join(dir, name)));
+files.set('/', files.get('/index.html'));
 const served404 = [];
 const server = http.createServer((req, res) => {
-  const p = decodeURIComponent(req.url.split('?')[0]);
+  const p = decodeURIComponent(req.url.split('?')[0]), file = files.get(p);
   if (p.startsWith('/__rosebud/')) { res.writeHead(200, { 'Content-Type': 'image/png' }); res.end(PIXEL_PNG); return; } // Rosebud serves these in production
-  const fp = path.join(dir, p === '/' ? 'index.html' : p);
-  if (!fs.existsSync(fp) || fs.statSync(fp).isDirectory()) { served404.push(p); res.writeHead(404); res.end(); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.extname(fp).toLowerCase()] || 'application/octet-stream' });
-  fs.createReadStream(fp).pipe(res);
+  if (!file) { served404.push(p); res.writeHead(404); res.end(); return; }
+  res.writeHead(200, { 'Content-Type': file.type }); res.end(file.body);
 });
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}/`;
@@ -134,9 +136,11 @@ const recordClip = async (page) => {
 const installBot = (page) => page.evaluate(() => {
   window.__rtBot = {
     code(k) { return ({ UP: 'ArrowUp', DOWN: 'ArrowDown', LEFT: 'ArrowLeft', RIGHT: 'ArrowRight', SPACE: 'Space' })[k] || (/^[0-9]$/.test(k) ? 'Digit' + k : 'Key' + k); },
-    press(k) { const code = this.code(k); window.dispatchEvent(new KeyboardEvent('keydown', { code, key: k.length === 1 ? k.toLowerCase() : k, bubbles: true })); setTimeout(() => window.dispatchEvent(new KeyboardEvent('keyup', { code, key: k, bubbles: true })), 30); },
+    // late: how many ms ago the finger went down. A busy computer wakes this bot up to 200 ms late. That is not the game's
+    // doing, and a real key press says when it was made, however late it is handed over: so does this one.
+    press(k, late = 0) { const code = this.code(k), down = new KeyboardEvent('keydown', { code, key: k.length === 1 ? k.toLowerCase() : k, bubbles: true }); if (late > 0) Object.defineProperty(down, 'timeStamp', { value: performance.now() - late }); window.dispatchEvent(down); setTimeout(() => window.dispatchEvent(new KeyboardEvent('keyup', { code, key: k, bubbles: true })), 30); },
     async hit(n, { offsetMs = 0, clock = 'now', minLead = 120 } = {}) {
-      const s = window.__game.scene.getScene('GameScene'); const out = [];
+      const s = window.__game.scene.getScene('GameScene'); const out = []; this.late = [];
       const clk = () => clock === 'raw' ? s.rhythmSystem.now() * 1000 : s.rhythmSystem.nowMs();
       for (let i = 0; i < n; i++) {
         const t0 = performance.now(); let m = null;
@@ -144,7 +148,8 @@ const installBot = (page) => page.evaluate(() => {
         if (!m) break;
         while (clk() < m.targetTime + offsetMs - 2) await new Promise(r => setTimeout(r, Math.max(1, Math.min(10, (m.targetTime + offsetMs - clk()) / 2))));
         const before = s.replay.events.length;
-        this.press(m.requiredKey);
+        const late = clk() - m.targetTime - offsetMs; this.late.push(Math.round(late));
+        this.press(m.requiredKey, late);
         const t1 = performance.now(); while (s.replay.events.length === before && performance.now() - t1 < 600) await new Promise(r => setTimeout(r, 5));
         const ev = s.replay.events[s.replay.events.length - 1];
         out.push(s.replay.events.length > before && ev ? ev[2] : null);
@@ -327,8 +332,8 @@ if (want('C')) {
     const beatsPaused = s.beatCount;
     s.togglePause(); const tResume = s.rhythmSystem.nowMs(), pausedMs = tResume - p0; await new Promise(r => setTimeout(r, 120));
     const now = s.rhythmSystem.nowMs();
-    // after resume each marker must sit where it was frozen PLUS the distance for the time since resume
-    const checks = b.filter(x => live().includes(x.m)).map(x => { const expected = x.y + (x.m.targetY - x.m.spawnY) * ((now - tResume) / x.m.travelTime); return { dev: +(x.m.sprite.y - expected).toFixed(1), shiftMs: Math.round(x.m.targetTime - x.t) }; });
+    // after resume each marker must sit where it was frozen PLUS the distance for the time since resume; one that is past the line stops 15 % of the way below it (markerProgress)
+    const checks = b.filter(x => live().includes(x.m)).map(x => { const way = x.m.targetY - x.m.spawnY, part = Math.min(1.15, (x.y - x.m.spawnY) / way + (now - tResume) / x.m.travelTime); return { dev: +(x.m.sprite.y - x.m.spawnY - way * part).toFixed(1), shiftMs: Math.round(x.m.targetTime - x.t) }; });
     const twoFrames = Math.max(...b.map(x => Math.abs(x.m.targetY - x.m.spawnY) / x.m.travelTime)) * frameMs * 2;
     const noJump = checks.length > 0 && checks.every(c => Math.abs(c.dev) < Math.max(32, Math.min(160, twoFrames)));   // the bug would be a ~745 px jump
     const shifted = checks.length > 0 && pausedMs > 1000 && checks.every(c => Math.abs(c.shiftMs - pausedMs) < 60);   // the pause as the audio clock saw it
@@ -337,17 +342,20 @@ if (want('C')) {
   });
   T('C8', 'pause freezes markers; resume shifts targetTime by the pause length → no jump; beats resume', pr.frozen && pr.noJump && pr.shifted && pr.beatsResumed && !pr.paused, JSON.stringify(pr));
   // powerups
-  const pu = await page.evaluate(() => {
+  const pu = await page.evaluate(async () => {
     const s = window.__game.scene.getScene('GameScene'); const r = {};
     s.powerups.apply('time_dilator'); r.window = s.powerups.windowScale();
     const before = s.children.list.length; const rnd = Math.random; Math.random = () => 0; const id = s.powerups.onEnemyDefeated(500, 300); Math.random = rnd;
     r.drop = id; r.orbAdded = s.children.list.length > before;
+    const left = () => [s.powerups.fx.windowScaleUntil, [...s.powerups.stars].pop().until].map(until => until - s._runMs());
+    s.togglePause(); const a = left(); await new Promise(res => setTimeout(res, 700)); const b = left(); s.togglePause();
+    r.waits = a.every((ms, i) => ms > 5000 && ms === b[i]) && left().every((ms, i) => ms <= b[i] && ms > b[i] - 300);
     s.powerups.apply('groove_shield'); const misses = s.totalMisses, combo = s.combo;
     const fake = { sprite: s.add.container(0, 0), targetTime: 0, hit: false }; s.beatMarkers.push(fake); s.handleMiss(fake);
     r.shieldAbsorbed = s.totalMisses === misses && s.combo === combo;
     return r;
   });
-  T('C9', 'powerups: TIME DILATOR widens windows ×1.4, defeat spawns an orb, GROOVE SHIELD absorbs a miss', pu.window === 1.4 && pu.drop && pu.orbAdded && pu.shieldAbsorbed, JSON.stringify(pu));
+  T('C9', 'powerups: TIME DILATOR widens windows ×1.4, defeat spawns an orb, a pause costs neither any time, GROOVE SHIELD absorbs a miss', pu.window === 1.4 && pu.drop && pu.orbAdded && pu.waits && pu.shieldAbsorbed, JSON.stringify(pu));
   // juice + sfx routing
   const jz = await page.evaluate(async () => {
     const s = window.__game.scene.getScene('GameScene'); const r = {};
@@ -498,7 +506,7 @@ if (want('F')) {
   const page = await newPage();
   await boot(page, true);
   await page.mouse.click(640, 430);
-  const clip = await recordClip(page); fs.writeFileSync(path.join(dir, 'assets', 'rt-test.webm'), clip);
+  const clip = await recordClip(page); serve('assets/rt-test.webm', clip);
   if (clip.length > 1000) {
     const va = await page.evaluate(async () => {
       const VA = (await import('/VideoActor.js')).default; const ML = (await import('/MediaLibrary.js')).default; const MP = await import('/MediaPipeline.js');
@@ -675,7 +683,7 @@ if (want('G')) {
   await page.evaluate(() => { const r = window.__game.registry; r.set('reducedMotion', false); r.set('ghostMode', 'local'); });
 
   // G5 — video gallery: thumbnails, USE → GameScene uses that video, two-tap DELETE removes list entry + blob
-  const clip = await recordClip(page); fs.writeFileSync(path.join(dir, 'assets', 'rt-test-g.webm'), clip);
+  const clip = await recordClip(page); serve('assets/rt-test-g.webm', clip);
   if (clip.length > 1000) {
     await page.evaluate(async () => {
       const ML = (await import('/MediaLibrary.js')).default; const blob = await (await fetch('/assets/rt-test-g.webm')).blob();
@@ -809,20 +817,37 @@ if (want('H')) {
   // H2 — kill guard: two hits inside the 500 ms respawn gap count as ONE defeat (v2.2 counted two)
   const h2 = await page.evaluate(async () => {
     const s = window.__game.scene.getScene('GameScene');
-    while (s._enemyRespawning) await new Promise(r => setTimeout(r, 20));
+    const until = async (ok) => { const t0 = performance.now(); while (!ok() && performance.now() - t0 < 3000) await new Promise(r => setTimeout(r, 4)); };
+    await until(() => !s._enemyRespawning);
     s.beatMarkers.slice().forEach(m => { if (m.sprite) m.sprite.destroy(); }); s.beatMarkers.length = 0;
     s.enemy.health = 1;
     const k0 = s.enemiesDefeated, raw = s.rhythmSystem.now() * 1000;
-    const a = s._spawnMarker(0, 'A', raw + 700, 600), b = s._spawnMarker(2, 'K', raw + 900, 600);
-    const waitFor = async (t) => { while (s.rhythmSystem.nowMs() < t - 2) await new Promise(r => setTimeout(r, 2)); };
-    await waitFor(a.targetTime); window.__rtBot.press('A');
-    await waitFor(b.targetTime); window.__rtBot.press('K');
-    await new Promise(r => setTimeout(r, 250));
+    const a = s._spawnMarker(0, 'A', raw + 700, 600), b = s._spawnMarker(2, 'K', raw + 750, 600);
+    await until(() => s.rhythmSystem.nowMs() >= a.targetTime); window.__rtBot.press('A');
+    await until(() => a.hit); window.__rtBot.press('K');           // right after the defeat, so inside the gap on a slow computer too
+    await until(() => b.hit);
     const mid = { kills: s.enemiesDefeated - k0, respawning: s._enemyRespawning, hitA: a.hit, hitB: b.hit };
-    await new Promise(r => setTimeout(r, 700));
+    await until(() => !s._enemyRespawning);
     return { ...mid, after: { respawning: s._enemyRespawning, newEnemyHp: s.enemy.health } };
   });
   T('H2', 'kill guard: a hit during the 500 ms respawn gap still scores but is not a second defeat; the next enemy arrives with 100 + 20×defeats HP', h2.hitA && h2.hitB && h2.kills === 1 && h2.respawning === true && h2.after.respawning === false && h2.after.newEnemyHp >= 120, JSON.stringify(h2));
+
+  // H2b — v2.4: that gap is 500 ms of play even when Phaser's clock crawls, as it does on a device that drops frames
+  const h2b = await page.evaluate(async () => {
+    const s = window.__game.scene.getScene('GameScene'), sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    while (s._enemyRespawning) await sleep(20);
+    s.beatMarkers.slice().forEach(m => { if (m.sprite) m.sprite.destroy(); }); s.beatMarkers.length = 0;
+    s.enemy.health = 1; s.time.timeScale = 0.05;
+    const beaten = s.enemy, k0 = s.enemiesDefeated, raw = s.rhythmSystem.now() * 1000;
+    const a = s._spawnMarker(0, 'A', raw + 500, 400), b = s._spawnMarker(2, 'K', raw + 1300, 400);
+    const waitFor = async (t) => { while (s.rhythmSystem.nowMs() < t - 2) await sleep(2); };
+    await waitFor(a.targetTime); window.__rtBot.press('A');
+    await waitFor(b.targetTime); window.__rtBot.press('K');
+    const t0 = performance.now(); while (!b.hit && performance.now() - t0 < 1000) await sleep(10);
+    const out = { hitA: a.hit, hitB: b.hit, kills: s.enemiesDefeated - k0, next: s.enemy !== beaten, hp: s.enemy.health, of: s.enemy.maxHealth };
+    s.time.timeScale = 1; return out;
+  });
+  T('H2b', 'the next enemy comes after half a second of play even with Phaser\'s clock at a twentieth of its speed: a hit 800 ms after the defeat hurts it', h2b.hitA && h2b.hitB && h2b.kills === 1 && h2b.next && h2b.hp < h2b.of, JSON.stringify(h2b));
 
   // H3 — calibration now changes judgment (v2.1–v2.2: the offset cancelled out)
   await page.evaluate(() => { window.__game.registry.set('latencyOffsetMs', 250); });
@@ -835,12 +860,11 @@ if (want('H')) {
     const b = beats[0];
     return b ? { latency: s.rhythmSystem.userLatencyMs, targetMinusBeat: Math.round(b.m.targetTime - b.atMs), travel: Math.round(b.m.travelTime) } : null;
   });
-  // a key is judged on the next frame (~16–60 ms later in headless), so the offset is big enough
-  // that "on the raw beat" stays clearly early and "250 ms later" stays PERFECT either way
+  // 250 ms: pressed on the raw beat is then clearly early (more than a GOOD allows), 250 ms later is on time
   const early = await page.evaluate(() => window.__rtBot.hit(1, { clock: 'raw', offsetMs: 0, minLead: 300 }));      // on the audio beat = 250 ms early for this player
   const onTime = await page.evaluate(() => window.__rtBot.hit(1, { clock: 'raw', offsetMs: 250, minLead: 300 }));   // 250 ms after it = what they hear
   await page.evaluate(() => { window.__game.registry.set('latencyOffsetMs', 0); });
-  T('H3', 'calibration works: with a 250 ms offset markers sit on the raw beat (target − beat = travel); a press on the raw beat is judged early (HIT/GOOD), 250 ms later PERFECT', h3 && h3.latency === 250 && Math.abs(h3.targetMinusBeat - h3.travel) <= 3 && (early[0] === 'H' || early[0] === 'G') && onTime[0] === 'P', JSON.stringify({ h3, early, onTime }));
+  T('H3', 'calibration works: with a 250 ms offset markers sit on the raw beat (target − beat = travel); a press on the raw beat is judged early (HIT/GOOD), 250 ms later PERFECT', h3 && h3.latency === 250 && Math.abs(h3.targetMinusBeat - h3.travel) <= 3 && (early[0] === 'H' || early[0] === 'G') && onTime[0] === 'P', JSON.stringify({ h3, early, onTime, late: await page.evaluate(() => window.__rtBot.late) }));
 
   // H4 — CHARTS = RECORD: no random markers; taps along the song become a saved, valid chart
   await page.evaluate(() => { window.__game.registry.set('chartMode', 'record'); });
@@ -887,7 +911,7 @@ if (want('H')) {
     const top = await LB.top10(s.runBoard);
     return { board: s.runBoard, spawned, live: live.length, songStarts: songStart, matchedAll: songStart.every(x => x !== null), spread: songStart.length ? Math.max(...songStart) - Math.min(...songStart) : 0, submit: s.lastSubmit, top: top.slice(0, 1).map(e => [e.name, e.score]) };
   });
-  T('H5', 'CHARTS = PLAY: markers come only from the saved chart, all on one song clock (target − note time constant), bot hits are PERFECT, the run lands on its own local board chart:<song>', h5load && h5hits.length === 5 && h5hits.every(c => c === 'P') && /^chart:/.test(h5.board) && h5.matchedAll && h5.spread <= 30 && h5.submit && h5.submit.remote === 'skipped' && h5.top[0] && h5.top[0][0] === 'Chart Bot', JSON.stringify({ h5load, h5hits, ...h5, songStarts: h5.songStarts.slice(0, 4) }));
+  T('H5', 'CHARTS = PLAY: markers come only from the saved chart, all on one song clock (target − note time constant), bot hits are PERFECT, the run lands on its own local board chart:<song>', h5load && h5hits.length === 5 && h5hits.every(c => c === 'P') && /^chart:/.test(h5.board) && h5.matchedAll && h5.spread <= 30 && h5.submit && h5.submit.remote === 'skipped' && h5.top[0] && h5.top[0][0] === 'Chart Bot', JSON.stringify({ h5load, h5hits, late: await page.evaluate(() => window.__rtBot.late), ...h5, songStarts: h5.songStarts.slice(0, 4) }));
   await shot(page, '19-chart-play');
 
   // H6 — Settings CHARTS row by real clicks, persisted across a reload
@@ -1106,8 +1130,15 @@ if (want('U')) {
     s.showFeedback = real;
     return { state, moved, loading, after: !!s.currentTrack && s.currentTrack.isPlaying };
   }, second.key);
-  await lab(() => { const r = window.__game.registry, data = { ...r.get('customAudioData') }; delete data['custom-dead']; r.set('customTracks', r.get('customTracks').filter(t => t.key !== 'custom-dead')); r.set('customAudioData', data); r.set('noFail', false); });
-  T('U11', 'a stored song that can not be read: the Lab marks it and keeps the file; a run leaves it out of the playlist, says so once when it is asked for and plays another; a song still loading is announced once, not twice a second', marked.dead && marked.shown === 1 && marked.kept && marked.tracks === 2 && u11.state.dead && u11.state.waiting === 0 && !u11.state.listed && u11.state.good && u11.moved.told === 1 && u11.moved.plays && u11.loading === 1 && u11.after, JSON.stringify({ marked, u11 }));
+  // its file can be read after all (a pack brought it again, or a second try worked): the mark on its card goes
+  await startScene(page, 'ImageUploadScene'); await page.waitForTimeout(900);
+  const cleared = await lab(async (goodKey) => {
+    const s = window.__game.scene.getScene('ImageUploadScene'), r = window.__game.registry, says = () => { const texts = [], walk = (o) => { if (o.list) o.list.forEach(walk); else if (typeof o.text === 'string') texts.push(o.text); }; walk(s.musicGalleryContainer); return texts.filter(x => /can not play/.test(x)).length; };
+    const before = says(); r.set('customAudioData', { ...r.get('customAudioData'), 'custom-dead': r.get('customAudioData')[goodKey] });
+    await s.restoreCustomAssets(); await new Promise(ok => setTimeout(ok, 900)); return { before, after: says(), marked: s._deadSongs.has('custom-dead'), plays: window.__game.cache.audio.exists('custom-dead') };
+  }, second.key);
+  await lab(() => { window.__game.cache.audio.remove('custom-dead'); const r = window.__game.registry, data = { ...r.get('customAudioData') }; delete data['custom-dead']; r.set('customTracks', r.get('customTracks').filter(t => t.key !== 'custom-dead')); r.set('customAudioData', data); r.set('noFail', false); });
+  T('U11', 'a stored song that can not be read: the Lab marks it and keeps the file; a run leaves it out of the playlist, says so once when it is asked for and plays another; a song still loading is announced once, not twice a second; the mark goes when a second try can read it', marked.dead && marked.shown === 1 && marked.kept && marked.tracks === 2 && u11.state.dead && u11.state.waiting === 0 && !u11.state.listed && u11.state.good && u11.moved.told === 1 && u11.moved.plays && u11.loading === 1 && u11.after && cleared.before === 1 && cleared.after === 0 && !cleared.marked && cleared.plays, JSON.stringify({ cleared, marked, u11 }));
   await startScene(page, 'ImageUploadScene'); await lab(async () => { const M = (await import('/MediaLibrary.js')).default; M.putBlob = async () => false; });
   await page.locator('input[type=file]').first().setInputFiles([file('ring.png', 'image/png', made.ring)]); await page.waitForTimeout(700);
   const said = await lab(() => window.__game.scene.getScene('ImageUploadScene').activeFeedbacks.map(m => m.text).join(' | ')), song3 = await addSong(500);

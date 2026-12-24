@@ -105,6 +105,42 @@ say('── keys, pause, death, high score ──');
   t('pause holds the video, resume brings back song, video and notes where they were', vid.n === 11 && q.currentTrack.isPlaying && mk.targetTime === 107400, `${vid.n} ${mk.targetTime}`);
 }
 
+say('── the next enemy comes in the run\'s own time ──');
+{
+  const { default: Phaser } = await import('phaser'), { default: Enemy } = await import('../Enemy.js'), { ReplayRecorder } = await import('../LeaderboardService.js'), { checkRun, simulateKills } = await import('../ScoreRules.js');
+  Phaser.BlendModes ??= { ADD: 1 }; Phaser.Display ??= { Color: { ValueToColor: () => ({ r: 0, g: 0, b: 0 }) } };
+  /** A run in which nothing moves by itself: no frame comes and no Phaser timer goes off unless a test says so. */
+  const run = () => {
+    let now = 0; const s = scene({ textures: any, anims: any, neonColors: [1, 2], currentColorIndex: 0, _nextEnemy: null, _enemyRespawning: false });
+    s.rhythmSystem.nowMs = () => 100000 + now; s.enemy = new Enemy(s, 0, 0, 100);
+    s.replay = new ReplayRecorder({ board: 'endless', rules: s._currentRules() }); s.replay.start(100000);
+    return Object.assign(s, { at(ms) { now = ms; return s; }, hits(...times) { for (const ms of times) { s.at(ms); note(s, ms); press(s); } return s; } });
+  };
+  const slow = run().hits(...Array.from({ length: 40 }, (_, i) => i * 300)), replay = slow.replay.toJSON(100000 + 12000);
+  const v = checkRun({ board: 'endless', rules: replay.rules, score: slow.score, enemies: slow.enemiesDefeated, replay });
+  t('a device that can hardly keep up: every hit from half a second after a defeat meets the next enemy, and the run passes the online score check', v.ok && slow.enemiesDefeated === simulateKills(replay.events, 500).kills && slow.enemiesDefeated > 5, `${slow.enemiesDefeated} defeats: ${v.reason}`);
+  const f = run().hits(0, 300, 600, 900), beaten = f.enemy; f.at(1390).update(0, 16); const early = f.enemy !== beaten; f.at(1401).update(0, 16);
+  t('nobody hits anything: the first frame after the half second brings in the next one, with more health', f.enemiesDefeated === 1 && !early && f.enemy !== beaten && f.enemy.health === 120 && !f._enemyRespawning, JSON.stringify([f.enemiesDefeated, early, f.enemy.health]));
+  const p = run().hits(0, 300, 600, 900), fallen = p.enemy; p.at(1100).togglePause(); p.at(9100).update(0, 16); p.togglePause(); p.at(9390).update(0, 16); const held = p.enemy === fallen; p.at(9401).update(0, 16);
+  t('a pause in between does not count', held && p.enemy !== fallen, String(held));
+
+  // power-ups: DOUBLE DOWN and a star on the stage, a minute's pause, then on with it
+  const { default: PowerupManager } = await import('../Powerups.js'), dice = Math.random;
+  const w = run(), star = { gone: false, setDepth: () => star, add() {}, setSize: () => star, setInteractive: () => star, once(_, tap) { star.tap = tap; }, destroy() { star.gone = true; } };
+  w.add = { container: () => star, circle: any, text: any, image: any, sprite: any, rectangle: any };
+  w.powerups = new PowerupManager(w, { nowFn: () => w._runMs(), onApply: (id) => { if (id === 'double_down') w._recordFx('D'); } });
+  const worth = (ms) => { const before = w.score; w.hits(ms); return w.score - before; };
+  worth(0); worth(300); worth(600); Math.random = () => 0; worth(900); Math.random = dice;                    // the fourth hit beats the enemy: a star, for sure
+  w.at(1000).powerups.apply('double_down'); w.at(2000).togglePause(); w.at(62000).update(0, 16);
+  const kept = !star.gone; w.togglePause(); const doubled = [worth(62100), worth(72900)], over = worth(73100);           // 2.1, 12.9 and 13.1 s of play
+  t('a pause costs a DOUBLE DOWN no time: 12 s of play, however long the pause', doubled.join() === '400,400' && over === 200, JSON.stringify([doubled, over]));
+  const rw = w.replay.toJSON(100000 + 73200), vw = checkRun({ board: 'endless', rules: rw.rules, score: w.score, enemies: w.enemiesDefeated, replay: rw });
+  t('…and such a run passes the online score check', vw.ok && vw.stats.doubled === 2 && vw.stats.doubleDowns === 1, vw.reason);
+  const v2 = run(); star.gone = false; v2.add = w.add; v2.powerups = new PowerupManager(v2, { nowFn: () => v2._runMs() }); Math.random = () => 0; v2.powerups.onEnemyDefeated(1, 1); Math.random = dice;
+  v2.at(5900).update(0, 16); const there = !star.gone; v2.at(6000).update(0, 16);
+  t('a star waits six seconds of play, and through a pause', kept && there && star.gone, JSON.stringify([kept, there, star.gone]));
+}
+
 say('── storage that is blocked or damaged ──');
 {
   const good = globalThis.localStorage;

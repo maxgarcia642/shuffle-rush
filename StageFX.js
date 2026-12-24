@@ -172,7 +172,7 @@ export default class StageFX {
       for (const side of [-52, 52]) this._img('sr-lane', lane.x + side, y, 2.2, { alpha: 0.5 }).setDisplaySize(2, len).setTint(lane.color);
       const target = this._img('sr-target-' + shape, lane.x, targetY, 3).setTint(lane.color);
       target.strokeColor = lane.color;
-      return { light, target, colour: lane.color, flash: 0, pop: 0, bright: false };
+      return { light, target, colour: lane.color, shown: lane.color, flash: 0, pop: 0, bright: false };
     });
     return this.lanes.map(l => l.target);
   }
@@ -184,10 +184,12 @@ export default class StageFX {
    */
   flashLane(i, miss = false) {
     const l = this.lanes[i]; if (!l) return;
-    const limiter = this.scene.safetyFX && this.scene.safetyFX.limiter, bright = !this.calm && (!limiter || limiter.allow(1));
+    const limiter = this.scene.safetyFX && this.scene.safetyFX.limiter, bright = !this.calm && (!limiter || limiter.allow(1)), colour = miss ? 0xff3355 : l.colour;
     l.pop = 1;
-    if (bright) { l.flash = 1; l.bright = true; } else if (!(l.bright && l.flash > 0)) { l.flash = 1; l.bright = false; }     // a bright lane fades in its own time
-    l.light.setTint(miss ? 0xff3355 : l.colour);
+    // It may not flash, and the lane is still bright: in the same colour it fades on in its own time. For
+    // another colour it goes dim first: a lane that turns red while it is bright would be one more flash.
+    if (!bright && l.bright && l.flash > 0 && l.shown === colour) return;
+    l.flash = 1; l.bright = bright; l.shown = colour; l.light.setTint(colour);
   }
 
   /** A falling note: colour, shine, letter. → a container that GameScene moves. */

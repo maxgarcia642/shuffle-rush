@@ -17,10 +17,11 @@ v2.4.0 puts v2.3.0 on this repo's flat layout, keeps the safety fixes that only 
 | Phones | Three thumb pads under the stage when you hold the phone upright. | `TouchPads.js` | F6 |
 | Works without `assets/` | This repo leaves out the licensed songs and dancer art. A fresh clone now draws its own dancers and plays its own songs instead of a silent, empty stage. | `StandIns.js`, `DrawnDancer.js`, `Synth.js`, `Zzfx.js` | N1–N3 |
 | One bad frame | A frame that throws no longer stops the game for good. | `main.js` | N3 |
-| Flashes | The camera's flashes and the lanes' lights share one budget of three a second. From 180 BPM the lights on the beat answer every second beat, so the stage never pulses more than three times a second; the notes and the dancers keep every beat. REDUCED MOTION stills the border on the beat as well. | `SafetyFX.js`, `StageFX.js`, `Juice.js`, `GameScene.js` | `run.mjs`, `stage.test.mjs`, G2, G2b, N5 |
+| Flashes | The camera's flashes and the lanes' lights share one budget of three a second. From 180 BPM the lights on the beat answer every second beat, so the stage never pulses more than three times a second; the notes and the dancers keep every beat. A lane that is still bright never changes its colour. REDUCED MOTION stills the border on the beat as well. | `SafetyFX.js`, `StageFX.js`, `Juice.js`, `GameScene.js` | `run.mjs`, `stage.test.mjs`, G2, G2b, N5 |
 | Leaving the page | A run pauses itself when the page goes out of sight, and waits in the pause menu. | `GameScene.js` | G2c |
-| Songs the browser can't play | A song is added once the browser has decoded it. A file it can't read is refused with a plain message. One that was stored earlier is marked in the Lab, kept, and left out of the playlist. | `Uploads.js`, `ImageUploadScene.js`, `GameScene.js` | `uploads.test.mjs`, U8, U10, U11 |
-| Online board, charts, packs | Runs that could not be sent wait and go once. A browser that stores nothing claims no rank. Names are counted the way the database counts them. Charts saved at the same moment are all kept. A very long GIF from an older pack is thinned out, not left out. | `LeaderboardService.js`, `Charts.js`, `DancerPack.js`, `ScoreRules.js` | `run.mjs`, `uploads.test.mjs`, G10, G11 |
+| Songs the browser can't play | A song is added once the browser has decoded it. A file it can't read is refused with a plain message. One that was stored earlier is marked in the Lab, kept, and left out of the playlist; the mark goes when a second try can read it. | `Uploads.js`, `ImageUploadScene.js`, `GameScene.js` | `uploads.test.mjs`, U8, U10, U11 |
+| Online board, charts, packs | Runs that could not be sent wait and go once. The newest 20 wait; an older one drops out. A browser that stores nothing claims no rank. Names are counted the way the database counts them. Charts saved at the same moment are all kept. A very long GIF from an older pack is thinned out, not left out. The next enemy comes after half a second of play on every device, so a slow one no longer costs you the online board. | `LeaderboardService.js`, `Charts.js`, `DancerPack.js`, `ScoreRules.js`, `GameScene.js` | `run.mjs`, `uploads.test.mjs`, `game.test.mjs`, G10, G11, H1, H2b |
+| Power-ups | A pause costs no power-up any time. The 12 s of DOUBLE DOWN are 12 s of play, and a star on the stage waits with the game. | `Powerups.js`, `GameScene.js` | `game.test.mjs`, `run.mjs`, C9 |
 | Small things | A video's card shows its length. The empty Lab says that uploads stay in the browser. A tap on STORAGE says how much room is used. The credits name the open-source code. | `ImageUploadScene.js`, `SettingsScene.js`, `Uploads.js`, `CreditsScene.js` | U1, G4, `uploads.test.mjs`, `run.mjs` |
 
 New registry keys: `playAs`, `playAgainst` (which upload is YOU and RIVAL; empty by default) and `liteShow` (not saved). Every older key, scene key and asset path is unchanged. Scoring is unchanged too. One rule in `ScoreRules.js` did change: a name is now cut after 16 whole letters, where it could cut a rare letter (one outside the usual alphabets) in half. The `submit-score` function on Supabase still has the old rule; deploy it again when convenient, nothing else depends on it.
@@ -31,7 +32,7 @@ New registry keys: `playAs`, `playAgainst` (which upload is YOU and RIVAL; empty
 ## v2.4 — installing on Rosebud
 The install list written for v2.3.0 names 30 scripts. v2.4.0 has 48, and with only those 30 the game does not start.
 - **Replace** the 30 scripts of the v2.3.0 list and `SHUFFLE_RUSH_V2_NOTES.md`.
-- **Add at the project root** (new in v2.4.0): `Callouts.js`, `Dancer.js`, `DancerPack.js`, `DrawnDancer.js`, `GifFrames.js`, `Lightning.js`, `MenuShow.js`, `PixelEditor.js`, `Quality.js`, `SafeStorage.js`, `StageArt.js`, `StageFX.js`, `StandIns.js`, `Synth.js`, `TapTempo.js`, `TouchPads.js`, `Uploads.js`, `Zzfx.js`.
+- **Add at the project root** (new in v2.4.0): `Callouts.js`, `Dancer.js`, `DancerPack.js`, `DrawnDancer.js`, `GifFrames.js`, `Lightning.js`, `MenuShow.js`, `PixelEditor.js`, `Quality.js`, `SafeStorage.js`, `StageArt.js`, `StageFX.js`, `StandIns.js`, `Synth.js`, `TapTempo.js`, `TouchPads.js`, `Uploads.js`, `Zzfx.js`. Also `THIRD_PARTY_NOTICES.md`: the licences of the code by others have to travel with it.
 - **Keep** the live `index.html` (this version does not change it) and the whole `assets/` folder.
 - **Leave out** `tests/`, `runtime-test/`, `docs/`, `supabase/`, `tools/`, `node_modules/` and the other `.md` files.
 - The scripts loaded from a CDN are the same four as before: Phaser, supabase-js, gifuct-js and lz-string.
@@ -51,10 +52,14 @@ Lightning and ZzFX are used as code; the NET and FLOW backdrops follow ideas fro
 9. **A song uploaded twice under one name** kept the old file after a reload.
 10. **The whole-run rhythm test failed one run in sixty.** It was the test: when two notes landed in one frame it measured the second after the first had changed the song's speed. It now measures first, throws the game's own dice from a seed, and plays 100 runs.
 11. **The Lab's CLEAR ALL button showed through the drawing window,** and a click there reached it. The window now covers the whole page.
+12. **A song replaced while its old file was still being read** could drop out of the playlist, and one that could be read at a second try kept its "can not play" mark.
+13. **A miss turned a lane red that was still bright,** one more flash that nothing counted. The lane goes dim first now.
+14. **A good run on a slow device was refused online,** in v2.3 as well. The half second before the next enemy ran on Phaser's clock, which slows down with the picture. Once it took more than 2.5 s, the score check counted more defeats than the game had. It now runs on the run's own clock, the one the replay uses. A busy laptop brought this to light, in H1.
+15. **A pause used up your power-ups.** DOUBLE DOWN, TIME DILATOR and SLOW GROOVE ran on the wall clock, and a star vanished from the stage while the game was paused. They run on the same clock as the next enemy now.
 
 ## v2.4 — how it was tested
-- `node tests/all.mjs` → **321 of 321** in seven suites.
-- `runtime-test/` → **86 of 86** in headless Chromium, with placeholder songs and dancers.
+- `node tests/all.mjs` → **332 of 332** in seven suites.
+- `runtime-test/` → **87 of 87** in headless Chromium, with placeholder songs and dancers. The test's own player now says when it pressed, as a real key does; before, a busy computer made it late and two checks (H3, H5) failed now and then. The check of a pause (C8) failed when a note that was already past the line was on the screen, and no longer does.
 - `tests/supabase_adapter.test.mjs` → **23 of 23**: the real supabase-js client against a stand-in for Supabase that runs the real `submit-score` code.
 - Whole runs on the beat: 100 runs of 4 minutes with the game's own dice thrown from a seed, up to 300 BPM. The worst note was 0.00 ms off the beat.
 - Work per frame, this version and v2.3 measured in turn: 1.8 ms and 8.1 ms.

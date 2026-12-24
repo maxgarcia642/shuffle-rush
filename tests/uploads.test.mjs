@@ -118,6 +118,17 @@ console.log('── songs: only what the browser can play ──');
   t('one that can not be read is reported as such, and nothing waits for it', await ensureSong(game(() => Promise.reject(new Error('EncodingError')), [{ key: 's1' }]), 's1') === false && !cache.has('s1'));
   const gone = game(slow, [{ key: 's2' }]), waiting = ensureSong(gone, 's2'); gone.registry.set('customTracks', []);
   t('a song deleted while it was being decoded leaves nothing behind', await waiting === false && !cache.has('s2'));
+  // The player replaces a song (same title, same key) while the old file is still being decoded.
+  const other = { duration: 8 }, late = (fails) => () => new Promise((ok, no) => setTimeout(() => (fails ? no(new Error('EncodingError')) : ok(good)), 5));
+  cache.clear(); const swapped = game(late(true), [{ key: 's1' }]), old = ensureSong(swapped, 's1'); swapped.cache.audio.add('s1', other);
+  t('a song replaced by a playable one while its old file was still being decoded can be played, though the old file could not', await old === true && cache.get('s1') === other);
+  cache.clear(); const swapped2 = game(late(false), [{ key: 's1' }]), old2 = ensureSong(swapped2, 's1'); swapped2.cache.audio.add('s1', other);
+  t('and an old file that could be read does not push the new one out', await old2 === true && cache.get('s1') === other);
+  // A run that ends while a song is still being decoded, and the next one: the late answer is only about the first.
+  const { default: GameScene } = await import('../GameScene.js'), warn = console.warn; cache.clear(); console.warn = () => {};
+  const list = [{ key: 's1', title: 'One' }, { key: 's2', title: 'Two' }], g3 = game(late(true), list), scene = { game: g3, cache: g3.cache, registry: g3.registry, playlist: [...list] }, begin = () => { GameScene.prototype.restoreCustomAudio.call(scene); return { decoding: scene.decodingAudio, dead: scene.deadSongs }; };
+  const run1 = begin(), waited = [...run1.decoding].join(); cache.set('s1', other); const run2 = begin(); scene.playlist = [...list]; await new Promise(ok => setTimeout(ok, 30)); console.warn = warn;
+  t('a song that can not be read leaves the run that is on, one that was replaced meanwhile stays in it, and nothing is left "decoding" in either run', waited === 's1,s2' && scene.playlist.map(x => x.key).join() === 's1' && [...run2.dead].join() === 's2' && run1.dead.size === 0 && run1.decoding.size === 0 && run2.decoding.size === 0, JSON.stringify({ waited, playlist: scene.playlist, dead1: [...run1.dead], dead2: [...run2.dead] }));
   const run = readFileSync(new URL('../GameScene.js', import.meta.url), 'utf8'), labSource = readFileSync(new URL('../ImageUploadScene.js', import.meta.url), 'utf8');
   t('neither the Lab nor a run leaves decoding to Phaser', !/sound\.decodeAudio\(/.test(run) && !/sound\.decodeAudio\(/.test(labSource) && /ensureSong\(this\.game, track\.key\)/.test(run) && /ensureSong\(this\.game, track\.key\)/.test(labSource));
   t('the Lab adds a song only after the browser decoded it, and says why not', /async addCustomTrack\([^)]*\) \{[\s\S]{0,300}await decodeSong\(this\.sound, base64Data\);\s*if \(!sound\) throw new Error\(CANT_PLAY\)/.test(labSource) && /can not play/.test(CANT_PLAY));

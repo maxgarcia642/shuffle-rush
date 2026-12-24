@@ -1638,8 +1638,8 @@ export default class ImageUploadScene extends Phaser.Scene {
       customTracks.forEach(track => {
           if (audioData[track.key]) {
               ensureSong(this.game, track.key).then((ok) => {
-                  if (ok || this._deadSongs.has(track.key)) return;
-                  this._deadSongs.add(track.key);
+                  if (ok !== this._deadSongs.has(track.key)) return;          // the card says so already
+                  if (ok) this._deadSongs.delete(track.key); else this._deadSongs.add(track.key);        // ok: a second try (importing a pack asks again) can work
                   if (this.sys.isActive()) this.refreshGalleryDebounced();
               });
           } else {

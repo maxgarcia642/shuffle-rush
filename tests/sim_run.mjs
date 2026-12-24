@@ -3,9 +3,9 @@
  * honest player. It follows GameScene's rules (one marker per beat at most, 1–3 beat gaps, denser
  * and a tenth faster in fever, +10 BPM per defeat and per 50 combo up to 300, music that speeds up
  * with the run, notes that land on whole beats, enemy HP 100 + 20 × defeats, no damage while the
- * next enemy is on its way, DOUBLE DOWN = 12 s of wall-clock time, pauses that stop play time but
- * not the wall clock) and records through the game's own ReplayRecorder.
- * The respawn delay is drawn per defeat (480–1500 ms) to imitate a device that lags.
+ * next enemy is on its way, DOUBLE DOWN = 12 s of play time, pauses that stop play time but not the
+ * audio clock) and records through the game's own ReplayRecorder.
+ * The respawn delay is drawn per defeat (480–1500 ms): in a v2.3 run a device that lags stretched it.
  */
 
 /** ConductorMath.tempoPlan, repeated so that this file imports nothing and also runs in Deno.
@@ -35,12 +35,11 @@ export function simulateRun(LB, { seed = 1, seconds = 120, timingMode = 'normal'
   const audio0 = 50000;
   rec.start(audio0);
 
-  let pausedSoFar = 0;                       // wall time spent paused so far
+  let pausedSoFar = 0;                       // time spent paused so far
   const audioAt = (play) => audio0 + play + pausedSoFar;
-  const wallAt = (play) => play + pausedSoFar;
 
   let bpm = songBpm, heard = heardTempo(songBpm, songBpm), beatCount = 0, nextSpawnBeat = 0, combo = 0, score = 0, kills = 0;
-  let hp = 100, respawnUntil = -Infinity, doubleUntilWall = -Infinity, dilateUntilWall = -Infinity, slowUntilWall = -Infinity;
+  let hp = 100, respawnUntil = -Infinity, doubleUntil = -Infinity, dilateUntil = -Infinity, slowUntil = -Infinity;
   let shield = false, comboKeeper = false, fever = false;
   const endPlay = seconds * 1000;
   const q = [];
@@ -77,11 +76,11 @@ export function simulateRun(LB, { seed = 1, seconds = 120, timingMode = 'normal'
       else if (c < 0.05) gap = 1;
       else if (c < 0.25) gap = 2;
       nextSpawnBeat = beatCount + gap;
-      const travel = Math.max(600, beatMs * (mobile ? 1.4 : 2.0)) * (wallAt(t) < slowUntilWall ? 1.25 : 1);
+      const travel = Math.max(600, beatMs * (mobile ? 1.4 : 2.0)) * (t < slowUntil ? 1.25 : 1);
       const target = t + Math.max(1, Math.ceil(travel / beatMs - 1e-6)) * beatMs;
       const lane = Math.floor(rnd() * 3);
       const hit = rnd() < skill;
-      const wScaleNow = (wallAt(t) < dilateUntilWall ? 1.4 : 1) * timingScale;
+      const wScaleNow = (t < dilateUntil ? 1.4 : 1) * timingScale;
       if (hit) {
         const r = rnd();
         const band = r < perfectBias ? 0.95 * 100 : r < perfectBias + (1 - perfectBias) * 0.6 ? 199 : 299;
@@ -94,16 +93,14 @@ export function simulateRun(LB, { seed = 1, seconds = 120, timingMode = 'normal'
       continue;
     }
     if (ev.type === 'grab') {
-      const w = wallAt(t);
-      if (ev.id === 'double_down') { doubleUntilWall = w + 12000; rec.recordFx(audioAt(t), 'D'); truth.doubleDowns++; }
-      else if (ev.id === 'time_dilator') dilateUntilWall = w + 10000;
-      else if (ev.id === 'slow_groove') slowUntilWall = w + 8000;
+      if (ev.id === 'double_down') { doubleUntil = t + 12000; rec.recordFx(audioAt(t), 'D'); truth.doubleDowns++; }
+      else if (ev.id === 'time_dilator') dilateUntil = t + 10000;
+      else if (ev.id === 'slow_groove') slowUntil = t + 8000;
       else if (ev.id === 'groove_shield') shield = true;
       else if (ev.id === 'combo_keeper') comboKeeper = true;
       continue;
     }
     // judge
-    const w = wallAt(t);
     if (!ev.hit) {
       if (shield) { shield = false; continue; }               // GROOVE SHIELD: the miss is not recorded
       if (comboKeeper) comboKeeper = false; else combo = 0;
@@ -112,11 +109,11 @@ export function simulateRun(LB, { seed = 1, seconds = 120, timingMode = 'normal'
       if (combo < 20 && fever) { fever = false; applyTempo(t); }
       continue;
     }
-    const wScale = (w < dilateUntilWall ? 1.4 : 1) * timingScale;
+    const wScale = (t < dilateUntil ? 1.4 : 1) * timingScale;
     let judgment = 'HIT!', points = 100, damage = 20;
     if (ev.absD < 100 * wScale) { judgment = 'PERFECT!'; points = 200; damage = 30; }
     else if (ev.absD < 200 * wScale) { judgment = 'GOOD!'; points = 150; damage = 25; }
-    const mult = w < doubleUntilWall ? 2 : 1;
+    const mult = t < doubleUntil ? 2 : 1;
     if (mult === 2) truth.doubled++;
     score += points * mult;
     combo++; truth.hits++;

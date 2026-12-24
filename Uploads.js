@@ -137,7 +137,8 @@ export function decodeSong(sound, dataUrl, patienceMs = SONG_DECODE_MS) {
   });
 }
 /**
- * Makes a stored song playable (decoded, in the audio cache). → false when this browser can not read it.
+ * Makes a stored song playable (decoded, in the audio cache). → can it be played now? Not the same as "was
+ * this file read": while it was being decoded, a playable file of the same title may have taken its place.
  * Phaser's own decodeAudio() only writes a failure to the console: the Lab said ADDED for a file that
  * would never play, and a run waited for it for good.
  */
@@ -148,7 +149,7 @@ export function ensureSong(game, key) {
     loading.set(name, decodeSong(game.sound, (game.registry.get('customAudioData') || {})[key]).then((buffer) => {
       const kept = (game.registry.get('customTracks') || []).some(t => t.key === key);          // not deleted meanwhile
       if (buffer && kept && !cache.exists(key)) cache.add(key, buffer);
-      return !!buffer && kept;
+      return kept && cache.exists(key);
     }).finally(() => loading.delete(name)));
   }
   return loading.get(name);

@@ -90,7 +90,7 @@ export default class Juice {
   stopFloaters() { this._floaterTimer?.remove(); this._floaterTimer = null; }
 
   onBeat() {
-    if (!this.enabled) return;
+    if (!this.enabled || this.scene.registry?.get('reducedMotion') === true) return;      // REDUCED MOTION promises no flashes
     // light beat accent beyond the scene's own camera punch: border flash
     const t = ThemeManager.current;
     const { width, height } = this.scene.scale;

@@ -18,6 +18,9 @@ import { liteShow } from './Quality.js';
 const EQ_BARS = 20;
 /** Colours change on the beat, but never faster than this: three changes a second at most (WCAG 2.3.1). */
 export const MIN_COLOUR_S = 0.34;
+/** How much of its light a lane shows when it may not flash: under a tenth of full brightness for any colour. */
+export const DIM_LANE = 0.08;
+export const LIT_LANE = 0.5;
 const TAU = Math.PI * 2;
 const rnd = (a, b) => a + Math.random() * (b - a);
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
@@ -39,7 +42,7 @@ export default class StageFX {
     const { width, height } = scene.scale, d = Number(scene.registry.get('particleDensity'));
     Object.assign(this, { scene, w: width, h: height, cx: width / 2, cy: height / 2, density: Number.isFinite(d) ? d : 1 });
     this.calm = scene.registry.get('reducedMotion') === true;
-    this.time = 0; this.sinceBeat = 9; this.sinceColour = 9; this.beats = 0; this.colour = 0; this.lanes = [];
+    this.time = 0; this.sinceBeat = 9; this.sinceStep = 9; this.sinceColour = 9; this.beats = 0; this.pulses = 0; this.colour = 0; this.lanes = [];
     ensureStageArt(scene);
     this._dots(); this._speakers(); this._shapes(); this._light(); this._sparkles(); this._rings(); this._equalizer(); this._frame();
     this.recolour(true);
@@ -169,12 +172,23 @@ export default class StageFX {
       for (const side of [-52, 52]) this._img('sr-lane', lane.x + side, y, 2.2, { alpha: 0.5 }).setDisplaySize(2, len).setTint(lane.color);
       const target = this._img('sr-target-' + shape, lane.x, targetY, 3).setTint(lane.color);
       target.strokeColor = lane.color;
-      return { light, target, colour: lane.color, flash: 0 };
+      return { light, target, colour: lane.color, flash: 0, pop: 0, bright: false };
     });
     return this.lanes.map(l => l.target);
   }
-  /** Light up a lane: its own colour for a hit, red for a miss. */
-  flashLane(i, miss = false) { const l = this.lanes[i]; if (l) { l.flash = 1; l.light.setTint(miss ? 0xff3355 : l.colour); } }
+  /**
+   * Light up a lane: its own colour for a hit, red for a miss. A lane fully lit is a flash like the
+   * camera's and shares its budget (SafetyFX): together never more than three in a second, of which
+   * the lanes take two. Past that, and with REDUCED MOTION, the lane still answers, but only a little
+   * (DIM_LANE), which is no flash. The target under the lane pops every time.
+   */
+  flashLane(i, miss = false) {
+    const l = this.lanes[i]; if (!l) return;
+    const limiter = this.scene.safetyFX && this.scene.safetyFX.limiter, bright = !this.calm && (!limiter || limiter.allow(1));
+    l.pop = 1;
+    if (bright) { l.flash = 1; l.bright = true; } else if (!(l.bright && l.flash > 0)) { l.flash = 1; l.bright = false; }     // a bright lane fades in its own time
+    l.light.setTint(miss ? 0xff3355 : l.colour);
+  }
 
   /** A falling note: colour, shine, letter. → a container that GameScene moves. */
   note(x, y, laneIdx, colour, key, fever) {
@@ -185,12 +199,18 @@ export default class StageFX {
   }
 
   // ── the show ────────────────────────────────────────────────────────────────────────
+  /** The song's own beat, every one of them: the dancers move to this (beats, sinceStep). */
+  step() { this.sinceStep = 0; this.beats++; }
+  /**
+   * The lights answer a beat (pulses, sinceBeat). GameScene calls this fewer than three times a second
+   * (SafetyFX.beatStride): everything in update() that swells with `kick` covers a large part of the screen.
+   */
   onBeat() {
-    this.sinceBeat = 0; this.beats++;
+    this.sinceBeat = 0; this.pulses++;
     const s = this.scene, now = s.neonColors[this.colour];
     if (this.sinceColour >= MIN_COLOUR_S) this.recolour();
     if (this.density > 0) for (let i = 0; i < (this.density >= 1 && !this.lite ? 3 : 1); i++) this.ring(this.cx, this.cy, { to: 400 + i * 100, ms: 800 + i * 200, wait: i * 100, colour: now, alpha: 0.55 });
-    if (this.beats % 4 === 0 && this.density > 0 && !this.lite) this.ring(this.cx, this.cy, { from: 50, to: 620, ms: 1500, colour: pick(s.neonColors), alpha: 0.45 });
+    if (this.pulses % 4 === 0 && this.density > 0 && !this.lite) this.ring(this.cx, this.cy, { from: 50, to: 620, ms: 1500, colour: pick(s.neonColors), alpha: 0.45 });
     if (!this.calm) for (const g of this.shapes) if (Math.random() > 0.7) {
       g.x = rnd(0, this.w); g.y = rnd(0, this.h); g.age = 0;
       g.img.setTexture('sr-shape-' + Math.floor(rnd(0, SHAPE_COUNT))).setTint(pick(s.neonColors));
@@ -225,7 +245,7 @@ export default class StageFX {
     const live = this._listen(), neonRush = ThemeManager.currentId === 'neonRush', pal = ThemeManager.current.neon;
     const step = Math.floor(this.time * 10), paint = step !== this._painted; this._painted = step;
     this.bars.forEach((bar, i) => {
-      const want = live ? live[i] : kick * (0.3 + 0.6 * Math.abs(Math.sin(i * 12.99 + this.beats * 78.2)));
+      const want = live ? live[i] : kick * (0.3 + 0.6 * Math.abs(Math.sin(i * 12.99 + this.pulses * 78.2)));
       bar.level = want > bar.level ? bar.level + (want - bar.level) * (this.calm ? 0.1 : 0.6) : Math.max(want, bar.level - dt * (this.calm ? 0.6 : 1.7));      // up fast, down slowly
       bar.scaleY = this.calm ? 1 : 0.2 + bar.level * 3.3;
       const alpha = 0.12 + bar.level * 0.26;
@@ -237,7 +257,7 @@ export default class StageFX {
   /** Moves everything (not called while paused). slow < 1 during hit-stop: the show slows down, the beat does not. */
   update(ms, slow = 1) {
     const dt = Math.min(0.1, ms / 1000) * slow, t = (this.time += dt), calm = this.calm;
-    this.sinceBeat += ms / 1000; this.sinceColour += ms / 1000;
+    this.sinceBeat += ms / 1000; this.sinceStep += ms / 1000; this.sinceColour += ms / 1000;
     const since = this.sinceBeat, kick = Math.exp(-since * 7), sin = Math.sin;
 
     const front = since * 950, strength = Math.exp(-since * 2.4);           // where the wave is now, and how strong
@@ -284,10 +304,10 @@ export default class StageFX {
     this._moveBars(dt, kick);
     for (const e of this.edges) e.setAlpha(0.45 + 0.5 * kick);
     for (const l of this.lanes) {
-      l.flash = Math.max(0, l.flash - dt * 4);
-      l.light.setAlpha(0.12 + 0.06 * kick + 0.5 * l.flash);
+      l.flash = Math.max(0, l.flash - dt * 4); l.pop = Math.max(0, l.pop - dt * 4);
+      l.light.setAlpha(0.12 + 0.06 * kick + (l.bright ? LIT_LANE : DIM_LANE) * l.flash);
       if (l.flash === 0 && l.light.tintTopLeft !== l.colour) l.light.setTint(l.colour);
-      l.target.setScale(calm ? 1 : 1 + 0.09 * kick + 0.12 * l.flash).setAlpha(0.72 + 0.28 * Math.max(kick, l.flash));
+      l.target.setScale(calm ? 1 : 1 + 0.09 * kick + 0.12 * l.pop).setAlpha(0.72 + 0.28 * Math.max(kick, l.pop));
     }
   }
   /** Every few seconds a band of light falls across the stage. */

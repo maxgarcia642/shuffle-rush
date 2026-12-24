@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MIN_COLOUR_S, bandLevels } from '../StageFX.js';
-import { hex, mix, rgb } from '../StageArt.js';
+import { hex, mix, rgb, NOTE_SHAPES } from '../StageArt.js';
 import { lightning } from '../Lightning.js';
 import { MOVES, BUILT_IN_DANCERS } from '../Dancer.js';
 import { DANCES, DANCE_FRAMES, PEOPLE, joints } from '../DrawnDancer.js';
@@ -25,6 +25,40 @@ console.log('── equalizer and colours ──');
   t('bass moves the left side, not the right', sum(b.slice(0, half)) > 1 && sum(b.slice(half)) === 0);
   t('colours mix channel by channel', mix(0x000000, 0xffffff, 0.5) === 0x808080 && mix(0xff0000, 0x0000ff, 0) === 0xff0000 && mix(0xff0000, 0x0000ff, 1) === 0x0000ff && hex(rgb(0x12ab9f)) === 0x12ab9f);
   t('the stage changes colour at most three times a second, at any tempo', 1 / MIN_COLOUR_S <= 3 && /this\.sinceColour >= MIN_COLOUR_S/.test(src('StageFX.js')));
+  t('lanes can be told apart without their colours: each has its own shape, for the notes and for the targets', NOTE_SHAPES.length === 3 && new Set(NOTE_SHAPES).size === 3 && /shape = NOTE_SHAPES\[laneIdx % NOTE_SHAPES\.length\]/.test(src('StageFX.js')) && /const shape = NOTE_SHAPES\[i % NOTE_SHAPES\.length\]/.test(src('StageFX.js')), NOTE_SHAPES.join());
+}
+
+console.log('── flashes: one budget for the camera and the lanes; the lights on the beat ──');
+{
+  const { default: StageFX, DIM_LANE, LIT_LANE } = await import('../StageFX.js'), { FlashLimiter } = await import('../SafetyFX.js'), { default: Juice } = await import('../Juice.js');
+  let at = 0; const limiter = new FlashLimiter({ now: () => at }), lane = () => ({ flash: 0, pop: 0, bright: false, colour: 0x00ffff, light: { setTint() {} } });
+  const stage = { lanes: [lane(), lane(), lane()], scene: { safetyFX: { limiter } }, calm: false }, hit = (i, miss) => StageFX.prototype.flashLane.call(stage, i, miss);
+  let lit = 0, answered = 0;
+  for (at = 0; at < 1000; at += 100) { const l = stage.lanes[(at / 100) % 3]; Object.assign(l, { flash: 0, pop: 0, bright: false }); hit((at / 100) % 3); if (l.bright) lit++; if (l.flash === 1 && l.pop === 1) answered++; }
+  t('ten hits in a second: every one is answered, two light their lane fully', answered === 10 && lit === 2, `${answered} answered, ${lit} lit`);
+  at = 950; t('and a camera flash still finds room in that second, a second one does not', limiter.allow() === true && limiter.allow() === false);
+  const fading = stage.lanes[0]; Object.assign(fading, { flash: 0.6, bright: true, pop: 0 }); hit(0);
+  t('a lane that is fading from a full light is not cut short by a hit that may not flash', fading.bright === true && fading.flash === 0.6 && fading.pop === 1);
+  stage.calm = true; at = 60000; const calmLane = stage.lanes[1]; Object.assign(calmLane, { flash: 0, bright: false, pop: 0 }); hit(1, true);
+  t('REDUCED MOTION: a lane answers, and never lights up fully', calmLane.flash === 1 && calmLane.pop === 1 && calmLane.bright === false);
+  t('what a lane shows when it may not flash is under a tenth of full brightness', DIM_LANE > 0 && DIM_LANE < 0.1 && LIT_LANE >= 0.3);
+  t('without a limiter (a scene that has none) a lane lights as before', (() => { const l = lane(); StageFX.prototype.flashLane.call({ lanes: [l], scene: {}, calm: false }, 0); return l.bright && l.flash === 1; })());
+  let made = 0; const thing = { setStrokeStyle: () => thing, setFillStyle: () => thing, setDepth: () => thing };
+  const scene = (calm) => ({ registry: { get: (k) => (k === 'reducedMotion' ? calm : undefined) }, scale: { width: 100, height: 100 }, add: { rectangle: () => { made++; return thing; } }, tweens: { add() {} } });
+  Juice.prototype.onBeat.call({ enabled: true, scene: scene(true) }); const calmMade = made; Juice.prototype.onBeat.call({ enabled: true, scene: scene(false) });
+  t('the border on the beat is not drawn with REDUCED MOTION', calmMade === 0 && made === 1, `${calmMade} ${made}`);
+  t('the stage asks how many beats apart its lights may come', /_stageBeat\(\) \{[\s\S]{0,500}beatStride\(this\.rhythmSystem\.bpm \/ \(this\.subdivide \|\| 1\)\)/.test(src('GameScene.js')));
+  // A run reaches 300 BPM: five beats a second. The lights (rings, glow, border, bars, the camera's lean) answer
+  // every second one from 180 BPM; the dancers and the notes keep every beat.
+  const { default: GameScene } = await import('../GameScene.js');
+  const beatsAt = (bpm, subdivide = 1) => {
+    const show = { beats: 0, pulses: 0, calm: true, step: StageFX.prototype.step, onBeat() { this.pulses++; } };
+    for (let i = 0; i < 12; i++) GameScene.prototype._stageBeat.call({ stage: show, rhythmSystem: { bpm }, subdivide, cameras: { main: { shake() {} } } });
+    return `${show.pulses} of ${show.beats}`;
+  };
+  t('lights: every beat up to 179 BPM, every second beat from 180, also at 300; in double time they follow the song; the dancers get every beat',
+    beatsAt(120) === '12 of 12' && beatsAt(179) === '12 of 12' && beatsAt(180) === '6 of 12' && beatsAt(300) === '6 of 12' && beatsAt(300, 2) === '12 of 12', [120, 179, 180, 300].map(b => beatsAt(b)).join(', '));
+  t('the dancers read the song\'s beat, not the lights\'', /phase: this\.stage\.sinceStep \/ len/.test(src('GameScene.js')) && /step\(\) \{ this\.sinceStep = 0; this\.beats\+\+; \}/.test(src('StageFX.js')) && /this\.sinceStep \+= ms \/ 1000/.test(src('StageFX.js')));
 }
 
 console.log('── the light show, for devices that can\'t keep up ──');

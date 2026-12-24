@@ -7,7 +7,7 @@ import { LIMITS, validateFile } from './MediaPipeline.js';
 import { ensureStageArt } from './StageArt.js';
 import PixelEditor, { pixelPictures } from './PixelEditor.js';
 import { makePack, readPack, addPack } from './DancerPack.js';
-import { ensureDancer, ensureDancers, forgetDancer, dropDancerArt, shrinkPicture, gifPictures, saveVideo, deleteVideo, videoThumb, videoRole, clearRoles, ONLY_HERE } from './Uploads.js';
+import { ensureDancer, ensureDancers, forgetDancer, dropDancerArt, shrinkPicture, gifPictures, saveVideo, deleteVideo, videoThumb, videoRole, clearRoles, clock, ONLY_HERE, CANT_PLAY, decodeSong, ensureSong } from './Uploads.js';
 import { parseGIF, decompressFrames } from 'https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm';
 import LZString from 'https://cdn.jsdelivr.net/npm/lz-string@1.5.0/+esm';
 
@@ -388,7 +388,7 @@ export default class ImageUploadScene extends Phaser.Scene {
     }).setOrigin(0.5);
     
     // Supported formats text
-    const formatText = this.add.text(0, 100, 'Pictures, GIFs, videos and songs', {
+    const formatText = this.add.text(0, 100, 'Pictures, GIFs, videos and songs · they stay in this browser', {
       fontSize: '20px',
       fontFamily: 'Arial',
       color: '#ffffff',
@@ -536,7 +536,7 @@ export default class ImageUploadScene extends Phaser.Scene {
           let key = null;
           if (kind === 'gif') key = await this.addCustomGif(await this.readFileAsync(file, 'arraybuffer'), file.name);
           else if (kind === 'video') { const v = await saveVideo(this.game, file); if (!v.stored) problems.push(`${file.name}: ${ONLY_HERE}`); }
-          else if (kind === 'audio') key = this.addCustomTrack(await this.readFileAsync(file), file.name);
+          else if (kind === 'audio') key = await this.addCustomTrack(await this.readFileAsync(file), file.name);
           else key = await this.loadImageAsync(await this.readFileAsync(file));
           if (key) uploads.push({ name: file.name, key, song: kind === 'audio' });
           done[kind]++;
@@ -1155,8 +1155,9 @@ export default class ImageUploadScene extends Phaser.Scene {
                 
                 console.log(`✓ File read successfully: ${file.name} (${dataUrl.length} chars)`);
                 
-                // Add to game with error handling
-                uploads.push({ name: file.name, key: this.addCustomTrack(dataUrl, file.name), song: true });
+                // Add to game with error handling (the browser decodes it first: a file it can not play is not added)
+                uploads.push({ name: file.name, key: await this.addCustomTrack(dataUrl, file.name), song: true });
+                if (!this.sys.isActive()) return;                 // left the Lab meanwhile; what was added is saved
                 successCount++;
                 
                 // Update progress after each file
@@ -1175,9 +1176,10 @@ export default class ImageUploadScene extends Phaser.Scene {
                 failCount++;
                 
                 // Show specific error message
-                const errorMsg = error.message.includes('timeout') 
+                if (!this.sys.isActive()) return;
+                const errorMsg = error.message.includes('timeout')
                     ? `${file.name}: File too large or slow to read`
-                    : `${file.name}: Processing failed`;
+                    : error.message === CANT_PLAY ? `${file.name}: ${CANT_PLAY}` : `${file.name}: Processing failed`;
                 this.showFeedback(errorMsg, 0xff0000);
                 
                 // Update progress anyway to keep moving
@@ -1238,28 +1240,30 @@ export default class ImageUploadScene extends Phaser.Scene {
         document.body.removeChild(fileInput);
     };
   }
-  /** Adds a song (or replaces the one with the same title). → its key */
-  addCustomTrack(base64Data, fileName) {
+  /**
+   * Adds a song (or replaces the one with the same title). → its key.
+   * v2.4: the browser decodes it first. A file it can not read is refused with CANT_PLAY and nothing is
+   * kept of it; it used to be reported as added, stayed in the list and never played. A song of the
+   * same title is only replaced by one that can be played.
+   */
+  async addCustomTrack(base64Data, fileName) {
       const title = fileName.replace(/\.[^/.]+$/, "");
-      
+
       console.log(`🎵 Adding track to registry: ${fileName} (data length: ${base64Data.length})`);
-      
+      const sound = await decodeSong(this.sound, base64Data);
+      if (!sound) throw new Error(CANT_PLAY);
+
       // Check if a track with this title already exists
       let customTracks = this.registry.get('customTracks') || [];
       const audioData = this.registry.get('customAudioData') || {};
-      
+
       const existingTrack = customTracks.find(t => t.title === title);
       let key;
-      
+
       if (existingTrack) {
           // Replace existing track with same name
           key = existingTrack.key;
           console.log(`🔄 Replacing existing track: ${title}`);
-          
-          // Remove old audio from cache
-          if (this.cache.audio.exists(key)) {
-              this.cache.audio.remove(key);
-          }
       } else {
           // Generate unique key for new track
           const timestamp = new Date().getTime();
@@ -1296,21 +1300,12 @@ export default class ImageUploadScene extends Phaser.Scene {
           console.warn(`⚠️ Track ${key} will be available this session only (not persisted)`);
       }
       
-      // Decode audio asynchronously in background (non-blocking)
-      const decodeDelay = Math.random() * 100;
-      setTimeout(() => {
-          try {
-              console.log(`🔊 Attempting to decode audio for ${key}...`);
-              this.sound.decodeAudio(key, base64Data);
-              console.log(`✓ Audio decode started for ${key}`);
-          } catch (e) {
-              console.error(`❌ Failed to decode audio for ${fileName}:`, e);
-          }
-      }, decodeDelay);
-      
+      this.cache.audio.add(key, sound);                 // ready to play; a song of the same title is replaced here
+      this._deadSongs?.delete(key);
+
       // Refresh gallery (debounced for batch uploads)
-      this.refreshGalleryDebounced();
-      
+      if (this.sys.isActive()) this.refreshGalleryDebounced();          // decoding takes a while: the Lab may have been left
+
       console.log(`✅ Track processing complete: ${fileName}`);
       return key;
   }
@@ -1636,19 +1631,17 @@ export default class ImageUploadScene extends Phaser.Scene {
       const imageData = this.registry.get('customImageData') || {}, gifs = this.registry.get('customAnimations') || {};
       for (const key of await ensureDancers(this.game)) if (!imageData[key] && !(gifs[key] && gifs[key].frameData)) forgetDancer(this.game, key);
 
-      // Restore custom audio - also clean up ghost entries
+      // Restore custom audio - also clean up ghost entries. A song this browser can not read is kept and
+      // marked (v2.4): it used to be deleted from storage when decoding threw, and to look fine when it failed later.
       const failedTracks = [];
+      this._deadSongs = this._deadSongs || new Set();
       customTracks.forEach(track => {
           if (audioData[track.key]) {
-              if (!this.cache.audio.exists(track.key)) {
-                  try {
-                      this.sound.decodeAudio(track.key, audioData[track.key]);
-                      console.log('✓ Restored audio:', track.key);
-                  } catch (e) {
-                      console.error('Failed to restore audio:', track.key, e);
-                      failedTracks.push(track.key);
-                  }
-              }
+              ensureSong(this.game, track.key).then((ok) => {
+                  if (ok || this._deadSongs.has(track.key)) return;
+                  this._deadSongs.add(track.key);
+                  if (this.sys.isActive()) this.refreshGalleryDebounced();
+              });
           } else {
               // Ghost track entry
               console.warn('👻 Ghost track detected (no data):', track.key);
@@ -1898,7 +1891,7 @@ export default class ImageUploadScene extends Phaser.Scene {
       }
       if (!customDancers.length && !customTracks.length && !videos.length) {
           // Add to scene directly (not masked container)
-          this.emptyText = this.add.text(width/2, this.galleryViewportY + this.galleryViewportHeight/2, "Nothing here yet.\nDrop pictures, GIFs, videos and songs anywhere, or draw a dancer.", {
+          this.emptyText = this.add.text(width/2, this.galleryViewportY + this.galleryViewportHeight/2, "Nothing here yet.\nDrop pictures, GIFs, videos and songs anywhere, or draw a dancer.\nThey stay in this browser: nothing is sent anywhere.", {
               fontSize: '28px',
               fontFamily: 'Arial',
               color: '#ffffff', stroke: '#00384d', strokeThickness: 6,
@@ -2076,11 +2069,12 @@ export default class ImageUploadScene extends Phaser.Scene {
                   itemContainer.add(scrollHitArea);
               }
               
-              // Artist/source text
-              const artistText = this.add.text(textOffsetX, 15, track.artist, {
+              // Artist/source text; a song this browser can not read says so (it can only be removed)
+              const dead = !!(this._deadSongs && this._deadSongs.has(track.key));
+              const artistText = this.add.text(textOffsetX, 15, dead ? CANT_PLAY : track.artist, {
                   fontSize: '14px',
                   fontFamily: 'Arial',
-                  color: '#cccccc'
+                  color: dead ? '#ffaa00' : '#cccccc'
               }).setOrigin(0, 0.5);
               
               // Delete Button (Offset: 300 - 150 = 150)
@@ -2164,6 +2158,8 @@ export default class ImageUploadScene extends Phaser.Scene {
       if (!video) show(key);
       else {
           card.add(this.add.text(0, -9, '▶', { fontSize: '30px', color: '#ffcc00' }).setOrigin(0.5));
+          const length = clock(video.duration);          // how long it is, in the corner: two videos can look alike in one frame
+          if (length) card.add(this.add.text(-48, -48, length, { fontSize: '12px', fontFamily: 'Arial, sans-serif', fontStyle: 'bold', color: '#ffcc00', backgroundColor: 'rgba(0,0,0,0.8)', padding: { x: 4, y: 2 } }));
           videoThumb(this.game, video.key).then(ok => { if (ok && card.active) { show('vthumb-' + video.key); } });
       }
       card.add(hit);

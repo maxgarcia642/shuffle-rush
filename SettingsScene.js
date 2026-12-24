@@ -22,6 +22,8 @@ const GHOST_MODES = ['off', 'local', 'world'];
 const CHART_MODES = ['off', 'play', 'record'];
 const shorten = (s, n = 18) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 const mb = (bytes) => (bytes / 1048576).toFixed(bytes > 104857600 ? 0 : 1) + ' MB';
+/** How much of what the browser allows is used: said after a tap on STORAGE. '' when the browser does not tell. */
+export const storageRoom = (s) => (s && s.quota > 0 ? ` Used: ${mb(s.usage || 0)} of about ${s.quota >= 1073741824 ? (s.quota / 1073741824).toFixed(1) + ' GB' : mb(s.quota)}.` : '');
 
 export default class SettingsScene extends Phaser.Scene {
   constructor() { super({ key: 'SettingsScene' }); }
@@ -187,10 +189,10 @@ export default class SettingsScene extends Phaser.Scene {
     // a click is a user gesture — Firefox shows its permission prompt here
     const ok = await MediaLibrary.requestPersist();
     await this._refreshStorage();
-    if (this._videoStatus && this._page === 2) {
-      this._videoStatus.setText(ok ? '✓ The browser agreed to keep your uploads.' : ok === false
+    if (this._videoStatus && this._page === 2 && this.sys.isActive()) {
+      this._videoStatus.setText((ok ? '✓ The browser agreed to keep your uploads.' : ok === false
         ? 'The browser said no for now (it decides from how often you play). Your uploads are still saved.'
-        : 'This browser has no storage-persistence option.');
+        : 'This browser has no storage-persistence option.') + storageRoom(this._storage));
     }
   }
   _cycleVideo(dir) {

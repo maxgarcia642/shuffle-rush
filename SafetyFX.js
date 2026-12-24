@@ -12,6 +12,8 @@
  *      no camera flashes, no camera shake.
  * It patches cameras.main.flash/shake per scene, so every existing call site is covered,
  * including Juice.shake.
+ * v2.4: the same budget now also counts a lane that lights up (StageFX.flashLane), and the lights
+ * on the beat have a rule of their own (beatStride).
  */
 export const FLASH_LIMIT = 3;
 export const FLASH_WINDOW_MS = 1000;
@@ -21,14 +23,29 @@ export class FlashLimiter {
     this.limit = limit; this.windowMs = windowMs; this.now = now; this.times = [];
     this.allowed = 0; this.dropped = 0;
   }
-  allow() {
+  /**
+   * reserve: how many of the limit to leave for others. A lane that lights up asks with 1 (v2.4), so of
+   * three flashes in a second the lanes take two at most and a camera flash still finds room.
+   */
+  allow(reserve = 0) {
     const t = this.now();
     // strict '>' so even a closed 1-second interval can never hold limit+1 flash starts
     while (this.times.length && t - this.times[0] > this.windowMs) this.times.shift();
-    if (this.times.length >= this.limit) { this.dropped++; return false; }
+    if (this.times.length >= this.limit - reserve) { this.dropped++; return false; }
     this.times.push(t); this.allowed++;
     return true;
   }
+}
+
+/**
+ * v2.4 — the lights that answer the beat (the border, the rings, the glow in the middle, the backdrop)
+ * are no camera flashes, so the cap above does not see them. They answer every `stride`-th beat, so
+ * that fewer than `limit` of them fall into any second: every beat below 180 BPM, every second beat
+ * from 180 BPM (a run reaches 300).
+ */
+export function beatStride(beatsPerMinute, limit = FLASH_LIMIT) {
+  const perSecond = Math.max(0, Number(beatsPerMinute) || 0) / 60;
+  return Math.floor(perSecond / limit + 1e-9) + 1;
 }
 
 export function isSaturatedRed(r, g, b) {

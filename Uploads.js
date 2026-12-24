@@ -106,6 +106,57 @@ export async function gifPictures(parsed, frames) {
   return out;
 }
 
+// ── songs ───────────────────────────────────────────────────────────────────────────────
+/** What the player reads after the name of a song that this browser can not read. */
+export const CANT_PLAY = 'this browser can not play this file';
+/** A decoder that never answers must not hold the Lab for good. */
+const SONG_DECODE_MS = 90000;
+/** The bytes of a data URL (a song as it is kept). */
+export function dataUrlBytes(dataUrl) {
+  const comma = dataUrl.indexOf(','), body = dataUrl.slice(comma + 1);
+  const text = /;base64$/i.test(dataUrl.slice(0, comma)) ? atob(body) : decodeURIComponent(body);
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return bytes.buffer;
+}
+/**
+ * A song as sound that can be played. → null when the browser can not read it (a broken file, a kind of
+ * sound it does not know), or when the game has no Web Audio. It never throws and always answers.
+ */
+export function decodeSong(sound, dataUrl, patienceMs = SONG_DECODE_MS) {
+  return new Promise((done) => {
+    const context = sound && sound.context;
+    if (!context || typeof context.decodeAudioData !== 'function' || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) { done(null); return; }
+    let said = false, timer = null;
+    const say = (buffer) => { if (said) return; said = true; clearTimeout(timer); done(buffer || null); };
+    timer = setTimeout(() => say(null), patienceMs);
+    try {
+      const waiting = context.decodeAudioData(dataUrlBytes(dataUrl), say, () => say(null));     // old Safari knows only the callbacks
+      if (waiting && typeof waiting.then === 'function') waiting.then(say, () => say(null));
+    } catch (e) { say(null); }
+  });
+}
+/**
+ * Makes a stored song playable (decoded, in the audio cache). → false when this browser can not read it.
+ * Phaser's own decodeAudio() only writes a failure to the console: the Lab said ADDED for a file that
+ * would never play, and a run waited for it for good.
+ */
+export function ensureSong(game, key) {
+  const cache = game.cache.audio, name = 'song:' + key;
+  if (cache.exists(key)) return Promise.resolve(true);
+  if (!loading.has(name)) {
+    loading.set(name, decodeSong(game.sound, (game.registry.get('customAudioData') || {})[key]).then((buffer) => {
+      const kept = (game.registry.get('customTracks') || []).some(t => t.key === key);          // not deleted meanwhile
+      if (buffer && kept && !cache.exists(key)) cache.add(key, buffer);
+      return !!buffer && kept;
+    }).finally(() => loading.delete(name)));
+  }
+  return loading.get(name);
+}
+
+/** How long a video is, as its card shows it: 75 → '1:15'. '' when the file does not say (some recordings don't). */
+export const clock = (seconds) => (Number.isFinite(seconds) && seconds >= 0.5 ? `${Math.floor(Math.round(seconds) / 60)}:${String(Math.round(seconds) % 60).padStart(2, '0')}` : '');
+
 /** What the player reads after the name of an upload that the browser did not store. */
 export const ONLY_HERE = 'here until you close the page (the browser did not store it)';
 const onlyHere = new Map();                                  // key → file, when the browser would not store it

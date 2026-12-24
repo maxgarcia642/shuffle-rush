@@ -10,7 +10,7 @@ import PowerupManager from './Powerups.js';
 import MediaLibrary from './MediaLibrary.js';
 import VideoActor from './VideoActor.js';
 import { useStandIns } from './StandIns.js';
-import { ROLES, ensureDancers, videoBlob } from './Uploads.js';
+import { ROLES, ensureDancers, ensureSong, videoBlob } from './Uploads.js';
 import Backdrop from './Backdrop.js';
 import StageFX from './StageFX.js';
 import { SpeedWatch, liteShow } from './Quality.js';
@@ -18,7 +18,7 @@ import Callouts from './Callouts.js';
 import GlassUI from './GlassUI.js';
 import TouchPads from './TouchPads.js';
 import Leaderboard, { ReplayRecorder, rulesHash } from './LeaderboardService.js';
-import { installCameraSafety } from './SafetyFX.js';
+import { installCameraSafety, beatStride } from './SafetyFX.js';
 import { search } from './SearchIndex.js';
 import { createOverlayInput } from './DomInput.js';
 import { store } from './SafeStorage.js';
@@ -148,6 +148,11 @@ export default class GameScene extends Phaser.Scene {
         this.warningAlarm?.destroy(); this.warningAlarm = null;
         this.sound.stopAll();
     });
+    // v2.4: when the page goes out of sight (another tab, the phone's home screen, a locked screen) the
+    // run pauses itself. Coming back shows the pause menu, not notes that fell while nobody looked.
+    const onHidden = () => { if (document.hidden && !this.isPaused && !this.isDying && !this._tapTempo) this.togglePause(); };
+    document.addEventListener('visibilitychange', onHidden);
+    this.events.once('shutdown', () => document.removeEventListener('visibilitychange', onHidden));
     
     // Y2K RAVE MAXIMALIST PALETTE
     this.neonColors = [
@@ -502,6 +507,10 @@ export default class GameScene extends Phaser.Scene {
   }
   /** Everything on stage that moves with the beat. */
   _stageBeat() {
+    this.stage.step();                                 // the dancers (and the notes) keep every beat
+    // The lights answer the beat fewer than three times a second (SafetyFX.beatStride): from 180 BPM
+    // on, every second beat. A run reaches 300 BPM, and that was five pulses a second across the screen.
+    if (this.stage.beats % beatStride(this.rhythmSystem.bpm / (this.subdivide || 1))) return;
     if (!this.stage.calm) {                            // the camera leans in on the beat
       this.cameras.main.setZoom(this.feverMode ? 1.02 : 1.01);
       this.tweens.add({ targets: this.cameras.main, zoom: 1.0, duration: 150, ease: 'Sine.easeOut' });
@@ -514,7 +523,7 @@ export default class GameScene extends Phaser.Scene {
   /** Which beat of the song we are in, and how far through it: the dancers move to this. */
   _songBeat() {
     const len = this.rhythmSystem.beatInterval * this.subdivide / 1000;
-    return { n: this.stage.beats, phase: this.stage.sinceBeat / len };
+    return { n: this.stage.beats, phase: this.stage.sinceStep / len };
   }
 
   /** The random note generator: at most one note per beat. */
@@ -930,60 +939,29 @@ export default class GameScene extends Phaser.Scene {
   // Removed: Ad manager integration
   // Removed: Dodge mechanics
   // Removed: Complex combo system
+  /**
+   * Makes the player's own songs playable. decodingAudio: the keys still being decoded; deadSongs: the
+   * ones this browser can not read, or that have no data left. Those leave this run's playlist.
+   * (v2.4: a song that failed to decode stayed "decoding" for good. Chosen from the playlist it said
+   * LOADING THE SONG… twice a second with no music and no notes, and a timer asked ten times a second
+   * whether it had arrived.)
+   */
   restoreCustomAudio() {
-    console.log('=== GameScene: Restoring Custom Audio ===');
-    
-    // Track which audio files are being decoded
     this.decodingAudio = new Set();
-    
-    // Restore custom audio
+    this.deadSongs = new Set();
+    this._saidNoMusic = this._saidLoading = null;      // what a run before this one said does not count
     const audioData = this.registry.get('customAudioData') || {};
-    const customTracks = this.registry.get('customTracks') || [];
-    
-    let decodeCount = 0;
-    
-    customTracks.forEach(track => {
-      if (audioData[track.key] && !this.cache.audio.exists(track.key)) {
-        try {
-          this.decodingAudio.add(track.key);
-          decodeCount++;
-          
-          // Decode audio with callback
-          this.sound.decodeAudio(track.key, audioData[track.key]);
-          
-          console.log('⏳ Decoding audio in GameScene:', track.key);
-        } catch (e) {
-          console.error('Failed to restore audio in GameScene:', track.key, e);
-          this.decodingAudio.delete(track.key);
-        }
-      }
-    });
-    
-    if (decodeCount > 0) {
-      console.log(`⏳ Decoding ${decodeCount} custom audio files... this may take a moment`);
-      
-      // Poll to check when all audio is decoded
-      const checkDecoded = () => {
-        let allDecoded = true;
-        this.decodingAudio.forEach(key => {
-          if (!this.cache.audio.exists(key)) {
-            allDecoded = false;
-          } else {
-            this.decodingAudio.delete(key);
-            console.log('✓ Audio ready:', key);
-          }
-        });
-        
-        if (!allDecoded && this.scene.isActive()) {
-          this.time.delayedCall(100, checkDecoded);
-        } else if (allDecoded) {
-          console.log('=== All Custom Audio Ready ===');
-        }
-      };
-      
-      this.time.delayedCall(100, checkDecoded);
-    } else {
-      console.log('=== Custom Audio Restored in GameScene ===');
+    for (const track of this.registry.get('customTracks') || []) {
+      if (this.cache.audio.exists(track.key)) continue;
+      if (!audioData[track.key]) { this.deadSongs.add(track.key); continue; }
+      this.decodingAudio.add(track.key);
+      ensureSong(this.game, track.key).then((ok) => {
+        this.decodingAudio.delete(track.key);
+        if (ok) return;
+        console.warn('This song can not be played here:', track.title, `(${track.key})`);
+        this.deadSongs.add(track.key);
+        if (this.playlist) this.playlist = this.playlist.filter(t => t.key !== track.key);
+      });
     }
   }
   
@@ -1182,8 +1160,8 @@ export default class GameScene extends Phaser.Scene {
     // Check for custom tracks uploaded in Dancer Lab
     const customTracks = this.registry.get('customTracks') || [];
     if (customTracks.length > 0) {
-        // Add custom tracks to the playlist
-        this.playlist = [...this.playlist, ...customTracks];
+        // Add custom tracks to the playlist (not the ones this browser can not play)
+        this.playlist = [...this.playlist, ...customTracks.filter(t => !this.deadSongs.has(t.key))];
         console.log('Added custom tracks to playlist:', customTracks.length);
     }
     
@@ -1213,13 +1191,17 @@ export default class GameScene extends Phaser.Scene {
     this.currentTrackKey = track.key;
 
     if (!this.cache.audio.exists(track.key)) {
-        const decoding = !!(this.decodingAudio && this.decodingAudio.has(track.key));
-        console.warn(`Audio "${track.key}" ${decoding ? 'is still decoding' : 'is missing'}`);
-        this.showFeedback(decoding ? 'LOADING THE SONG…' : 'SONG NOT LOADED', decoding ? 0xffaa00 : 0xff0000);
+        const decoding = !!(this.decodingAudio && this.decodingAudio.has(track.key)), dead = !!(this.deadSongs && this.deadSongs.has(track.key));
+        if (!decoding || this._saidLoading !== track.key) {          // said once for a song, not twice a second while it loads
+            console.warn(`Audio "${track.key}" ${decoding ? 'is still decoding' : 'is missing'}`);
+            this.showFeedback(decoding ? 'LOADING THE SONG…' : dead ? 'THIS SONG CAN NOT BE PLAYED HERE' : 'SONG NOT LOADED', decoding ? 0xffaa00 : 0xff0000);
+        }
+        this._saidLoading = decoding ? track.key : null;
         // try the same song again shortly, or move on to another when it will never arrive
         this.time.delayedCall(decoding ? 500 : 1500, () => { if (current()) { if (decoding) this.playSpecificTrack(track); else this.playRandomTrack(); } });
         return;
     }
+    this._saidLoading = null;
 
     console.log('♪ Playing', track.title, 'by', track.artist, `(${track.key})`);
     const sound = this.currentTrack = this.sound.add(track.key, { volume: this.registry.get('musicVol') ?? 0.4 });
@@ -1263,9 +1245,9 @@ export default class GameScene extends Phaser.Scene {
     let choices = ready.filter(t => t.key !== this.currentTrackKey);
     if (!choices.length) choices = ready;              // a one-song playlist plays its song again (it used to fall silent)
     if (!choices.length) {
-        const decoding = !!(this.decodingAudio && this.decodingAudio.size);
-        if (!this._saidNoMusic) this.showFeedback(decoding ? 'LOADING YOUR MUSIC…' : 'NO MUSIC: ADD SOME IN DANCER LAB', 0xffaa00);
-        this._saidNoMusic = true;
+        const say = (this.decodingAudio && this.decodingAudio.size) ? 'LOADING YOUR MUSIC…' : 'NO MUSIC: ADD SOME IN DANCER LAB';
+        if (this._saidNoMusic !== say) this.showFeedback(say, 0xffaa00);      // each once: first that it loads, then (if nothing could be played) that there is none
+        this._saidNoMusic = say;
         this._waitForMusic?.remove();
         this._waitForMusic = this.time.delayedCall(1000, () => this.playRandomTrack());
         return;

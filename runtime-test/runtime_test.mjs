@@ -609,6 +609,31 @@ if (want('G')) {
   });
   T('G2', 'WCAG 2.3.1: 8 rapid red camera flashes → ≤3 shown (rest dropped), red lightened below the saturated-red ratio; REDUCED MOTION blocks flash + shake', g2.burst.shown <= 3 && g2.burst.dropped >= 5 && g2.burst.running && g2.colour[1] > 0 && g2.colour[0] / (g2.colour[0] + g2.colour[1] + g2.colour[2]) < 0.8 && g2.reduced.flashDropped === 1 && g2.reduced.shakeSkipped === 1 && !g2.reduced.shaking, JSON.stringify(g2));
 
+  // G2b — v2.4: the lights on the beat and the lanes keep to three a second as well, in the real GameScene
+  const g2b = await page.evaluate(() => {
+    const s = window.__game.scene.getScene('GameScene'), stage = s.stage, reg = window.__game.registry, real = { bpm: s.rhythmSystem.bpm, sub: s.subdivide };
+    const answered = (bpm, sub = 1) => { s.rhythmSystem.bpm = bpm; s.subdivide = sub; const lights = stage.pulses, steps = stage.beats; for (let i = 0; i < 12; i++) s._stageBeat(); return (stage.pulses - lights) * 100 + (stage.beats - steps); };
+    const beats = { at120: answered(120), at179: answered(179), at180: answered(180), at300: answered(300), at300double: answered(300, 2) };
+    s.rhythmSystem.bpm = real.bpm; s.subdivide = real.sub;
+    const things = () => s.children.list.length, was = reg.get('reducedMotion');
+    reg.set('reducedMotion', true); let n = things(); s.juice.onBeat(); const calmBorder = things() - n;
+    reg.set('reducedMotion', false); n = things(); s.juice.onBeat(); const border = things() - n; reg.set('reducedMotion', was);
+    for (const l of stage.lanes) { l.flash = 0; l.bright = false; l.pop = 0; }
+    for (let i = 0; i < 12; i++) stage.flashLane(i % 3);
+    return { beats, calmBorder, border, lit: stage.lanes.filter(l => l.bright).length, popped: stage.lanes.filter(l => l.pop === 1).length, answering: stage.lanes.filter(l => l.flash === 1).length };
+  });
+  T('G2b', 'of 12 beats the lights answer 12 up to 179 BPM and 6 from 180 (also at 300; in double time they follow the song), the dancers get all 12 (lights × 100 + steps); REDUCED MOTION: no border on the beat; twelve hits at once: every lane answers, at most two light up fully', g2b.beats.at120 === 1212 && g2b.beats.at179 === 1212 && g2b.beats.at180 === 612 && g2b.beats.at300 === 612 && g2b.beats.at300double === 1212 &&g2b.calmBorder === 0 && g2b.border === 1 && g2b.lit <= 2 && g2b.popped === 3 && g2b.answering === 3, JSON.stringify(g2b));
+
+  // G2c — v2.4: a page that goes out of sight pauses the run; coming back shows the pause menu, and it can be gone on with
+  const g2c = await page.evaluate(async () => {
+    const s = window.__game.scene.getScene('GameScene'), wait = (ms) => new Promise(r => setTimeout(r, ms));
+    const see = (hidden) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); document.dispatchEvent(new Event('visibilitychange')); };
+    const before = s.isPaused; see(true); const away = s.isPaused; see(false); const back = s.isPaused; delete document.hidden;
+    await wait(300); s.togglePause(); await wait(200);
+    return { before, away, back, resumed: !s.isPaused, running: s.rhythmSystem._running, hiddenNow: document.hidden };
+  });
+  T('G2c', 'the page goes out of sight: the run pauses itself and is still paused on coming back; then it goes on', g2c.before === false && g2c.away === true && g2c.back === true && g2c.resumed && g2c.running && g2c.hiddenNow === false, JSON.stringify(g2c));
+
   // G3 — a run is recorded (conductor clock), saved to the local board with its replay, and raced as a ghost next run
   await page.waitForTimeout(3500);                                   // markers pass unhit → MISS events
   const g3 = await page.evaluate(async () => {
@@ -641,11 +666,12 @@ if (want('G')) {
   await clickWorld(page, 512 + 270, 188); await page.waitForTimeout(250);        // GHOST RACE ▶
   await page.waitForTimeout(600);
   const g4b = await page.evaluate(() => { const s = window.__game.scene.getScene('SettingsScene'); const r = window.__game.registry; return { reduced: r.get('reducedMotion'), ghost: r.get('ghostMode'), values: s._rows.map(x => x.getter()) }; });
+  const g4s = await page.evaluate(async () => { const s = window.__game.scene.getScene('SettingsScene'); await s._keepUploads(); return s._videoStatus.text; });     // what a tap on STORAGE says
   await shot(page, '12-settings-page2');
   await page.waitForTimeout(500);
   await boot(page, true); await page.waitForTimeout(500);
   const g4c = await page.evaluate(() => { const r = window.__game.registry; return { reduced: r.get('reducedMotion'), ghost: r.get('ghostMode') }; });
-  T('G4', 'Settings MORE ▶ page: MOTION / GHOST RACE / VIDEO IN USE / STORAGE / ONLINE BOARD / CHARTS (v2.3); real clicks change values; they survive a reload', g4a.page === 2 && g4a.labels.join() === 'MOTION,GHOST RACE,VIDEO IN USE,STORAGE,ONLINE BOARD,CHARTS' && g4b.reduced === true && g4b.ghost === 'world' && g4b.values[4] === 'LOCAL ONLY' && !/CHECKING/.test(g4b.values[3]) && g4c.reduced === true && g4c.ghost === 'world', JSON.stringify({ g4a, g4b, g4c }));
+  T('G4', 'Settings MORE ▶ page: MOTION / GHOST RACE / VIDEO IN USE / STORAGE / ONLINE BOARD / CHARTS (v2.3); real clicks change values; they survive a reload; a tap on STORAGE says how much room is used', g4a.page === 2 && g4a.labels.join() === 'MOTION,GHOST RACE,VIDEO IN USE,STORAGE,ONLINE BOARD,CHARTS' && g4b.reduced === true && g4b.ghost === 'world' && g4b.values[4] === 'LOCAL ONLY' && !/CHECKING/.test(g4b.values[3]) && g4c.reduced === true && g4c.ghost === 'world' && /Used: [\d.]+ MB of about [\d.]+ (MB|GB)\./.test(g4s), JSON.stringify({ g4s, g4a, g4b, g4c }));
   await page.evaluate(() => { const r = window.__game.registry; r.set('reducedMotion', false); r.set('ghostMode', 'local'); });
 
   // G5 — video gallery: thumbnails, USE → GameScene uses that video, two-tap DELETE removes list entry + blob
@@ -1014,9 +1040,13 @@ if (want('U')) {
     const g = window.__game, r = g.registry, anims = r.get('customAnimations'), gif = Object.keys(anims)[0], still = r.get('customDancers').filter(k => k !== gif), size = (k) => { const s = g.textures.get(k).getSourceImage(); return s.width + 'x' + s.height; };
     const px = (k, x, y) => { const s = g.textures.get(k).getSourceImage(), c = Object.assign(document.createElement('canvas'), { width: s.width, height: s.height }), ctx = c.getContext('2d'); ctx.drawImage(s, 0, 0); return [...ctx.getImageData(x, y, 1, 1).data].map(v => (v > 127 ? 1 : 0)).join(''); };
     const f = anims[gif].frameKeys, a = g.anims.get(gif + '-anim');
-    return { dancers: r.get('customDancers').length, videos: r.get('customVideos').length, sizes: still.map(size), corner: px(still[1], 1, 1), ms: anims[gif].frameData.map(x => x.ms).join(), plays: a && a.frames.map(x => Math.round(a.msPerFrame + x.duration)).join(), pixels: [px(f[0], 7, 7), px(f[1], 7, 7), px(f[1], 12, 7), px(f[2], 7, 7), px(f[2], 25, 15)].join(' '), gif };
+    // the video's card says how long the video is, when the file says (a browser's own recording does not)
+    const texts = [], walk = (list) => { for (const o of list) { if (o.type === 'Text') texts.push(o.text); if (o.list) walk(o.list); } }; walk(g.scene.getScene('ImageUploadScene').children.list);
+    const secs = r.get('customVideos')[0].duration, told = Number.isFinite(secs) && secs >= 0.5, lengths = texts.filter(x => /^\d+:\d\d$/.test(x));
+    const length = { secs: told ? secs : String(secs), shown: lengths.join(), right: told ? lengths.length === 1 && lengths[0] === `${Math.floor(Math.round(secs) / 60)}:${String(Math.round(secs) % 60).padStart(2, '0')}` : lengths.length === 0 };
+    return { length, dancers: r.get('customDancers').length, videos: r.get('customVideos').length, sizes: still.map(size), corner: px(still[1], 1, 1), ms: anims[gif].frameData.map(x => x.ms).join(), plays: a && a.frames.map(x => Math.round(a.msPerFrame + x.duration)).join(), pixels: [px(f[0], 7, 7), px(f[1], 7, 7), px(f[1], 12, 7), px(f[2], 7, 7), px(f[2], 25, 15)].join(' '), gif };
   });
-  T('U1', 'pictures, GIF and video go in together; a broken picture and a text file stay out; a photo is shrunk, a small picture is not blown up, see-through stays see-through', u1.dancers === 3 && u1.videos === 1 && u1.sizes.join() === '1000x667,60x90' && u1.corner === '0000', JSON.stringify(u1));
+  T('U1', 'pictures, GIF and video go in together; a broken picture and a text file stay out; a photo is shrunk, a small picture is not blown up, see-through stays see-through; the video\'s card shows its length when the file tells it', u1.dancers === 3 && u1.videos === 1 && u1.sizes.join() === '1000x667,60x90' && u1.corner === '0000' && u1.length.right, JSON.stringify(u1));
   T('U2', 'a GIF that stores only changes comes out as whole pictures, each with its own time', u1.ms === '200,500,100' && u1.plays === '200,500,100' && u1.pixels === '1001 0101 1001 0101 0011', JSON.stringify([u1.ms, u1.plays, u1.pixels]));
   const badge = (role, video) => lab(([role, video]) => { const s = window.__game.scene.getScene('ImageUploadScene'), gifs = window.__game.registry.get('customAnimations') || {}, b = s._badges.find(b => b.role === role && (video ? b.value.startsWith('video:') : !!gifs[b.value])), m = b.bg.getWorldTransformMatrix(); return { x: m.tx, y: m.ty, value: b.value }; }, [role, video]);
   const you = await badge('playAs', false), rival = await badge('playAgainst', true); await clickWorld(page, you.x, you.y); await page.waitForTimeout(200); await clickWorld(page, rival.x, rival.y); await page.waitForTimeout(900);
@@ -1048,11 +1078,39 @@ if (want('U')) {
   const first = await addSong(300), second = await addSong(700);
   await boot(page, true); await waitFor(page, () => window.__game.scene.isActive('MenuScene'), 8000); const after = await songNow();
   T('U8', 'a song uploaded again under the same name replaces the old file, also after a reload', first.n === 1 && second.n === 1 && first.key === second.key && first.sum !== second.sum && first.stored && second.stored && after.key === second.key && after.sum === second.sum, JSON.stringify({ first, second, after }));
+  // U10/U11 — v2.4: a sound file the browser can not read. It used to be reported as added and then never played.
+  await startScene(page, 'ImageUploadScene'); await page.waitForTimeout(700);
+  const junk = Buffer.from(Array.from({ length: 3000 }, (_, i) => (i * 37 + 11) % 251)), labSays = () => lab(() => window.__game.scene.getScene('ImageUploadScene').activeFeedbacks.map(m => m.text).join(' | '));
+  await page.locator('input[type=file]').nth(1).setInputFiles([file('noise.mp3', 'audio/mpeg', junk)]); await page.waitForTimeout(900);
+  const refused = { ...(await songNow()), says: await labSays() };
+  await page.locator('input[type=file]').nth(1).setInputFiles([file('tune.wav', 'audio/wav', junk)]); await page.waitForTimeout(900);
+  const kept = { ...(await songNow()), plays: await lab((k) => window.__game.cache.audio.exists(k), second.key) };
+  await page.locator('input[type=file]').first().setInputFiles([file('hiss.ogg', 'audio/ogg', junk)]); await page.waitForTimeout(900);
+  const viaAll = { ...(await songNow()), says: await labSays() };
+  T('U10', 'a sound file the browser can not read is not added, by either button, and the Lab says why; the song of the same name stays as it was', refused.n === 1 && /noise\.mp3: this browser can not play this file/.test(refused.says) && !/ADDED/.test(refused.says) && kept.n === 1 && kept.key === second.key && kept.sum === second.sum && kept.plays && viaAll.n === 1 && /hiss\.ogg: this browser can not play this file/.test(viaAll.says) && !/ADDED/.test(viaAll.says), JSON.stringify({ refused, kept, viaAll }));
+  // one that is already stored (added by an older version): the Lab marks it and keeps it, a run leaves it out
+  await lab(() => { const r = window.__game.registry; r.set('customTracks', [...r.get('customTracks'), { key: 'custom-dead', title: 'Dead Air', artist: 'Custom Upload' }]); r.set('customAudioData', { ...r.get('customAudioData'), 'custom-dead': 'data:audio/mpeg;base64,' + btoa('not a song at all, not even nearly one') }); r.set('noFail', true); });
+  await startScene(page, 'ImageUploadScene'); await page.waitForTimeout(1100);
+  const marked = await lab(() => { const s = window.__game.scene.getScene('ImageUploadScene'), texts = []; const walk = (o) => { if (o.list) o.list.forEach(walk); else if (typeof o.text === 'string') texts.push(o.text); }; walk(s.musicGalleryContainer); return { dead: s._deadSongs.has('custom-dead'), shown: texts.filter(x => /can not play/.test(x)).length, kept: !!window.__game.registry.get('customAudioData')['custom-dead'], tracks: window.__game.registry.get('customTracks').length }; });
+  await startScene(page, 'GameScene'); await page.waitForTimeout(1300);
+  const u11 = await lab(async (goodKey) => {
+    const s = window.__game.scene.getScene('GameScene'), wait = (ms) => new Promise(r => setTimeout(r, ms)), said = [], real = s.showFeedback;
+    s.showFeedback = function (text, ...rest) { said.push(text); return real.call(this, text, ...rest); };
+    const state = { dead: s.deadSongs.has('custom-dead'), waiting: s.decodingAudio.size, listed: s.playlist.some(t => t.key === 'custom-dead'), good: s.playlist.some(t => t.key === goodKey) };
+    s.playSpecificTrack({ key: 'custom-dead', title: 'Dead Air', artist: 'x' }); await wait(2000);
+    const moved = { told: said.filter(x => /CAN NOT BE PLAYED/.test(x)).length, plays: s.currentTrackKey !== 'custom-dead' && !!s.currentTrack && s.currentTrack.isPlaying };
+    said.length = 0; s.decodingAudio.add('custom-slow'); s.playSpecificTrack({ key: 'custom-slow', title: 'Slow', artist: 'x' }); await wait(1400);
+    const loading = said.filter(x => /LOADING THE SONG/.test(x)).length; s.decodingAudio.delete('custom-slow'); await wait(2400);
+    s.showFeedback = real;
+    return { state, moved, loading, after: !!s.currentTrack && s.currentTrack.isPlaying };
+  }, second.key);
+  await lab(() => { const r = window.__game.registry, data = { ...r.get('customAudioData') }; delete data['custom-dead']; r.set('customTracks', r.get('customTracks').filter(t => t.key !== 'custom-dead')); r.set('customAudioData', data); r.set('noFail', false); });
+  T('U11', 'a stored song that can not be read: the Lab marks it and keeps the file; a run leaves it out of the playlist, says so once when it is asked for and plays another; a song still loading is announced once, not twice a second', marked.dead && marked.shown === 1 && marked.kept && marked.tracks === 2 && u11.state.dead && u11.state.waiting === 0 && !u11.state.listed && u11.state.good && u11.moved.told === 1 && u11.moved.plays && u11.loading === 1 && u11.after, JSON.stringify({ marked, u11 }));
   await startScene(page, 'ImageUploadScene'); await lab(async () => { const M = (await import('/MediaLibrary.js')).default; M.putBlob = async () => false; });
   await page.locator('input[type=file]').first().setInputFiles([file('ring.png', 'image/png', made.ring)]); await page.waitForTimeout(700);
   const said = await lab(() => window.__game.scene.getScene('ImageUploadScene').activeFeedbacks.map(m => m.text).join(' | ')), song3 = await addSong(500);
   T('U9', 'when the browser does not store an upload, the game says that it is only here until the page is closed', /ring\.png: here until you close the page/.test(said) && song3.stored === false, JSON.stringify({ said, song3 }));
-  const errs = page.log.errors.filter(e => !/Could not add broken\.png|Failed to load resource/.test(e)); T('U7', 'no errors on the way', errs.length === 0, errs.slice(0, 3).join(' | '));
+  const errs = page.log.errors.filter(e => !/Could not add (broken\.png|hiss\.ogg)|Failed to process (noise\.mp3|tune\.wav)|Failed to load resource/.test(e)); T('U7', 'no errors on the way', errs.length === 0, errs.slice(0, 3).join(' | '));
   await page.ctx.close();
 }
 

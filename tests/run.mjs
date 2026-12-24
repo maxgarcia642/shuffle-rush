@@ -203,6 +203,17 @@ console.log('── v2.2 SafetyFX (WCAG 2.3.1 flash budget, reduced motion) ─�
   reg.set('reducedMotion', true); now = 5000; cam.flash(200); cam.shake(100, 0.01);
   t('REDUCED MOTION: no flashes, no shakes', stats.flashesDropped === 4 && stats.shakesSkipped === 1 && calls.filter(c => c[0] === 'shake').length === 1);
   t('installing twice returns the same stats (no double patch)', FX.installCameraSafety({ cameras: { main: cam } }, registry) === stats);
+  // v2.4: the lights on the beat, and the lanes, keep to the same rule
+  t('beat lights: every beat below 180 BPM, every second beat from 180, fewer than three a second at any tempo a run reaches',
+    FX.beatStride(128) === 1 && FX.beatStride(179.9) === 1 && FX.beatStride(180) === 2 && FX.beatStride(192) === 2 && FX.beatStride(300) === 2 && FX.beatStride(0) === 1 && FX.beatStride(NaN) === 1
+    && Array.from({ length: 261 }, (_, i) => 40 + i).every(bpm => bpm / 60 / FX.beatStride(bpm) < 3));
+  const inAnySecond = (list) => Math.max(0, ...list.map(a => list.filter(b => b >= a && b <= a + 1000).length));
+  let at = 0; const alone = new FX.FlashLimiter({ now: () => at }), lanesOnly = [];
+  for (at = 0; at <= 5000; at += 50) if (alone.allow(1)) lanesOnly.push(at);
+  t('lanes alone: two light up in any second, however fast the hits come', inAnySecond(lanesOnly) === 2 && lanesOnly.length >= 8, JSON.stringify(lanesOnly));
+  const shared = new FX.FlashLimiter({ now: () => at }), lane = [], camera = [];
+  for (at = 0; at <= 5000; at += 50) { if (shared.allow(1)) lane.push(at); if (at % 400 === 0 && shared.allow()) camera.push(at); }
+  t('lanes and camera share one budget: three flashes in any second, and the camera still gets its turn', inAnySecond([...lane, ...camera].sort((a, b) => a - b)) <= 3 && inAnySecond(lane) <= 2 && camera.length >= 4 && lane.length >= 2, `lane=${lane} camera=${camera}`);
 }
 
 // ═══════════════ v2.3 ═══════════════
@@ -394,6 +405,13 @@ console.log('── v2.3 Charts (format, recorder, spawner) + calibration fix �
   const gs = fs.readFileSync(path.join(ROOT, 'GameScene.js'), 'utf8');
   t('calibration fix: beat anchors use the raw audio clock (the offset no longer cancels out)', /this\._lastBeatAtMs = info && typeof info\.atTime === 'number' \? info\.atTime \* 1000 : null;/.test(gs) && /Math\.abs\(this\._lastBeatAtMs - rawNow\) < 150/.test(gs) && !/info\.atTime \* 1000 - \(this\.rhythmSystem\.userLatencyMs/.test(gs));
   t('one marker factory for random beats and charts', (gs.match(/this\._spawnMarker\(/g) || []).length === 2 && /_spawnMarker\(laneIdx, selectedKey, targetTime, travelTime\) \{/.test(gs));
+}
+
+console.log('── settings: how much room the uploads have ──');
+{
+  const { storageRoom } = await import('../SettingsScene.js'), MB = 1048576, GB = 1073741824;
+  t('a tap on STORAGE says how much is used of what the browser allows, in MB or GB', storageRoom({ usage: 12.34 * MB, quota: 2.5 * GB }) === ' Used: 12.3 MB of about 2.5 GB.' && storageRoom({ usage: 0, quota: 300 * MB }) === ' Used: 0.0 MB of about 300 MB.', storageRoom({ usage: 12.34 * MB, quota: 2.5 * GB }) + '|' + storageRoom({ usage: 0, quota: 300 * MB }));
+  t('and says nothing about room when the browser does not tell', storageRoom({ usage: 5 * MB, quota: 0 }) === '' && storageRoom(null) === '' && storageRoom({}) === '');
 }
 
 console.log(`\nRESULT: ${pass} passed, ${fail} failed`);

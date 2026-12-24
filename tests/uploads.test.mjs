@@ -93,5 +93,33 @@ console.log('── thumbnails ──');
   game.registry.set('customVideos', []); textures.clear();
   t('a video deleted meanwhile leaves no thumbnail behind', await videoThumb(game, 'v1') === false && textures.size === 0);
   media.default.getBlob = real; delete globalThis.document;
+  const { clock } = await import('../Uploads.js');
+  t('a video card shows how long the video is; nothing when the file does not say', [14, 75, 59.6, 3599.6, 0.6].map(clock).join() === '0:14,1:15,1:00,60:00,0:01' && [Infinity, NaN, null, undefined, 0, 0.2, '12'].every(v => clock(v) === ''), [14, 75, 59.6, 3599.6, 0.6, Infinity, 0].map(clock).join());
+}
+
+console.log('── songs: only what the browser can play ──');
+{
+  // Phaser's decodeAudio() writes a failure to the console and nothing else: the Lab said ADDED for a file
+  // that would never play, and a run waited for it for good.
+  const { dataUrlBytes, decodeSong, ensureSong, CANT_PLAY } = await import('../Uploads.js'), { readFileSync } = await import('node:fs');
+  const wav = 'data:audio/wav;base64,' + Buffer.from([82, 73, 70, 70, 0, 255, 7]).toString('base64'), good = { duration: 3 }, sound = (decodeAudioData) => ({ context: { decodeAudioData } });
+  t('a kept song gives back its bytes', [...new Uint8Array(dataUrlBytes(wav))].join() === '82,73,70,70,0,255,7' && new Uint8Array(dataUrlBytes('data:text/plain,a%20b')).length === 3);
+  t('decoded, by callback (old Safari) or by promise: the sound', await decodeSong(sound((bytes, ok) => { setTimeout(() => ok(good), 1); }), wav) === good && await decodeSong(sound(() => Promise.resolve(good)), wav) === good);
+  t('a file the browser can not read: no sound, and nothing is thrown', await decodeSong(sound((bytes, ok, no) => { no(new Error('EncodingError')); }), wav) === null && await decodeSong(sound(() => Promise.reject(new Error('EncodingError'))), wav) === null && await decodeSong(sound(() => { throw new Error('boom'); }), wav) === null);
+  t('no Web Audio, no data, or a link in place of the data: no sound', await decodeSong({}, wav) === null && await decodeSong(null, wav) === null && await decodeSong(sound(() => Promise.resolve(good)), undefined) === null && await decodeSong(sound(() => Promise.resolve(good)), 'https://example.com/a.mp3') === null);
+  t('a decoder that never answers does not hold the Lab for good', await decodeSong(sound(() => new Promise(() => {})), wav, 20) === null);
+  t('callback and promise both answering count as one answer', await decodeSong(sound((bytes, ok) => { ok(good); return Promise.resolve({ duration: 9 }); }), wav) === good);
+  const cache = new Map(); let decoded = 0;
+  const game = (decodeAudioData, tracks) => ({ cache: { audio: { exists: (k) => cache.has(k), add: (k, b) => cache.set(k, b) } }, sound: sound(decodeAudioData), registry: registry({ customTracks: tracks, customAudioData: { s1: wav, s2: wav } }) });
+  const slow = () => { decoded++; return new Promise(r => setTimeout(() => r(good), 5)); };
+  const g = game(slow, [{ key: 's1' }]), a = ensureSong(g, 's1'), b = ensureSong(g, 's1');
+  t('a stored song is decoded once, however many scenes ask for it, and is then ready to play', a === b && await a === true && cache.get('s1') === good && decoded === 1 && await ensureSong(g, 's1') === true && decoded === 1);
+  cache.clear();
+  t('one that can not be read is reported as such, and nothing waits for it', await ensureSong(game(() => Promise.reject(new Error('EncodingError')), [{ key: 's1' }]), 's1') === false && !cache.has('s1'));
+  const gone = game(slow, [{ key: 's2' }]), waiting = ensureSong(gone, 's2'); gone.registry.set('customTracks', []);
+  t('a song deleted while it was being decoded leaves nothing behind', await waiting === false && !cache.has('s2'));
+  const run = readFileSync(new URL('../GameScene.js', import.meta.url), 'utf8'), labSource = readFileSync(new URL('../ImageUploadScene.js', import.meta.url), 'utf8');
+  t('neither the Lab nor a run leaves decoding to Phaser', !/sound\.decodeAudio\(/.test(run) && !/sound\.decodeAudio\(/.test(labSource) && /ensureSong\(this\.game, track\.key\)/.test(run) && /ensureSong\(this\.game, track\.key\)/.test(labSource));
+  t('the Lab adds a song only after the browser decoded it, and says why not', /async addCustomTrack\([^)]*\) \{[\s\S]{0,300}await decodeSong\(this\.sound, base64Data\);\s*if \(!sound\) throw new Error\(CANT_PLAY\)/.test(labSource) && /can not play/.test(CANT_PLAY));
 }
 console.log(`\nRESULT: ${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);

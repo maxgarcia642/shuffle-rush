@@ -175,7 +175,8 @@ export default class CreditsScene extends Phaser.Scene {
     );
     musicCreditsText.setOrigin(0.5);
     musicCreditsText.setLineSpacing(6);
-    const disclaimerText = 'The assets generated for this project were done so in good faith and inspiration from the frutiger metro era.';
+    // Second line: whose open-source code is in the game (the licences are in THIRD_PARTY_NOTICES.md and in the files).
+    const disclaimerText = 'The assets generated for this project were done so in good faith and inspiration from the frutiger metro era.\nOpen-source code: Phaser, ZzFX (Frank Force), phaser3-lightning-plugin (R. Davey, P. Sletvold).';
     const additionalCredits = this.add.text(
       width / 2,
       height * 0.83,

@@ -1,4 +1,4 @@
-# SHUFFLE RUSH v2.4.0 — Finishing pass (Claude, Dec 23, 2026: rhythm, stage, uploads, menu, phones)
+# SHUFFLE RUSH v2.4.0 — Finishing pass (Claude, Dec 23–24, 2026: rhythm, stage, uploads, menu, phones, then two reviews)
 
 v2.4.0 puts v2.3.0 on this repo's flat layout, keeps the safety fixes that only `main` had, and then works through what the game is meant to be: notes that are always on the beat, a show that moves with the song, and uploads you can play as or against. Each line names the check that proves it.
 
@@ -8,7 +8,7 @@ v2.4.0 puts v2.3.0 on this repo's flat layout, keeps the safety fixes that only 
 | Notes on the beat | Music, notes and beat share one tempo. A run that speeds up speeds up the song too (128 BPM up to 1.5×, then notes in double time). Every note lands on a beat, takes at least 0.6 s to fall, and stays on the beat after a slow frame. | `GameScene.js`, `Conductor.js` | `rhythm.test.mjs`, `game.test.mjs`, C16 |
 | Finding the beat | New detector: tempo and first beat right on 20 of 20 test songs (the old one: 12 of 20). Below 35% confidence the game offers TAP TEMPO, also in the pause menu, and remembers your answer per song. | `BeatDetector.js`, `TapTempo.js` | `rhythm.test.mjs`, C3 |
 | Presses count when you make them | The browser hands a press over with the next frame: 23–33 ms late at 60 frames a second, over 200 ms on a slow phone. The game now uses the time of the press itself. | `Conductor.js`, `GameScene.js`, `Calibration.js` | `game.test.mjs`, F5 |
-| The stage | Speakers, beams, halftone waves, a live equalizer, lightning in fever, confetti for a record, and dancers that move on the beat. About a fifth of v2.3's work per frame: 2.5 ms instead of 12. | `StageFX.js`, `StageArt.js`, `Dancer.js`, `Lightning.js`, `Callouts.js` | G6, G7, `stage.test.mjs` |
+| The stage | Speakers, beams, halftone waves, a live equalizer, lightning in fever, confetti for a record, and dancers that move on the beat. Less than a quarter of v2.3's work per frame: 1.8 ms instead of 8.1, measured in turn on a laptop with a graphics chip. | `StageFX.js`, `StageArt.js`, `Dancer.js`, `Lightning.js`, `Callouts.js` | G6, G7, `stage.test.mjs` |
 | Slow devices | Without WebGL, or after three seconds below 25 frames a second, the biggest lights go out and the notes stay smooth. | `Quality.js` | `stage.test.mjs`, C1–C16 (all on the Canvas renderer) |
 | Play as, play against | Any picture, GIF or video in the Dancer Lab can be YOU or RIVAL. GIFs move, videos loop, and a video can bring its own sound. Broken files get a plain message. | `ImageUploadScene.js`, `Uploads.js`, `GifFrames.js` | U1–U7, `uploads.test.mjs` |
 | Draw your own dancer | A 50×50 pixel editor with up to 12 frames, onion skin and live preview, and dancer packs to share as one file. | `PixelEditor.js`, `DancerPack.js` | U7, `uploads.test.mjs` |
@@ -17,11 +17,24 @@ v2.4.0 puts v2.3.0 on this repo's flat layout, keeps the safety fixes that only 
 | Phones | Three thumb pads under the stage when you hold the phone upright. | `TouchPads.js` | F6 |
 | Works without `assets/` | This repo leaves out the licensed songs and dancer art. A fresh clone now draws its own dancers and plays its own songs instead of a silent, empty stage. | `StandIns.js`, `DrawnDancer.js`, `Synth.js`, `Zzfx.js` | N1–N3 |
 | One bad frame | A frame that throws no longer stops the game for good. | `main.js` | N3 |
+| Flashes | The camera's flashes and the lanes' lights share one budget of three a second. From 180 BPM the lights on the beat answer every second beat, so the stage never pulses more than three times a second; the notes and the dancers keep every beat. REDUCED MOTION stills the border on the beat as well. | `SafetyFX.js`, `StageFX.js`, `Juice.js`, `GameScene.js` | `run.mjs`, `stage.test.mjs`, G2, G2b, N5 |
+| Leaving the page | A run pauses itself when the page goes out of sight, and waits in the pause menu. | `GameScene.js` | G2c |
+| Songs the browser can't play | A song is added once the browser has decoded it. A file it can't read is refused with a plain message. One that was stored earlier is marked in the Lab, kept, and left out of the playlist. | `Uploads.js`, `ImageUploadScene.js`, `GameScene.js` | `uploads.test.mjs`, U8, U10, U11 |
+| Online board, charts, packs | Runs that could not be sent wait and go once. A browser that stores nothing claims no rank. Names are counted the way the database counts them. Charts saved at the same moment are all kept. A very long GIF from an older pack is thinned out, not left out. | `LeaderboardService.js`, `Charts.js`, `DancerPack.js`, `ScoreRules.js` | `run.mjs`, `uploads.test.mjs`, G10, G11 |
+| Small things | A video's card shows its length. The empty Lab says that uploads stay in the browser. A tap on STORAGE says how much room is used. The credits name the open-source code. | `ImageUploadScene.js`, `SettingsScene.js`, `Uploads.js`, `CreditsScene.js` | U1, G4, `uploads.test.mjs`, `run.mjs` |
 
-New registry keys: `playAs`, `playAgainst` (which upload is YOU and RIVAL; empty by default) and `liteShow` (not saved). Every older key, scene key and asset path is unchanged. Scoring is unchanged too, so `ScoreRules.js` and the `submit-score` function don't need a redeploy.
+New registry keys: `playAs`, `playAgainst` (which upload is YOU and RIVAL; empty by default) and `liteShow` (not saved). Every older key, scene key and asset path is unchanged. Scoring is unchanged too. One rule in `ScoreRules.js` did change: a name is now cut after 16 whole letters, where it could cut a rare letter (one outside the usual alphabets) in half. The `submit-score` function on Supabase still has the old rule; deploy it again when convenient, nothing else depends on it.
 
 ## v2.4 — please do this once
-**Calibrate again** (Settings → MORE) if you calibrated in v2.3. The old offset contained about 30 ms of browser delay that the game now removes itself.
+**Calibrate again** (Settings → LATENCY) if you calibrated in v2.3. The old offset contained about 30 ms of browser delay that the game now removes itself.
+
+## v2.4 — installing on Rosebud
+The install list written for v2.3.0 names 30 scripts. v2.4.0 has 48, and with only those 30 the game does not start.
+- **Replace** the 30 scripts of the v2.3.0 list and `SHUFFLE_RUSH_V2_NOTES.md`.
+- **Add at the project root** (new in v2.4.0): `Callouts.js`, `Dancer.js`, `DancerPack.js`, `DrawnDancer.js`, `GifFrames.js`, `Lightning.js`, `MenuShow.js`, `PixelEditor.js`, `Quality.js`, `SafeStorage.js`, `StageArt.js`, `StageFX.js`, `StandIns.js`, `Synth.js`, `TapTempo.js`, `TouchPads.js`, `Uploads.js`, `Zzfx.js`.
+- **Keep** the live `index.html` (this version does not change it) and the whole `assets/` folder.
+- **Leave out** `tests/`, `runtime-test/`, `docs/`, `supabase/`, `tools/`, `node_modules/` and the other `.md` files.
+- The scripts loaded from a CDN are the same four as before: Phaser, supabase-js, gifuct-js and lz-string.
 
 ## v2.4 — open-source work used
 Lightning and ZzFX are used as code; the NET and FLOW backdrops follow ideas from Vanta and granim.js. Names, licences and links are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
@@ -32,17 +45,31 @@ Lightning and ZzFX are used as code; the NET and FLOW backdrops follow ideas fro
 3. **The Dancer Lab went blank now and then** when two thumbnails of the same video were made at once.
 4. **Made-up chimes clipped** (1.46 times full volume). They now stay below it.
 5. **Without a graphics chip a frame took 88 ms.** Now about 40.
+6. **The stage pulsed up to five times a second.** A run reaches 300 BPM, and rings, glow, border, bars and the camera's lean answered every beat. A lane also lit up fully on every hit, and those lights were not counted as flashes.
+7. **"TRACK ADDED" for a file that would never play.** Phaser only writes a failed decode to the console. A run then said LOADING THE SONG… twice a second, for good.
+8. **Coming back to a hidden page dropped you into the middle of the run.** It now pauses itself.
+9. **A song uploaded twice under one name** kept the old file after a reload.
+10. **The whole-run rhythm test failed one run in sixty.** It was the test: when two notes landed in one frame it measured the second after the first had changed the song's speed. It now measures first, throws the game's own dice from a seed, and plays 100 runs.
 
 ## v2.4 — how it was tested
-- `node tests/all.mjs` → **277 of 277** in seven suites.
-- `runtime-test/` → **79 of 79** in headless Chromium, with placeholder songs and dancers.
+- `node tests/all.mjs` → **321 of 321** in seven suites.
+- `runtime-test/` → **86 of 86** in headless Chromium, with placeholder songs and dancers.
+- `tests/supabase_adapter.test.mjs` → **23 of 23**: the real supabase-js client against a stand-in for Supabase that runs the real `submit-score` code.
+- Whole runs on the beat: 100 runs of 4 minutes with the game's own dice thrown from a seed, up to 300 BPM. The worst note was 0.00 ms off the beat.
+- Work per frame, this version and v2.3 measured in turn: 1.8 ms and 8.1 ms.
 - By eye: every screen on desktop and phone size, nine themes, seven backdrops.
 
 ## v2.4 — honest limits
 - **Not tried on a real phone, or in Safari or Firefox.** Touch was tested with an emulated phone in Chromium.
 - **Not tried with the real songs and dancer art,** which aren't in this repo. The new detector has only heard made-up songs.
 - **The iPhone's ringer switch** may still mute the game in Safari.
-- **Not re-run for this version:** the SQL, Deno and supabase-js suites. Their code didn't change.
+- **The flash rule is a count, not a measurement.** The game counts its own flashes, lane lights and pulses on the beat and keeps them under three a second. The picture was not run through a photosensitivity analyser, and a video or GIF you upload can still flash as it likes.
+- **Two findings on the online board are open,** because they need a change in the database and a new deploy. The function counts a player's runs of the last minute and stores the new run in two steps, so two runs sent at the same instant can both get past the limit of five. And a run whose answer is lost on the way is sent again and can be stored twice.
+- **The credits name the open-source code, not each licensed song.** That list has to come from whoever holds the licences.
+- **A video is copied to the stage on a timer,** whether or not it has a new frame. Asking the browser for each new frame (`requestVideoFrameCallback`) would save a little work. It was left out because it could not be tried in Safari here.
+- **A file's type is taken from what the browser says and from its name,** and the content then has to decode. A file with neither is refused with a message; its content is not looked at to guess.
+- **Multiplayer means ghost races:** your own best run, or the world's number one. Nothing is played live against another person.
+- **Not re-run for this version:** the SQL and Deno suites. The SQL changed in its comments only, and the function's own code passes its 22 checks under Node.
 
 ---
 

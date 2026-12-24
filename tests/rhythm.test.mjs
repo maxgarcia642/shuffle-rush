@@ -84,13 +84,15 @@ console.log('── whole runs on a virtual clock: does each note land on the so
   console.log = log;
   // stands in for every Phaser object: any property, any call, answers with itself
   const any = new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => 0 : k === 'then' ? undefined : any), apply: () => any, set: () => true });
-  const real = { setTimeout: globalThis.setTimeout, setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval, clearTimeout: globalThis.clearTimeout };
+  const real = { setTimeout: globalThis.setTimeout, setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval, clearTimeout: globalThis.clearTimeout }, dice = Math.random;
 
-  function run({ bpm, offset, seed, mobile, minutes = 4 }) {
+  /** seed: what the test does to the run (tempo steps, fever, pauses). game: the dice the game itself throws (which lane, which note). */
+  function run({ bpm, offset, seed, mobile, minutes = 4 }, game = 1) {
     const r = rng(seed); let now = 0, id = 0; const jobs = [];
     const at = (ms, fn, every = 0) => { jobs.push({ at: now + Math.max(0, ms), fn, every, id: ++id }); return id; };
     const drop = (x) => { const i = jobs.findIndex(j => j.id === x); if (i >= 0) jobs.splice(i, 1); };
     Object.assign(globalThis, { setTimeout: (fn, ms) => at(ms || 0, fn), setInterval: (fn, ms) => at(ms, fn, ms), clearTimeout: drop, clearInterval: drop });
+    Math.random = rng(seed * 1000 + game);                 // the game's dice too: a run that fails can be played again
     try {
       const ctx = { state: 'running', get currentTime() { return now / 1000; } };
       const track = {
@@ -115,13 +117,20 @@ console.log('── whole runs on a virtual clock: does each note land on the so
         jobs.sort((a, b) => a.at - b.at || a.id - b.id);
         if (jobs.length && jobs[0].at <= next) { const j = jobs.shift(); now = Math.max(now, j.at); if (j.every) { j.at = now + j.every; jobs.push(j); } j.fn(); continue; }
         now = next; next += 1000 / 60;
-        for (const m of [...s.beatMarkers]) {
-          if (now < m.targetTime) continue;
-          s.beatMarkers.splice(s.beatMarkers.indexOf(m), 1); notes++; shortest = Math.min(shortest, m.fall);
-          if (now - m.targetTime > 40) continue;                         // sat out a pause: judged before it
+        // All notes of a frame are measured before any of them changes the speed of the song. Measured one by
+        // one, the second of two notes in a frame was asked where the song was at the speed the first had just
+        // set, and came out up to 5 ms "off the beat" it had landed on: one run in sixty failed for that.
+        const landed = s.beatMarkers.filter(m => now >= m.targetTime);
+        for (const m of landed) {
+          s.beatMarkers.splice(s.beatMarkers.indexOf(m), 1); m.n = ++notes; shortest = Math.min(shortest, m.fall);
+          m.late = now - m.targetTime > 40;                              // sat out a pause: judged before it
+          if (m.late) continue;
           const pos = track.seek - (now - m.targetTime) / 1000 * track.rate, step = 60 / bpm / m.perBeat, off = mod(pos - offset, step);
           worst = Math.max(worst, Math.min(off, step - off) / track.rate * 1000);
-          if (notes % 9 === 0) { const before = s.rhythmSystem.bpm, p0 = s.beatMarkers.map(x => M.markerProgress(x.targetTime, now, x.travelTime)); s._raiseTempo(); defeats++; s.beatMarkers.forEach((x, i) => { jump = Math.max(jump, Math.abs(M.markerProgress(x.targetTime, now, x.travelTime) - p0[i])); }); seen = Math.max(seen, s.rhythmSystem.bpm - before); }
+        }
+        for (const m of landed) {
+          if (m.late) continue;
+          if (m.n % 9 === 0) { const before = s.rhythmSystem.bpm, p0 = s.beatMarkers.map(x => M.markerProgress(x.targetTime, now, x.travelTime)); s._raiseTempo(); defeats++; s.beatMarkers.forEach((x, i) => { jump = Math.max(jump, Math.abs(M.markerProgress(x.targetTime, now, x.travelTime) - p0[i])); }); seen = Math.max(seen, s.rhythmSystem.bpm - before); }
           if (r() < 0.06) { s.feverMode = !s.feverMode; s._applyTempo(); fever++; }
           if (r() < 0.05) s.slow = s.slow === 1 ? 1.25 : 1;
         }
@@ -130,12 +139,14 @@ console.log('── whole runs on a virtual clock: does each note land on the so
       }
       s.rhythmSystem.destroy();
       return { notes, worst, shortest, defeats, fever, pauses, top, speeds: speeds.size, jump };
-    } finally { Object.assign(globalThis, real); console.log = log; }
+    } finally { Object.assign(globalThis, real); Math.random = dice; console.log = log; }
   }
+  const GAMES = 25, sum = (list, key) => list.reduce((a, x) => a + x[key], 0), most = (list, key) => Math.max(...list.map(x => x[key]));
   for (const spec of [{ bpm: 128, offset: 0.25, seed: 3 }, { bpm: 125.4, offset: 0.1, seed: 4, mobile: true }, { bpm: 96.7, offset: 0.4, seed: 5 }, { bpm: 174, offset: 0.2, seed: 6, mobile: true }]) {
-    const x = run(spec);
-    t(`${spec.bpm} BPM${spec.mobile ? ' on a phone' : ''}: ${x.notes} notes through ${x.defeats} tempo steps, ${x.fever} fever changes, ${x.pauses} pauses and ${x.speeds} music speeds, up to ${Math.round(x.top)} BPM: worst note ${x.worst.toFixed(2)} ms off the beat`,
-      x.notes > 150 && x.worst < 2 && x.top > spec.bpm * 1.4 && x.speeds > 3 && x.jump < 1e-6 && x.shortest >= 600, JSON.stringify(x));
+    const runs = Array.from({ length: GAMES }, (_, i) => ({ game: i + 1, ...run(spec, i + 1) }));
+    const bad = runs.filter(x => !(x.notes > 150 && x.worst < 2 && x.top > spec.bpm * 1.4 && x.speeds > 3 && x.jump < 1e-6 && x.shortest >= 600));
+    t(`${spec.bpm} BPM${spec.mobile ? ' on a phone' : ''}, ${GAMES} runs of 4 minutes: ${sum(runs, 'notes')} notes through ${sum(runs, 'defeats')} tempo steps, ${sum(runs, 'fever')} fever changes and ${sum(runs, 'pauses')} pauses, up to ${Math.round(most(runs, 'top'))} BPM: worst note ${most(runs, 'worst').toFixed(2)} ms off the beat`,
+      bad.length === 0, JSON.stringify(bad.slice(0, 2)));
   }
 }
 

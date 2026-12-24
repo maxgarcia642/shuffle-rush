@@ -72,7 +72,7 @@ export default class PixelEditor {
     this.book = new PixelBook(); this.colour = 0x000000; this.tool = 'brush'; this.speed = 1; this.last = null; this.clock = 0; this.shown = -1;
     const { width: w, height: h } = scene.scale, cell = this.cell = 8, side = GRID * cell, add = scene.add;
     this.left = Math.round(w / 2 - side / 2); this.top = 92;
-    this.box = add.container(0, 0).setDepth(5000);
+    this.box = add.container(0, 0).setDepth(12000);      // above the whole page behind, its CLEAR ALL button (10001) too: that one showed through, and a click reached it
     const put = (o) => { this.box.add(o); return o; };
     put(add.rectangle(w / 2, h / 2, w, h, 0x000000, 0.86).setInteractive());
     put(GlassUI.panel(scene, w / 2, h / 2, 880, 716, { alpha: 0.95 }));

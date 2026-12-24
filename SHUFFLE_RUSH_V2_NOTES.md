@@ -50,6 +50,7 @@ Lightning and ZzFX are used as code; the NET and FLOW backdrops follow ideas fro
 8. **Coming back to a hidden page dropped you into the middle of the run.** It now pauses itself.
 9. **A song uploaded twice under one name** kept the old file after a reload.
 10. **The whole-run rhythm test failed one run in sixty.** It was the test: when two notes landed in one frame it measured the second after the first had changed the song's speed. It now measures first, throws the game's own dice from a seed, and plays 100 runs.
+11. **The Lab's CLEAR ALL button showed through the drawing window,** and a click there reached it. The window now covers the whole page.
 
 ## v2.4 — how it was tested
 - `node tests/all.mjs` → **321 of 321** in seven suites.

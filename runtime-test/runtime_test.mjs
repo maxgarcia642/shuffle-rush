@@ -42,8 +42,10 @@ const url = (canvas) => base + 'index.html' + (canvas ? '?forceCanvas=1' : '');
 // ── harness ─────────────────────────────────────────────────────────────────
 const results = [];
 const S = (id, name, reason) => { results.push({ id, name, ok: null, evidence: String(reason).slice(0, 240) }); console.log(`SKIP  ${id} ${name} — ${reason}`); };
-// ONLY=G,H,G10 node runtime_test.mjs app → run just those groups (A also covers B). Full evidence goes to results.json.
-const ONLY = process.env.ONLY ? new Set(process.env.ONLY.split(',').map(x => x.trim())) : null;
+// ONLY=G,H,G10 node runtime_test.mjs app → run just those groups (B is part of A, G11 of G10). Full evidence goes to results.json.
+const GROUPS = ['A', 'C', 'D', 'E', 'F', 'G', 'G10', 'H', 'U', 'N'];
+const ONLY = process.env.ONLY ? new Set(process.env.ONLY.toUpperCase().split(',').map(x => x.trim()).filter(Boolean).map(x => ({ B: 'A', G11: 'G10' })[x] || x)) : null;
+if (ONLY && (!ONLY.size || [...ONLY].some(g => !GROUPS.includes(g)))) { console.error(`ONLY=${process.env.ONLY}: the groups are ${GROUPS.join(', ')}`); process.exit(2); }   // it used to run nothing and pass
 const want = (g) => !ONLY || ONLY.has(g);
 const T = (id, name, ok, evidence = '') => { results.push({ id, name, ok: !!ok, evidence: String(evidence).slice(0, 1500) }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${id} ${name}${evidence ? ' — ' + String(evidence).slice(0, 170) : ''}`); };
 // Two launches: the GL flags give WebGL (SwiftShader) for the real-look screenshots but route even
@@ -1002,7 +1004,7 @@ if (want('U')) {
   const lab = (fn, arg) => page.evaluate(fn, arg), clip = await recordClip(page);
   const made = await page.evaluate(async () => {
     const png = async (w, h, type, draw) => { const c = Object.assign(document.createElement('canvas'), { width: w, height: h }); draw(c.getContext('2d')); return c.toDataURL(type).split(',')[1]; };
-    return { photo: await png(3000, 2000, 'image/jpeg', (g) => { g.fillStyle = '#ff8800'; g.fillRect(0, 0, 3000, 2000); }), dot: await png(60, 90, 'image/png', (g) => { g.fillStyle = '#00ff66'; g.beginPath(); g.arc(30, 45, 28, 0, 7); g.fill(); }) };
+    return { photo: await png(3000, 2000, 'image/jpeg', (g) => { g.fillStyle = '#ff8800'; g.fillRect(0, 0, 3000, 2000); }), dot: await png(60, 90, 'image/png', (g) => { g.fillStyle = '#00ff66'; g.beginPath(); g.arc(30, 45, 28, 0, 7); g.fill(); }), ring: await png(50, 50, 'image/png', (g) => { g.strokeStyle = '#ff00aa'; g.lineWidth = 8; g.strokeRect(8, 8, 34, 34); }) };
   });
   const file = (name, mimeType, data) => ({ name, mimeType, buffer: Buffer.isBuffer(data) ? data : Buffer.from(data, 'base64') });
   await startScene(page, 'ImageUploadScene');
@@ -1032,12 +1034,24 @@ if (want('U')) {
   T('U5', 'deleting a GIF frees its frames, its animation, its data and the YOU choice', u5.textures === 0 && !u5.anim && u5.you === null && !u5.data, JSON.stringify(u5));
   await lab(() => { window.__game.scene.getScene('ImageUploadScene').openPixelArtEditor(); }); await page.waitForTimeout(500);
   const grid = await lab(() => { const e = window.__game.scene.getScene('ImageUploadScene')._editor; return { left: e.left, top: e.top, cell: e.cell }; });
+  await page.mouse.click(512 - 110, 700); await page.waitForTimeout(250);
+  const empty = await lab(() => { const e = window.__game.scene.getScene('ImageUploadScene')._editor; return { open: !!e, says: e && e.note.text, inside: !!e && e.box.list.includes(e.note) }; });
   const stroke = async (...pts) => { for (const [i, [x, y]] of pts.entries()) { await page.mouse.move(grid.left + (x + 0.5) * grid.cell, grid.top + (y + 0.5) * grid.cell, { steps: i ? 5 : 1 }); if (!i) await page.mouse.down(); await page.waitForTimeout(40); } await page.mouse.up(); await page.waitForTimeout(60); };
   await stroke([20, 10], [30, 10], [30, 20], [20, 20], [20, 10]); await lab(() => { const e = window.__game.scene.getScene('ImageUploadScene')._editor; e.book.addFrame(); e._draw(); }); await stroke([25, 24], [35, 16]); await shot(page, '32-drawing');
   const u6 = await lab(() => { const e = window.__game.scene.getScene('ImageUploadScene')._editor, n = () => e.book.frames.map(f => f.reduce((c, v) => c + (v !== -1), 0)).join(), a = n(); e.book.undo(); const b = n(); e.book.redo(); return { a, b, c: n() }; });
   await page.mouse.click(512 - 110, 700); await page.waitForTimeout(1200);
   const drawn = await lab(() => { const a = window.__game.registry.get('customAnimations'), k = Object.keys(a)[0]; return { n: Object.keys(a).length, frames: k && a[k].frameKeys.length, open: !!window.__game.scene.getScene('ImageUploadScene')._editor }; });
-  T('U6', 'drawing: a stroke draws, UNDO takes back exactly one, REDO brings it back, two frames are saved as an animation', u6.a !== u6.b && u6.a === u6.c && drawn.n === 1 && drawn.frames === 2 && !drawn.open, JSON.stringify({ u6, drawn }));
+  T('U6', 'drawing: SAVE on an empty page says so inside the window; a stroke draws, UNDO takes back exactly one, REDO brings it back, two frames are saved as an animation', empty.open && empty.says === 'DRAW SOMETHING FIRST' && empty.inside && u6.a !== u6.b && u6.a === u6.c && drawn.n === 1 && drawn.frames === 2 && !drawn.open, JSON.stringify({ empty, u6, drawn }));
+  const tune = (hz) => { const n = 4000, b = Buffer.alloc(44 + n); b.write('RIFF', 0); b.writeUInt32LE(36 + n, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(8000, 24); b.writeUInt32LE(8000, 28); b.writeUInt16LE(1, 32); b.writeUInt16LE(8, 34); b.write('data', 36); b.writeUInt32LE(n, 40); for (let i = 0; i < n; i++) b[44 + i] = 128 + Math.round(90 * Math.sin(2 * Math.PI * hz * i / 8000)); return b; };
+  const songNow = () => lab(() => { const r = window.__game.registry, k = r.get('customTracks')[0]?.key, sound = r.get('customAudioData')[k] || ''; return { n: r.get('customTracks').length, key: k, sum: [...sound].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7) }; });
+  const addSong = async (hz) => { await page.locator('input[type=file]').nth(1).setInputFiles([file('tune.wav', 'audio/wav', tune(hz))]); await page.waitForTimeout(900); const s = await songNow(); return { ...s, stored: await lab((k) => window.__game.trackStored(k), s.key) }; };
+  const first = await addSong(300), second = await addSong(700);
+  await boot(page, true); await waitFor(page, () => window.__game.scene.isActive('MenuScene'), 8000); const after = await songNow();
+  T('U8', 'a song uploaded again under the same name replaces the old file, also after a reload', first.n === 1 && second.n === 1 && first.key === second.key && first.sum !== second.sum && first.stored && second.stored && after.key === second.key && after.sum === second.sum, JSON.stringify({ first, second, after }));
+  await startScene(page, 'ImageUploadScene'); await lab(async () => { const M = (await import('/MediaLibrary.js')).default; M.putBlob = async () => false; });
+  await page.locator('input[type=file]').first().setInputFiles([file('ring.png', 'image/png', made.ring)]); await page.waitForTimeout(700);
+  const said = await lab(() => window.__game.scene.getScene('ImageUploadScene').activeFeedbacks.map(m => m.text).join(' | ')), song3 = await addSong(500);
+  T('U9', 'when the browser does not store an upload, the game says that it is only here until the page is closed', /ring\.png: here until you close the page/.test(said) && song3.stored === false, JSON.stringify({ said, song3 }));
   const errs = page.log.errors.filter(e => !/Could not add broken\.png|Failed to load resource/.test(e)); T('U7', 'no errors on the way', errs.length === 0, errs.slice(0, 3).join(' | '));
   await page.ctx.close();
 }
@@ -1061,6 +1075,20 @@ if (want('N')) {
     await startScene(page, 'GameScene'); await page.waitForTimeout(350); looks.push(await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return s.backdrop.kind + (s.sys.isActive() ? '' : ' (not running)'); }));
   }
   T('N4', 'every theme and every backdrop starts without an error', new Set(looks).size >= 7 && !looks.some(l => /not running/.test(l)) && real().length === e0, looks.join() + ' ' + real().slice(e0, e0 + 2).join(' | '));
+  await page.evaluate(() => { window.__game.registry.set('reducedMotion', true); window.__game.registry.set('particleDensity', 1); }); await startScene(page, 'GameScene'); await page.waitForTimeout(500);
+  const n5 = await page.evaluate(async () => {
+    const g = window.__game.scene.getScene('GameScene').stage, first = new Map(), moved = new Set(); let rings = 0; const beats = g.beats; g.confetti(512, 300, 30);
+    const things = () => [...g.dots.map(d => ['dot', d.bob]), ...g.speakers.map(o => ['speaker', o]), ...['shapes', 'beams', 'sparkles', 'records', 'bits'].flatMap(k => g[k].map(o => [k, o.img])), ...g.bars.map(o => ['bar', o]), ...g.lanes.map(o => ['target', o.target])];
+    for (let i = 0; i < 45; i++) {
+      if (i % 10 === 3) { g.shockwave(300, 300, 0xffffff); g.flashLane(1); g.bolt(0, 0, 100, 100, 0xffffff); }
+      await new Promise(r => setTimeout(r, 35));
+      for (const [name, o] of things()) { const now = [o.x, o.y, o.scaleX ?? 1, o.scaleY ?? 1, o.rotation ?? 0].map(v => Math.round(v * 1000)).join(); if (!first.has(o)) first.set(o, now); else if (first.get(o) !== now) moved.add(name); }
+      for (const r of g.rings) if (r.t > 0 && r.t < r.dur) { rings++; if (r.from !== r.to) moved.add('ring'); }
+      if (g.bolts.length) moved.add('bolt'); if (g.stars.length) moved.add('star');
+    }
+    return { moved: [...moved], things: first.size, rings, beats: g.beats - beats };
+  });
+  T('N5', 'REDUCED MOTION: over several beats and hits nothing on the stage moves, turns or grows; it only changes colour and fades', n5.moved.length === 0 && n5.things > 500 && n5.rings > 0 && n5.beats >= 1, JSON.stringify(n5));
   await page.ctx.close();
 }
 
@@ -1070,4 +1098,4 @@ const md = [`# Shuffle Rush v2.4 — real-browser runtime test (headless Chromiu
 fs.writeFileSync(path.join(OUT, 'RUNTIME_REPORT.md'), md.join('\n'));
 fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify(results, null, 2));
 console.log(`\n${passed}/${total} PASS, ${skipped} skipped → ${OUT}/RUNTIME_REPORT.md`);
-process.exit(passed === total ? 0 : 1);
+process.exit(total && passed === total ? 0 : 1);

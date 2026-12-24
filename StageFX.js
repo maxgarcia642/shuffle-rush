@@ -12,7 +12,8 @@ import { liteShow } from './Quality.js';
  *
  * PARTICLES in Settings: FULL = everything · LOW = wider dots, half the sparkles · OFF = still dots, no
  * sparkles, no rings on the beat.
- * REDUCED MOTION: colours and gentle fades only — nothing jumps, ripples or zooms.
+ * REDUCED MOTION (calm): colours and gentle fades only — whatever stands on the stage stays where it is, at
+ * its size. Only the notes move, since they are the game.
  */
 const EQ_BARS = 20;
 /** Colours change on the beat, but never faster than this: three changes a second at most (WCAG 2.3.1). */
@@ -106,12 +107,13 @@ export default class StageFX {
       const img = this._img('beat-circle', 0, 0, -1).setTint(pick([ThemeManager.current.glow, ThemeManager.current.beam]));
       return { img, x: rnd(50, this.w - 50), y: rnd(50, this.h - 50), ax: rnd(-50, 50), ay: rnd(-80, 80), size: rnd(24, 56) / img.width, alpha: rnd(0.1, 0.25), speed: rnd(0.4, 0.62), turn: TAU / rnd(10, 18), phase: rnd(0, TAU) };
     });
-    this.stars = Array.from({ length: n ? (n >= 50 ? 8 : 4) : 0 }, () => ({ img: this._img('sr-streak', 0, 0, -1, { alpha: 0, origin: [1, 0.5] }), wait: rnd(0, 3), t: 0, dur: 1 }));
+    this.stars = Array.from({ length: n && !this.calm ? (n >= 50 ? 8 : 4) : 0 }, () => ({ img: this._img('sr-streak', 0, 0, -1, { alpha: 0, origin: [1, 0.5] }), wait: rnd(0, 3), t: 0, dur: 1 }));
   }
   /** Rings that grow and fade, used again and again: the pulse on every beat, and one for each hit. */
   _rings() { this.rings = Array.from({ length: 18 }, () => ({ img: this._img('sr-ring', 0, 0, -1).setVisible(false), t: 1, dur: 1 })); }
   ring(x, y, { from = 0, to = 400, ms = 800, colour = 0xffffff, alpha = 0.7, wait = 0, depth = -1 } = {}) {
     const r = this.rings.reduce((a, b) => (b.t / b.dur > a.t / a.dur ? b : a));       // the one closest to done
+    if (this.calm) from = to = from + (to - from) * 0.45;                             // shows up at one size, and fades
     Object.assign(r, { t: -wait / 1000, dur: ms / 1000, from, to, alpha });
     r.img.setPosition(x, y).setTint(colour).setDepth(depth).setVisible(false);
   }
@@ -129,13 +131,15 @@ export default class StageFX {
   confetti(x, y, n = 90) {
     const s = this.scene, colours = [0xff0066, 0x00ffff, 0xffff00, 0xff00ff, 0x00ff00, 0xff9900];
     for (let i = 0; i < (this.calm ? n / 3 : n); i++) {
-      const a = rnd(0, TAU), v = rnd(200, 620);
-      this.bits.push({ img: s.add.rectangle(x + rnd(-160, 160), y, rnd(8, 15), rnd(6, 12), pick(colours)).setDepth(1100), vx: Math.cos(a) * v, vy: Math.sin(a) * v * 0.7 - 160, spin: rnd(-9, 9), sway: rnd(0, TAU), t: 0, life: rnd(2.4, 3.4) });
+      const a = rnd(0, TAU), v = this.calm ? 0 : rnd(200, 620);
+      const at = this.calm ? [rnd(0, this.w), rnd(this.h * 0.1, this.h * 0.7)] : [x + rnd(-160, 160), y];
+      this.bits.push({ img: s.add.rectangle(at[0], at[1], rnd(8, 15), rnd(6, 12), pick(colours)).setDepth(1100), vx: Math.cos(a) * v, vy: Math.sin(a) * v * 0.7 - 160, spin: rnd(-9, 9), sway: rnd(0, TAU), t: 0, life: rnd(2.4, 3.4) });
     }
   }
   _moveBits(dt) {
     this.bits = this.bits.filter(b => {
       b.t += dt; if (b.t >= b.life) { b.img.destroy(); return false; }
+      if (this.calm) { b.img.alpha = Math.min(1, b.t * 3, (b.life - b.t) * 2); return true; }
       b.vx *= 1 - 1.4 * dt; b.vy = Math.min(260, b.vy + 520 * dt);                                    // paper: soon falls at a steady speed
       b.img.x += (b.vx + 40 * Math.sin(b.t * 5 + b.sway)) * dt; b.img.y += b.vy * dt; b.img.rotation += b.spin * dt;
       b.img.scaleY = Math.cos(b.t * 7 + b.sway); b.img.alpha = Math.min(1, (b.life - b.t) * 2);
@@ -222,8 +226,8 @@ export default class StageFX {
     const step = Math.floor(this.time * 10), paint = step !== this._painted; this._painted = step;
     this.bars.forEach((bar, i) => {
       const want = live ? live[i] : kick * (0.3 + 0.6 * Math.abs(Math.sin(i * 12.99 + this.beats * 78.2)));
-      bar.level = want > bar.level ? bar.level + (want - bar.level) * 0.6 : Math.max(want, bar.level - dt * 1.7);      // up fast, down slowly
-      bar.scaleY = 0.2 + bar.level * 3.3;
+      bar.level = want > bar.level ? bar.level + (want - bar.level) * (this.calm ? 0.1 : 0.6) : Math.max(want, bar.level - dt * (this.calm ? 0.6 : 1.7));      // up fast, down slowly
+      bar.scaleY = this.calm ? 1 : 0.2 + bar.level * 3.3;
       const alpha = 0.12 + bar.level * 0.26;
       if (paint) bar.setFillStyle(neonRush ? Phaser.Display.Color.HSVToRGB((this.time * 0.14 + i / 36) % 1, 1, 1).color : pal[(i + Math.floor(this.time * 2.5)) % pal.length], alpha);
       else bar.fillAlpha = alpha;
@@ -240,7 +244,7 @@ export default class StageFX {
     for (const d of this.dots) {
       const off = (d.far - front) / 80, wave = off > -2.6 && off < 2.6 ? Math.exp(-off * off) * strength : 0;
       if (!calm) { d.bob.x = d.x + d.ux * wave * 11; d.bob.y = d.y + d.uy * wave * 11; }
-      d.bob.alpha = 0.3 + 0.13 * sin(t * d.speed + d.phase) + 0.55 * wave;
+      d.bob.alpha = 0.3 + 0.13 * sin(t * d.speed + d.phase) + (calm ? 0.12 * kick : 0.55 * wave);
     }
     this.speakers.forEach((ring, i) => {
       const mine = since - i * 0.022, k = mine < 0 ? 0 : Math.exp(-mine * 8);                    // the thump travels outwards
@@ -248,7 +252,8 @@ export default class StageFX {
     });
     for (const g of this.shapes) {
       const a = t * g.speed + g.phase; g.age += dt;
-      g.img.setPosition(g.x + g.ax * sin(a), g.y + g.ay * sin(a * 0.83)).setRotation(calm ? 0 : g.turn * sin(a * 0.6)).setScale(g.age < 0.2 ? 0.4 + g.age * 3 : 1);
+      if (calm) { g.img.setPosition(g.x, g.y).setAlpha(0.6 + 0.15 * sin(a)); continue; }
+      g.img.setPosition(g.x + g.ax * sin(a), g.y + g.ay * sin(a * 0.83)).setRotation(g.turn * sin(a * 0.6)).setScale(g.age < 0.2 ? 0.4 + g.age * 3 : 1);
     }
     for (let i = 0; i < 3; i++) this.glow[i] += (this.glowTo[i] - this.glow[i]) * (1 - Math.exp(-dt * 9));
     const colour = hex(this.glow);
@@ -256,15 +261,17 @@ export default class StageFX {
       this.centre.setTint(colour).setAlpha(0.18 + 0.22 * kick).setScale(3.2 + (calm ? 0 : 0.5 * kick));
       this.wash.setTint(colour).setAlpha(0.24 + 0.08 * sin(t * 1.57));
       if (!calm) for (const b of this.beams) b.img.rotation = b.angle + t * b.turn;
-      this._moveSweep(dt);
+      if (!calm) this._moveSweep(dt);
     }
     this._drawBolts(dt); this._moveBits(dt);
     for (const p of this.sparkles) {
       const f = 0.5 + 0.5 * sin(t * p.twinkle + p.phase);
+      if (calm) { p.img.setPosition(p.x, p.y).setAlpha(0.2 + 0.6 * f).setScale(p.size * 0.9); continue; }
       p.img.setPosition(p.x + p.ax * sin(t * p.speed + p.phase), p.y + p.ay * sin(t * p.speed * 0.8 + p.phase)).setAlpha(0.2 + 0.6 * f).setScale(p.size * (0.5 + 0.8 * f));
     }
     for (const r of this.records) {
       const a = t * r.speed + r.phase, f = 0.5 + 0.5 * sin(a * 2);
+      if (calm) { r.img.setPosition(r.x, r.y).setScale(r.size).setAlpha(r.alpha * (1 - 0.6 * f)); continue; }
       r.img.setPosition(r.x + r.ax * sin(a), r.y + r.ay * sin(a * 0.9)).setRotation(t * r.turn).setScale(r.size * (1 + 0.4 * f)).setAlpha(r.alpha * (1 - 0.6 * f));
     }
     for (const s of this.stars) this._moveStar(s, dt);
@@ -280,7 +287,7 @@ export default class StageFX {
       l.flash = Math.max(0, l.flash - dt * 4);
       l.light.setAlpha(0.12 + 0.06 * kick + 0.5 * l.flash);
       if (l.flash === 0 && l.light.tintTopLeft !== l.colour) l.light.setTint(l.colour);
-      l.target.setScale(1 + (calm ? 0 : 0.09 * kick) + 0.12 * l.flash).setAlpha(0.72 + 0.28 * Math.max(kick, l.flash));
+      l.target.setScale(calm ? 1 : 1 + 0.09 * kick + 0.12 * l.flash).setAlpha(0.72 + 0.28 * Math.max(kick, l.flash));
     }
   }
   /** Every few seconds a band of light falls across the stage. */

@@ -10,7 +10,7 @@
  *   3. Deploy the Edge Function supabase/functions/submit-score (verify_jwt = true). It
  *      re-checks every run with ScoreRules.js before it stores it.
  *   4. Authentication → Sign In / Providers: enable "Allow anonymous sign-ins".
- *      Recommended: also turn on CAPTCHA / Cloudflare Turnstile protection.
+ *      Leave CAPTCHA protection off: the game can't answer one yet, so nobody new could sign in.
  *   5. Paste the Project URL and the PUBLISHABLE key (starts with sb_publishable_) below.
  *      The publishable key is designed to be public; row-level security decides what it
  *      can reach. NEVER paste a secret key (sb_secret_…) or a service_role key here —

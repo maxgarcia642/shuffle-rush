@@ -552,9 +552,9 @@ export default class MenuScene extends Phaser.Scene {
         }
     };
 
-    let recent = [], totalListHeight = 0;
+    let recent = [], totalListHeight = 0, cleared = false;     // cleared: CLEAR was tapped before the list had been read
     totalListHeight = refreshList();
-    Leaderboard.top10('endless').then(rows => { if (!container.scene || !rows.length) return; recent = rows; totalListHeight = refreshList(); }).catch(() => {});
+    Leaderboard.top10('endless').then(rows => { if (!container.scene || !rows.length || cleared) return; recent = rows; totalListHeight = refreshList(); }).catch(() => {});
     
     // Scrolling Logic
     let isDragging = false;
@@ -653,7 +653,7 @@ export default class MenuScene extends Phaser.Scene {
             });
         } else {
             // Actually clear
-            store.remove('shuffleRushLeaderboard'); recent = [];
+            store.remove('shuffleRushLeaderboard'); recent = []; cleared = true;
             Leaderboard.clearLocal('endless');
             totalListHeight = refreshList();
             listContainer.y = 0;

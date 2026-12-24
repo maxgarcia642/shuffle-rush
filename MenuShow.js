@@ -78,7 +78,7 @@ export default class MenuShow {
     const texture = s.textures.get(d.key), name = d.key + '-anim';
     d.dance = !!texture.customData.dance;
     d.sprite.anims?.stop();
-    d.sprite.setTexture(d.key, d.dance ? 0 : undefined).setOrigin(0.5, 1).setTint(BUILT_IN_DANCERS.includes(d.key) ? 0x000000 : 0xffffff);
+    d.sprite.setTexture(d.key, d.dance ? 0 : undefined).setOrigin(0.5, 1).setFlipX(false).setTint(BUILT_IN_DANCERS.includes(d.key) ? 0x000000 : 0xffffff);   // a dance sheet may have left it mirrored
     if (s.anims.exists(name)) d.sprite.play(name);
     const { realWidth: w, realHeight: h } = d.sprite.frame;
     d.size = Math.min(d.tall / h, d.tall * 0.85 / w);

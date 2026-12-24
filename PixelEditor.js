@@ -67,8 +67,8 @@ const css = (c) => '#' + c.toString(16).padStart(6, '0');
 
 export default class PixelEditor {
   /** onSave(book, framesPerSecond): called with something to save only. onClose(): always. */
-  constructor(scene, { onSave, onClose, say = () => {} }) {
-    Object.assign(this, { scene, onSave, onClose, say });
+  constructor(scene, { onSave, onClose }) {
+    Object.assign(this, { scene, onSave, onClose });
     this.book = new PixelBook(); this.colour = 0x000000; this.tool = 'brush'; this.speed = 1; this.last = null; this.clock = 0; this.shown = -1;
     const { width: w, height: h } = scene.scale, cell = this.cell = 8, side = GRID * cell, add = scene.add;
     this.left = Math.round(w / 2 - side / 2); this.top = 92;
@@ -100,7 +100,7 @@ export default class PixelEditor {
     this.label = put(add.text(rx, this.top + 142, '', { fontSize: '18px', fontFamily: 'Arial, sans-serif', fontStyle: 'bold', color: '#ffffff', stroke: '#000000', strokeThickness: 4 }).setOrigin(0.5));
     put(GlassUI.arrow(scene, rx - 60, this.top + 142, '◀', () => { this.book.go(-1); this._draw(); }, { radius: 16 }));
     put(GlassUI.arrow(scene, rx + 60, this.top + 142, '▶', () => { this.book.go(1); this._draw(); }, { radius: 16 }));
-    button(rx, this.top + 206, '+ FRAME', 0x00cc66, () => { if (this.book.addFrame()) this._draw(); else this.say(`${MAX_FRAMES} FRAMES IS THE MOST`); });
+    button(rx, this.top + 206, '+ FRAME', 0x00cc66, () => { if (this.book.addFrame()) this._draw(); else this._say(`${MAX_FRAMES} FRAMES IS THE MOST`); });
     button(rx, this.top + 258, '− FRAME', 0xff7a00, () => { if (this.book.removeFrame()) this._draw(); });
     this.speedButton = button(rx, this.top + 324, '', 0x9944ff, () => { this.speed = (this.speed + 1) % SPEEDS.length; this._marks(); });
     put(add.text(rx, this.top + 376, '+ FRAME copies this one.\nChange it a little: it moves!', { fontSize: '14px', fontFamily: 'Arial, sans-serif', color: '#ccddff', align: 'center' }).setOrigin(0.5));
@@ -118,6 +118,7 @@ export default class PixelEditor {
       if (c === undefined) return;
       this.colour = c; if (this.tool === 'eraser') this.tool = 'brush'; this._marks();
     });
+    this.note = put(add.text(w / 2, 653, '', { fontSize: '24px', fontFamily: 'Impact, Arial', color: '#ffff00', stroke: '#000000', strokeThickness: 5 }).setOrigin(0.5));
     button(w / 2 - 110, 700, 'SAVE', 0x00cc66, () => this._save(), 190);
     button(w / 2 + 110, 700, 'CLOSE', 0xff3377, () => this.close(), 190);
 
@@ -159,16 +160,18 @@ export default class PixelEditor {
     this.sheet.refresh(); this.shown = -1;
     this.label.setText(`${n + 1} / ${frames.length}`);
   }
+  /** A message under the palette, for a moment. The Lab's own messages are behind this window. */
+  _say(text) { this.note.setText(text); this.noteEnds = this.clock + 2500; }
   /** The small picture on the right plays the frames at the chosen speed. */
   _play(ms) {
-    this.clock += ms;
+    this.clock += ms; if (this.noteEnds && this.clock > this.noteEnds) { this.noteEnds = 0; this.note.setText(''); }
     const i = Math.floor(this.clock / 1000 * SPEEDS[this.speed]) % this.book.frames.length;
     if (i === this.shown) return;
     this.shown = i; paint(this.mini.getContext(), this.book.frames[i], { x: 0, y: 0, width: GRID, height: GRID }, 1); this.mini.refresh();
   }
 
   _save() {
-    if (!this.book.bounds()) { this.say('DRAW SOMETHING FIRST'); return; }
+    if (!this.book.bounds()) { this._say('DRAW SOMETHING FIRST'); return; }
     this.onSave(this.book, SPEEDS[this.speed]); this.close();
   }
   close() {

@@ -103,17 +103,30 @@ export default class TapTempo {
     this.ring.setScale(1.28 - 0.28 * p).setAlpha(1 - 0.7 * p);
   }
 
+  /**
+   * Stores this song's beat (null: forgets it). → true: go on. The browser can refuse (storage full or
+   * switched off): that is said once and nothing else happens, so the player can try again; the second
+   * time it goes on anyway, with a beat that lasts as long as the page.
+   */
+  async _store(value, sorry) {
+    if (this._storing) return false;
+    this._storing = true;
+    const stored = (await MediaLibrary.setKV(gridKvKey(this.track.key), value)) || (value === null && !MediaLibrary.available());   // no storage: no kept beat to forget
+    this._storing = false;
+    if (stored || this._closed || this._saidNotStored) return !this._closed;
+    this._saidNotStored = true; this.hint.setText(sorry);
+    return false;
+  }
   async _save() {
     const g = this.counter.grid;
     if (!g || this._closed) return;
-    await MediaLibrary.setKV(gridKvKey(this.track.key), { bpm: g.bpm, offset: g.offset });
-    this.close(g);
+    if (await this._store({ bpm: g.bpm, offset: g.offset }, 'The browser did not store this beat (its storage is full or switched off). SAVE again to play with it until you close the page.')) this.close(g);
   }
   /** Forget the tapped beat and let the detector decide. */
   async _automatic() {
     if (this._closed) return;
     this.hint.setText('Listening…');
-    await MediaLibrary.setKV(gridKvKey(this.track.key), null);
+    if (!(await this._store(null, 'The browser did not forget your tapped beat: it will be back when the page is loaded again. FIND IT FOR ME again to go on for now.'))) return;
     const buffer = this.sound && this.sound.audioBuffer;
     this.close(buffer ? await BeatDetector.detectBeatGrid(buffer) : null);
   }

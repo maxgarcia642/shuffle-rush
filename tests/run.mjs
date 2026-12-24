@@ -320,6 +320,36 @@ console.log('── v2.3 recorder + service: fx, truncation, local pre-check, no
   t('chart boards stay on this device', res.remote === 'local-only' && /chart/.test(res.reason));
 }
 
+console.log('── v2.4 the online board comes and goes: no run is lost, none is sent twice ──');
+{
+  const store = new Map(), copy = (v) => JSON.parse(JSON.stringify(v)), wait = (ms) => new Promise(r => setTimeout(r, ms)); let full = false;
+  const kv = { async getKV(k, f = null) { await wait(1); return store.has(k) ? copy(store.get(k)) : f; }, async setKV(k, v) { await wait(1); if (full) return false; store.set(k, copy(v)); return true; } };
+  const quiet = async (fn) => { const o = [console.log, console.warn]; console.log = console.warn = () => {}; try { return await fn(); } finally { [console.log, console.warn] = o; } };
+  const honest = SIM.simulateRun(LB, { seed: 78, seconds: 60 }).run, run = (name) => ({ name, score: honest.score, enemies: honest.enemies, replay: honest.replay });
+  const down = new Set(), got = [], svc = new LB.LeaderboardService(); await quiet(() => svc.init({ kv, config: null }));
+  svc.remote = { kind: 'remote', async submit(e) { await wait(3); if (down.has('all') || down.has(e.name)) { const err = new Error('503'); err.status = 503; throw err; } got.push(e.name); return { ok: true, rank: 1 }; } };
+  const waiting = async () => (await svc._pending()).map(e => e.name).sort().join();
+  down.add('all'); await quiet(() => Promise.all(['A', 'B', 'C'].map(n => svc.submitScore(run(n)))));
+  t('three runs that fail at the same moment all wait, and the board says offline', (await waiting()) === 'A,B,C' && svc.status === 'offline', await waiting());
+  down.delete('all'); down.add('D');
+  const [n1, n2] = await quiet(() => Promise.all([svc.flushPending(), svc.flushPending(), svc.submitScore(run('D'))]));
+  t('two flushes at once are one: every run is sent once; a run that joins meanwhile is not lost', got.join() === 'A,B,C' && n1 === 3 && n2 === 3 && (await waiting()) === 'D', JSON.stringify({ got, n1, n2 }) + await waiting());
+  await quiet(() => svc.flushPending()); t('still no answer: it stays, and the board says offline', (await waiting()) === 'D' && svc.status === 'offline');
+  down.delete('D'); await quiet(() => svc.flushPending()); t('an answer: it goes, and the board says online', (await waiting()) === '' && svc.status === 'online' && got.join() === 'A,B,C,D');
+  store.set('scores:pending', ['OLD1', 'OLD2'].map(n => copy(svc._normalize(run(n))))); await quiet(() => svc.flushPending());
+  t('runs that an older version left waiting go too', (await waiting()) === '' && got.slice(-2).join() === 'OLD1,OLD2');
+  full = true; down.add('all'); const e = await quiet(() => svc.submitScore(run('E')));
+  t('a browser that stores nothing: no local rank is claimed, and the reason is given', e.stored === false && e.rank === 0 && e.remote === 'queued' && /did not store/.test(e.reason), JSON.stringify(e));
+  down.delete('all'); await quiet(() => svc.flushPending()); await quiet(() => svc.flushPending());
+  t('…but the run is still sent, once, when the connection is back', got.filter(n => n === 'E').length === 1 && (await waiting()) === '');
+  let tries = 0; const urls = [], client = { auth: { getSession: async () => ({ data: { session: { user: { id: 'u1' } } } }) } };
+  const ad = new LB.SupabaseAdapter({ url: 'https://x.supabase.co', publishableKey: 'sb_publishable_x' }, { timeoutMs: 300, importer: async (u) => { urls.push(u); if (++tries === 1) throw new Error('no network'); return { createClient: () => client }; } });
+  const first = await ad.ready().then(() => 'ok', () => 'failed'), again = await Promise.all([ad.ready(), ad.ready()]);
+  t('a failed connection is tried again, once for everybody who asks, from an address the browser has not given up on', first === 'failed' && again.every(Boolean) && tries === 2 && new Set(urls).size === 2, JSON.stringify(urls));
+  const goth = '\u{10330}', name = SR.sanitizeName('a' + goth.repeat(20)); let whole = true; try { encodeURIComponent(name); } catch (x) { whole = false; }
+  t('names are counted in whole letters, as the database does', SR.sanitizeName(goth) === null && SR.sanitizeName(goth + goth) === goth + goth && [...name].length === 16 && whole && SR.sanitizeName('ABCDEFGHIJKLMNOPQRS') === 'ABCDEFGHIJKLMNOP');
+}
+
 console.log('── v2.3 Charts (format, recorder, spawner) + calibration fix ──');
 {
   const CH = await import('../Charts.js');
@@ -347,6 +377,20 @@ console.log('── v2.3 Charts (format, recorder, spawner) + calibration fix �
   t('spawner: a note appears one travel-time before it sounds, in order, once', sp.due(0, 1000).length === 3 && sp.due(0, 1000).length === 0 && sp.due(100, 1000).length === 0 && sp.due(600, 1000).length === 1 && sp.finished);
   sp.reset(900);
   t('spawner.reset skips notes already in the past (loop/seek)', sp.remaining === 3 && sp.due(900, 0).length === 0 && sp.due(1000, 0).length === 2);
+  const one = CH.chartBoard('custom-track-1733800000000-1'), two = CH.chartBoard('custom-track-1733800000000-2');
+  t('songs whose keys differ only at the end have their own boards', one !== two && one.length <= 32 && two.length <= 32 && one === CH.chartBoard('custom-track-1733800000000-1') && /^chart:[a-z0-9_-]+$/.test(one), one + ' ' + two);
+  {
+    const disk = new Map(), wait = () => new Promise(r => setTimeout(r, 1)); let refuse = '';
+    const kv = { async getKV(k, f) { await wait(); return disk.has(k) ? JSON.parse(JSON.stringify(disk.get(k))) : f; }, async setKV(k, v) { await wait(); if (refuse && k.startsWith(refuse)) return false; disk.set(k, JSON.parse(JSON.stringify(v))); return true; } };
+    const all = await Promise.all(['a', 'b', 'c'].map(k => CH.storeChart(kv, k, good)));
+    t('three charts saved at the same moment are all on the list', all.every(v => v === true) && disk.get(CH.CHART_INDEX_KEY).sort().join() === 'a,b,c');
+    t('taking one away leaves the others', (await CH.storeChart(kv, 'b', null)) === true && disk.get(CH.CHART_INDEX_KEY).sort().join() === 'a,c');
+    refuse = 'chart:'; const no1 = await CH.storeChart(kv, 'd', good); refuse = CH.CHART_INDEX_KEY; const no2 = await CH.storeChart(kv, 'e', good); refuse = '';
+    t('a chart that the browser did not store is not reported as saved, and the next one works', no1 === false && no2 === false && !disk.get(CH.CHART_INDEX_KEY).includes('d') && (await CH.storeChart(kv, 'f', good)) === true);
+    const late = new CH.ChartRecorder({ songKey: 'x', title: 'X' }), end = CH.CHART_LIMITS.maxSongMs;
+    const early = late.tap(end - 2000, 0, 'A'), last = late.tap(end - 3, 1, 'R'), over = late.tap(end + 1, 2, 'K'), chart = late.toChart({ bpm: 71, quantize: { division: 4 } });
+    t('a tap after the longest song allowed is not taken, and snapping never moves one past it', early && last && !over && late.count === 2 && chart.notes.length >= 1 && CH.validateChart(chart, laneKeys).ok, JSON.stringify(chart.notes));
+  }
   const gs = fs.readFileSync(path.join(ROOT, 'GameScene.js'), 'utf8');
   t('calibration fix: beat anchors use the raw audio clock (the offset no longer cancels out)', /this\._lastBeatAtMs = info && typeof info\.atTime === 'number' \? info\.atTime \* 1000 : null;/.test(gs) && /Math\.abs\(this\._lastBeatAtMs - rawNow\) < 150/.test(gs) && !/info\.atTime \* 1000 - \(this\.rhythmSystem\.userLatencyMs/.test(gs));
   t('one marker factory for random beats and charts', (gs.match(/this\._spawnMarker\(/g) || []).length === 2 && /_spawnMarker\(laneIdx, selectedKey, targetTime, travelTime\) \{/.test(gs));

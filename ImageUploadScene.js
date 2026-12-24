@@ -7,7 +7,7 @@ import { LIMITS, validateFile } from './MediaPipeline.js';
 import { ensureStageArt } from './StageArt.js';
 import PixelEditor, { pixelPictures } from './PixelEditor.js';
 import { makePack, readPack, addPack } from './DancerPack.js';
-import { ensureDancer, ensureDancers, forgetDancer, dropDancerArt, shrinkPicture, gifPictures, saveVideo, deleteVideo, videoThumb, videoRole, clearRoles } from './Uploads.js';
+import { ensureDancer, ensureDancers, forgetDancer, dropDancerArt, shrinkPicture, gifPictures, saveVideo, deleteVideo, videoThumb, videoRole, clearRoles, ONLY_HERE } from './Uploads.js';
 import { parseGIF, decompressFrames } from 'https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm';
 import LZString from 'https://cdn.jsdelivr.net/npm/lz-string@1.5.0/+esm';
 
@@ -526,17 +526,19 @@ export default class ImageUploadScene extends Phaser.Scene {
       const check = validateFile(file);
       if (check.ok) jobs.push({ file, kind: check.kind }); else problems.push(`${file.name}: ${check.reason}`);
     }
-    const done = { image: 0, gif: 0, video: 0, audio: 0 };
+    const done = { image: 0, gif: 0, video: 0, audio: 0 }, uploads = [];
     if (jobs.length) {
       this.isProcessingBatch = true;
       for (let i = 0; i < jobs.length; i++) {
         const { file, kind } = jobs[i];
         this.showUploadProgress(i, jobs.length, file.name.slice(0, 48));
         try {
-          if (kind === 'gif') await this.addCustomGif(await this.readFileAsync(file, 'arraybuffer'), file.name);
-          else if (kind === 'video') { const v = await saveVideo(this.game, file); if (!v.stored) problems.push(`${file.name}: here until you close the page (storage is full)`); }
-          else if (kind === 'audio') this.addCustomTrack(await this.readFileAsync(file), file.name);
-          else await this.loadImageAsync(await this.readFileAsync(file), file.name);
+          let key = null;
+          if (kind === 'gif') key = await this.addCustomGif(await this.readFileAsync(file, 'arraybuffer'), file.name);
+          else if (kind === 'video') { const v = await saveVideo(this.game, file); if (!v.stored) problems.push(`${file.name}: ${ONLY_HERE}`); }
+          else if (kind === 'audio') key = this.addCustomTrack(await this.readFileAsync(file), file.name);
+          else key = await this.loadImageAsync(await this.readFileAsync(file));
+          if (key) uploads.push({ name: file.name, key, song: kind === 'audio' });
           done[kind]++;
         } catch (e) {
           console.error(`Could not add ${file.name}:`, e);
@@ -545,7 +547,8 @@ export default class ImageUploadScene extends Phaser.Scene {
         if (!this.sys.isActive()) { this.isProcessingBatch = false; return; }      // left the Lab; what was added is saved
       }
       this.showUploadProgress(jobs.length, jobs.length);
-      this.isProcessingBatch = false;
+      problems.push(...(await this._notStored(uploads)).map(name => `${name}: ${ONLY_HERE}`));
+      this.isProcessingBatch = false; if (!this.sys.isActive()) return;
       this.hideUploadProgress();
       this.refreshGallery();
       this.updateToggleButtonStates();
@@ -553,6 +556,12 @@ export default class ImageUploadScene extends Phaser.Scene {
     const added = [['image', 'PICTURE'], ['gif', 'GIF'], ['video', 'VIDEO'], ['audio', 'SONG']].filter(([k]) => done[k]).map(([k, name]) => `${done[k]} ${name}${done[k] > 1 ? 'S' : ''}`);
     if (added.length) this.showFeedback(`${added.join(' + ')} ADDED!`, 0x00ff00);
     if (problems.length) this.showFeedback(problems.slice(0, 2).join('\n') + (problems.length > 2 ? `\n+ ${problems.length - 2} more` : ''), 0xff6600);
+  }
+  /** uploads: [{ name, key, song }]. → the names of those that the browser did not store (main.js knows). */
+  async _notStored(uploads) {
+    const names = [];
+    for (const { name, key, song } of uploads) if ((await (song ? this.game.trackStored?.(key) : this.game.dancerStored?.(key))) === false) names.push(name);
+    return names;
   }
   scrollImageGallery(delta) {
       this.imageScrollY = Phaser.Math.Clamp(this.imageScrollY + delta, 0, this.maxImageScrollY);
@@ -1119,6 +1128,7 @@ export default class ImageUploadScene extends Phaser.Scene {
         
         let successCount = 0;
         let failCount = 0;
+        const uploads = [];
         
         for (let i = 0; i < audioFiles.length; i++) {
             const file = audioFiles[i];
@@ -1146,7 +1156,7 @@ export default class ImageUploadScene extends Phaser.Scene {
                 console.log(`✓ File read successfully: ${file.name} (${dataUrl.length} chars)`);
                 
                 // Add to game with error handling
-                this.addCustomTrack(dataUrl, file.name);
+                uploads.push({ name: file.name, key: this.addCustomTrack(dataUrl, file.name), song: true });
                 successCount++;
                 
                 // Update progress after each file
@@ -1192,8 +1202,11 @@ export default class ImageUploadScene extends Phaser.Scene {
             }
         }
         
+        const lost = await this._notStored(uploads);
+        if (!this.sys.isActive()) return;
         const feedbackColor = successCount > 0 ? 0x00ff00 : 0xff0000;
         this.showFeedback(msg, feedbackColor);
+        if (lost.length) this.showFeedback(`${lost[0]}${lost.length > 1 ? ` + ${lost.length - 1} more` : ''}: ${ONLY_HERE}`, 0xff6600);
         this.hideUploadProgress();
         
         // Refresh UI components immediately if any succeeded
@@ -1225,6 +1238,7 @@ export default class ImageUploadScene extends Phaser.Scene {
         document.body.removeChild(fileInput);
     };
   }
+  /** Adds a song (or replaces the one with the same title). → its key */
   addCustomTrack(base64Data, fileName) {
       const title = fileName.replace(/\.[^/.]+$/, "");
       
@@ -1298,6 +1312,7 @@ export default class ImageUploadScene extends Phaser.Scene {
       this.refreshGalleryDebounced();
       
       console.log(`✅ Track processing complete: ${fileName}`);
+      return key;
   }
   
   _newKey() { return `custom-dancer-${Date.now()}-${Math.floor(Math.random() * 1e6)}`; }
@@ -1324,7 +1339,8 @@ export default class ImageUploadScene extends Phaser.Scene {
   async _addAnimation(pictures, fileName) {
       if (pictures.length < 2) return this.addCustomTexture(pictures[0].data);
       const anims = this.registry.get('customAnimations') || {};
-      const same = (a) => a && a.frameData && a.frameData.length === pictures.length && a.frameData.every((f, i) => f.base64 === pictures[i].data);
+      // the same pictures at another speed are another animation (the speed of the first one used to stay)
+      const same = (a) => a && a.frameData && a.frameData.length === pictures.length && a.frameData.every((f, i) => f.base64 === pictures[i].data && f.ms === pictures[i].ms);
       const twin = (this.registry.get('customDancers') || []).find(k => same(anims[k]));
       if (twin) return twin;
       const key = this._newKey(), frameData = pictures.map((p, i) => ({ key: `${key}-frame-${i}`, base64: p.data, ms: p.ms }));
@@ -1437,7 +1453,12 @@ export default class ImageUploadScene extends Phaser.Scene {
           
           confirmOverlay.destroy();
           this._pageInputs(true);
-          videos.forEach(v => deleteVideo(this.game, v.key));
+          // a video leaves the list once its file is deleted, a moment later: the gallery is drawn again then
+          Promise.all(videos.map(v => deleteVideo(this.game, v.key))).then((gone) => {
+              if (!this.sys.isActive()) return;
+              this.refreshGallery();
+              if (gone.includes(false)) this.showFeedback('A VIDEO WAS NOT REMOVED — TRY AGAIN', 0xff6600);
+          });
           this.showDeletionProgress(customDancers.length + customTracks.length, customDancers, customAnims, customTracks);
       });
       
@@ -2159,7 +2180,7 @@ export default class ImageUploadScene extends Phaser.Scene {
       del.on('pointerdown', (pointer) => {
           pointer.event.stopPropagation();
           this.sound.play('menu-click', { volume: 0.5 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
-          if (video) deleteVideo(this.game, video.key).then(() => { if (this.sys.isActive()) { this.refreshGallery(); this.showFeedback('VIDEO REMOVED'); } });
+          if (video) deleteVideo(this.game, video.key).then((gone) => { if (this.sys.isActive()) { this.refreshGallery(); if (gone) this.showFeedback('VIDEO REMOVED'); else this.showFeedback('VIDEO NOT REMOVED — TRY AGAIN', 0xff6600); } });
           else this.removeCustomDancer(key);
       });
       card.add(del);
@@ -2200,13 +2221,16 @@ export default class ImageUploadScene extends Phaser.Scene {
     if (this._editor) return;
     this._pageInputs(false);
     this._editor = new PixelEditor(this, {
-      say: (text) => this.showFeedback(text, 0xffff00),
       onClose: () => { this._editor = null; this._pageInputs(true); },
       onSave: (book, perSecond) => {
-        this._addAnimation(pixelPictures(book).map(data => ({ data, ms: 1000 / perSecond })), 'drawing').then(() => {
+        this._addAnimation(pixelPictures(book).map(data => ({ data, ms: 1000 / perSecond })), 'drawing').then((key) => {
+          if (this.sys.isActive()) this.updateToggleButtonStates();
+          return this.game.dancerStored?.(key);                 // main.js: did the browser store it?
+        }).then((stored) => {
           if (!this.sys.isActive()) return;
-          this.updateToggleButtonStates();
-          this.showFeedback(book.frames.length > 1 ? 'ANIMATION SAVED!' : 'DRAWING SAVED!', 0x00ff00);
+          const what = book.frames.length > 1 ? 'ANIMATION' : 'DRAWING';
+          if (stored !== false) this.showFeedback(what + ' SAVED!', 0x00ff00);
+          else this.showFeedback(what + ' ADDED — HERE UNTIL YOU CLOSE THE PAGE (THE BROWSER DID NOT STORE IT)', 0xff6600);
         });
       }
     });
@@ -2244,11 +2268,13 @@ export default class ImageUploadScene extends Phaser.Scene {
       const file = input.files && input.files[0]; input.remove();
       if (!file) return;
       try {
-        const added = addPack(this.registry, readPack(await file.text(), (s) => LZString.decompressFromEncodedURIComponent(s)));
+        const pack = readPack(await file.text(), (s) => LZString.decompressFromEncodedURIComponent(s)), added = addPack(this.registry, pack);
         await this.restoreCustomAssets();
+        const lost = await this._notStored([...pack.customDancers.map(key => ({ name: key, key })), ...pack.customTracks.map(t => ({ name: t.title, key: t.key, song: true }))]);
         if (!this.sys.isActive()) return;
         this.refreshGallery(); this.updateToggleButtonStates();
         this.showFeedback(added.dancers + added.tracks ? `${added.dancers} DANCERS + ${added.tracks} SONGS ADDED!` : 'YOU ALREADY HAVE ALL OF THIS', 0x00ff00);
+        if (lost.length) this.showFeedback(`${lost.length} of them: ${ONLY_HERE}`, 0xff6600);
       } catch (e) { console.error('Pack:', e); this.showFeedback(String(e.message || 'THIS FILE CAN NOT BE READ').toUpperCase(), 0xff0000); }
     };
     input.click();

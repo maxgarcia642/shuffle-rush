@@ -20,10 +20,34 @@ export const CHART_LIMITS = Object.freeze({ maxNotes: 20000, maxSongMs: 30 * 60 
 export const chartKvKey = (songKey) => 'chart:' + songKey;
 export const CHART_INDEX_KEY = 'charts:index';
 
-/** Board name for a charted song: 'chart:' + a short slug (the database allows 32 characters). */
+/**
+ * Board name for a charted song: 'chart:' + a short slug (the database allows 32 characters). A key that is
+ * too long keeps its start and gets five characters made from the whole key. Simply cut off, songs whose
+ * keys differ only at the end ('custom-track-<time>-1' and '…-2') shared one board.
+ */
 export function chartBoard(songKey) {
-  const slug = String(songKey ?? '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 26);
-  return 'chart:' + (slug || 'song');
+  const key = String(songKey ?? ''), slug = key.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  if (slug.length <= 26) return 'chart:' + (slug || 'song');
+  let h = 0x811c9dc5;                                                  // FNV-1a, as in ScoreRules.fnv1a
+  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 0x01000193) >>> 0;
+  return 'chart:' + slug.slice(0, 20) + '-' + h.toString(36).padStart(7, '0').slice(-5);
+}
+
+/**
+ * Stores a song's chart (null takes it away) and keeps the list of charted songs in step. The list is read,
+ * changed and written back; two of those at the same time would each write their own list and one change
+ * would be gone, so saves take turns. kv: MediaLibrary (getKV, setKV → true when stored).
+ * → true when the chart and the list are both stored.
+ */
+let chartTurn = Promise.resolve();
+export function storeChart(kv, songKey, chart) {
+  const mine = chartTurn.then(async () => {
+    if ((await kv.setKV(chartKvKey(songKey), chart)) !== true) return false;
+    const had = (await kv.getKV(CHART_INDEX_KEY, [])) || [];
+    return (await kv.setKV(CHART_INDEX_KEY, chart ? Array.from(new Set([...had, songKey])) : had.filter(k => k !== songKey))) === true;
+  });
+  chartTurn = mine.catch(() => {});
+  return mine;
 }
 
 /** laneKeys: [['1','2',…], […], […]] from GameScene.laneConfig (optional: skip the key check). */
@@ -66,7 +90,7 @@ export function normalizeNotes(notes) {
   const lastInLane = [-Infinity, -Infinity, -Infinity];
   const out = [];
   for (const n of sorted) {
-    if (n[1] < 0 || n[1] > 2) continue;
+    if (n[1] < 0 || n[1] > 2 || n[0] > CHART_LIMITS.maxSongMs) continue;   // a note snapped past the end would void the whole chart
     if (n[0] - lastInLane[n[1]] < CHART_LIMITS.minGapSameLaneMs) continue;
     lastInLane[n[1]] = n[0]; out.push(n);
   }
@@ -78,9 +102,9 @@ export class ChartRecorder {
   constructor({ songKey = '', title = '', artist = '' } = {}) {
     this.songKey = songKey; this.title = title; this.artist = artist; this.notes = [];
   }
-  /** songMs = song position the player heard (seek − calibration offset). */
+  /** songMs = song position the player heard (seek − calibration offset). → false: not taken (validateChart would refuse it). */
   tap(songMs, lane, key) {
-    if (!Number.isFinite(songMs) || songMs < 0 || this.notes.length >= CHART_LIMITS.maxNotes) return false;
+    if (!Number.isFinite(songMs) || songMs < 0 || Math.round(songMs) > CHART_LIMITS.maxSongMs || this.notes.length >= CHART_LIMITS.maxNotes) return false;
     this.notes.push([Math.round(songMs), lane | 0, String(key)]);
     return true;
   }

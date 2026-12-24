@@ -5,7 +5,11 @@
  * prompt() box, which is no way to move megabytes. A pack comes from somebody else's computer, so
  * readPack() takes over only what it recognises. Videos are left out: they would make the file huge.
  */
+import { keepFrames } from './GifFrames.js';
+
 export const PACK_VERSION = 2;
+/** The most frames a GIF from a pack may have. The Lab keeps fewer today; older versions kept every one. */
+const MOST_FRAMES = 240;
 const DANCER = /^custom-dancer-[\w-]{1,60}$/, TRACK = /^custom-[\w-]{1,60}$/;
 const isPicture = (s) => typeof s === 'string' && /^data:image\/(png|webp|jpe?g);base64,[\w+/=]+$/.test(s);
 const isSound = (s) => typeof s === 'string' && /^data:[\w.+-]+\/[\w.+-]+;base64,[\w+/=]+$/.test(s) && !/^data:(image|text)\//.test(s);
@@ -18,10 +22,15 @@ export function makePack(registry) {
 }
 
 function readGif(key, gif) {
-  const frames = own(gif, 'frameData');
-  if (!Array.isArray(frames) || !frames.length || frames.length > 240 || !frames.every(f => isPicture(own(f, 'base64')))) return null;
-  const rate = Number(own(gif, 'frameRate')), frameData = frames.map((f, i) => ({ key: `${key}-frame-${i}`, base64: f.base64, ...(Number(f.ms) >= 10 && Number(f.ms) <= 60000 ? { ms: Number(f.ms) } : {}) }));
-  return { fileName: text(own(gif, 'fileName'), 'dancer.gif'), frameKeys: frameData.map(f => f.key), frameData, frameRate: rate > 0 && rate <= 100 ? rate : 10 };
+  const all = own(gif, 'frameData');
+  if (!Array.isArray(all) || !all.length || !all.every(f => isPicture(own(f, 'base64')))) return null;
+  const rate = Number(own(gif, 'frameRate')), frameRate = rate > 0 && rate <= 100 ? rate : 10;
+  const ms = (f) => (Number(f.ms) >= 10 && Number(f.ms) <= 60000 ? Number(f.ms) : null);
+  // A long GIF of an older version is thinned out, not left out, and takes as long as it did: each frame that stays also stands for the ones after it.
+  const frames = all.length <= MOST_FRAMES ? all.map(f => ({ base64: f.base64, ms: ms(f) }))
+    : keepFrames(all.map(f => ms(f) ?? 1000 / frameRate), MOST_FRAMES).map(k => ({ base64: all[k.index].base64, ms: Math.min(60000, k.ms) }));
+  const frameData = frames.map((f, i) => ({ key: `${key}-frame-${i}`, base64: f.base64, ...(f.ms ? { ms: f.ms } : {}) }));
+  return { fileName: text(own(gif, 'fileName'), 'dancer.gif'), frameKeys: frameData.map(f => f.key), frameData, frameRate };
 }
 
 /** The text of a pack file → what it holds, checked. unpack: LZString's decompressFromEncodedURIComponent, for packs of older versions. */

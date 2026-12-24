@@ -23,7 +23,7 @@ import { search } from './SearchIndex.js';
 import { createOverlayInput } from './DomInput.js';
 import { store } from './SafeStorage.js';
 import TapTempo, { gridKvKey } from './TapTempo.js';
-import { ChartRecorder, ChartSpawner, chartBoard, chartKvKey, validateChart, CHART_INDEX_KEY, CHART_LIMITS } from './Charts.js';
+import { ChartRecorder, ChartSpawner, chartBoard, chartKvKey, storeChart, validateChart, CHART_INDEX_KEY, CHART_LIMITS } from './Charts.js';
 /** The shortest time a note is on its way down, however fast the run gets. */
 const MIN_FALL_MS = 600;
 
@@ -122,6 +122,7 @@ export default class GameScene extends Phaser.Scene {
     this._trackToken = null;         // changes with every song; a late answer about an older song is dropped
     this.enemiesDefeated = 0;
     this._enemyRespawning = false;   // v2.3: true for the 500 ms between a defeat and the next enemy
+    this._respawnTimer = null;       // the timer of those 500 ms: a pause holds it (togglePause)
     // v2.3 charts — 'off': random markers (default) · 'play': a saved chart drives the markers ·
     // 'record': tap along to a song to make its chart. chartRun: null = looking for this song's
     // chart (no random markers meanwhile) · false = none, random markers · object = playing one.
@@ -211,7 +212,8 @@ export default class GameScene extends Phaser.Scene {
     this.player = new Player(this, width * 0.25, height * 0.52);
     this.enemy = new Enemy(this, width * 0.75, height * 0.52, 100);
     // normally the menu has loaded these already
-    ensureDancers(this.game).then(() => { if (this.sys.isActive() && !this.isDying) { this.player?.recast(); this.enemy?.recast(); this._dressRival(); } });
+    // recast() knows pictures only: a video that was ready first has to be put back on both dancers
+    ensureDancers(this.game).then(() => { if (this.sys.isActive() && !this.isDying) { this.player?.recast(); this.enemy?.recast(); this._dressRival(true); } });
     this._startRoleVideos();
     // Simple UI
     this.scoreText = this.add.text(20, 18, 'SCORE: 0', {
@@ -854,13 +856,15 @@ export default class GameScene extends Phaser.Scene {
     // Calculate new enemy health (increases with each spawn)
     const newHealth = 100 + (this.enemiesDefeated * 20);
     
-    // Destroy old enemy with proper cleanup
-    this.time.delayedCall(500, () => {
+    // Destroy old enemy with proper cleanup. A pause holds this timer (togglePause): replay time leaves pauses
+    // out, and the score check counts on the next enemy never coming sooner than that (ScoreRules respawnMinMs).
+    this._respawnTimer = this.time.delayedCall(500, () => {
       if (this.enemy) this.enemy.destroy();
-      
+
       // Spawn new enemy
       this.enemy = new Enemy(this, width * 0.75, height * 0.52, newHealth);
       this._enemyRespawning = false;
+      this._respawnTimer = null;
       this._dressRival();
       
       // Persist miss meter visual state
@@ -1108,6 +1112,7 @@ export default class GameScene extends Phaser.Scene {
       this.rhythmSystem.stop();
       this.physics.pause();
       this.tweens.pauseAll();
+      if (this._respawnTimer) this._respawnTimer.paused = true;    // the next enemy waits with the game
       if (this.currentTrack && this.currentTrack.isPlaying) {
           this.currentTrack.pause();
       }
@@ -1136,6 +1141,7 @@ export default class GameScene extends Phaser.Scene {
       this.rhythmSystem.start();
       this.physics.resume();
       this.tweens.resumeAll();
+      if (this._respawnTimer) this._respawnTimer.paused = false;
       if (this.currentTrack && this.currentTrack.isPaused) {
           this.currentTrack.resume();
       }
@@ -2416,7 +2422,11 @@ celebrateHighScore() {
     if (lane == null || lane < 0 || !this.laneConfig[lane]) return;
     const key = inputKey !== 'WILDCARD' && this.laneConfig[lane].keys.includes(inputKey) ? inputKey : this.laneConfig[lane].keys[0];
     // what the player HEARD: the song position minus the calibration offset
-    if (!rec.tap(songMs - ageMs - (this.rhythmSystem.userLatencyMs || 0), lane, key)) return;
+    const heard = songMs - ageMs - (this.rhythmSystem.userLatencyMs || 0);
+    if (!rec.tap(heard, lane, key)) {
+      if (heard > 0 && !rec.fullSaid) { rec.fullSaid = true; this.showFeedback('THE CHART IS FULL — NO MORE NOTES', 0xffaa00); }   // 30 minutes or 20,000 notes
+      return;
+    }
     const { height } = this.scale;
     this.stage?.shockwave(this.laneConfig[lane].x, height * 0.85, this.laneConfig[lane].color); this.stage?.flashLane(lane);
     if (!this._recText || !this._recText.active) {
@@ -2434,12 +2444,21 @@ celebrateHighScore() {
     const chart = rec.toChart({ bpm: grid ? grid.bpm : (this.currentBPM || 120), offset: grid ? grid.offset : 0, quantize: grid ? { division: 4 } : null });
     const check = validateChart(chart, this.laneConfig.map(l => l.keys));
     if (!check.ok) { console.warn('charts: recording not saved — ' + check.reason); return null; }
-    MediaLibrary.setKV(chartKvKey(rec.songKey), chart)
-      .then(() => MediaLibrary.getKV(CHART_INDEX_KEY, []))
-      .then(idx => MediaLibrary.setKV(CHART_INDEX_KEY, Array.from(new Set([...(idx || []), rec.songKey]))))
-      .then(() => console.log(`charts: saved ${chart.notes.length} notes for "${chart.meta.title}" (${chartKvKey(rec.songKey)})`))
-      .catch(e => console.warn('charts: save failed', e));
-    if (this.sys && this.sys.isActive()) this.showFeedback(`CHART SAVED · ${chart.notes.length} NOTES`, 0x00ffcc);
+    // SAVED is said once the chart and the list of charts are stored, not before (setKV answers false, it does not throw)
+    const run = this._chartSongsUsed;                 // a new one for every run: an answer that comes after a restart changes nothing there
+    storeChart(MediaLibrary, rec.songKey, chart).catch(e => { console.warn('charts: save failed', e); return false; }).then(stored => {
+      const here = this.sys && this.sys.isActive() && run === this._chartSongsUsed;
+      if (stored) {
+        console.log(`charts: saved ${chart.notes.length} notes for "${chart.meta.title}" (${chartKvKey(rec.songKey)})`);
+        if (here) this.showFeedback(`CHART SAVED · ${chart.notes.length} NOTES`, 0x00ffcc);
+        return;
+      }
+      console.warn(`charts: the browser did not store the recording for "${chart.meta.title}"`);
+      if (!here) return;
+      // the taps are not lost yet: unless the next song has begun, they go back and the next save tries again
+      if (!this.chartRecorder && this.chartMode === 'record') this.chartRecorder = rec;
+      this.showFeedback('CHART NOT SAVED — THE BROWSER DID NOT STORE IT', 0xffaa00);
+    });
     return chart;
   }
 

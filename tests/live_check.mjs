@@ -6,7 +6,7 @@
  *   2. an honest simulated run → submit-score → 201 + a world rank
  *   3. the same run with the score edited → 422 (rejected, final)
  *   4. a direct INSERT from the browser role → refused (only the function writes)
- *   5. the top 10 and the #1 ghost replay are readable; user_id is not
+ *   5. the top 10, the run from step 2 and the #1 ghost replay are readable; user_id is not
  * It writes one or two real rows named "LiveCheck"; delete them afterwards if you like:
  *   delete from public.scores where display_name like 'LiveCheck%';
  */
@@ -46,7 +46,10 @@ const direct = await sb.from('scores').insert({ board: 'endless', display_name: 
 ok('a direct insert from the browser role is refused (only the function writes)', !!direct.error, direct.error ? `${direct.error.code} ${direct.error.message}` : 'INSERTED?!');
 
 const top = await sb.from('scores').select('id,display_name,score,enemies,created_at').eq('board', 'endless').order('score', { ascending: false }).limit(10);
-ok('the top 10 is readable', !top.error && Array.isArray(top.data) && top.data.some(r => r.display_name === 'LiveCheck'), top.error ? top.error.message : `${top.data.length} row(s)`);
+ok('the top 10 is readable, best first', !top.error && Array.isArray(top.data) && top.data.length >= 1 && top.data.length <= 10 && top.data.every((r, i) => i === 0 || top.data[i - 1].score >= r.score), top.error ? top.error.message : `${top.data.length} row(s)`);
+// not looked for in the top 10: on a busy board this run does not get there
+const mine = await sb.from('scores').select('id,display_name,score').eq('id', good.data && good.data.id != null ? good.data.id : -1);
+ok('the run is on the board', !mine.error && mine.data.length === 1 && mine.data[0].display_name === 'LiveCheck' && mine.data[0].score === run.score, mine.error ? mine.error.message : JSON.stringify(mine.data));
 const ghost = await sb.from('scores').select('display_name,score,replay').eq('board', 'endless').order('score', { ascending: false }).range(0, 0);
 ok('the #1 replay downloads and is a valid replay', !ghost.error && ghost.data[0] && LB.validateReplay(ghost.data[0].replay).ok, ghost.error ? ghost.error.message : '');
 const uid = await sb.from('scores').select('user_id').limit(1);

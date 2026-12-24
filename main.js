@@ -9,7 +9,7 @@ import MediaLibrary, { base64ToBlob } from './MediaLibrary.js';
 import ThemeManager from './ThemeManager.js';
 import Leaderboard from './LeaderboardService.js';
 import { SUPABASE_CONFIG } from './LeaderboardConfig.js';
-import { chartKvKey, validateChart, CHART_INDEX_KEY } from './Charts.js';
+import { chartKvKey, storeChart, validateChart, CHART_INDEX_KEY } from './Charts.js';
 import { prefersReducedMotion } from './SafetyFX.js';
 
 /**
@@ -181,20 +181,22 @@ class Game extends Phaser.Game {
 const game = new Game(config);
 
 // ── Write-through persistence: registry → IndexedDB (+ small localStorage cache)
-const persistedBlobs = new Set((await MediaLibrary.listBlobKeys()).map(String));
+/** What IndexedDB holds: 'audio:<key>' or 'image:<key>' → the data URL stored there. */
+const persistedBlobs = new Map((await MediaLibrary.listBlobKeys()).map(String).map(k => [k, (k.startsWith('audio:') ? BOOT.customAudioData : BOOT.customImageData)[k.slice(6)]]));
 
 async function syncBlobMap(prefix, map, mimeFallback) {
     const wanted = new Set(Object.keys(map || {}).map(k => prefix + k));
     for (const k of Object.keys(map || {})) {
         const full = prefix + k;
-        if (!persistedBlobs.has(full)) {
+        // a song uploaded again under the same name keeps its key: looked up by key alone, the old file came back after a reload
+        if (persistedBlobs.get(full) !== map[k]) {
             try {
-                const ok = await MediaLibrary.putBlob(full, base64ToBlob(map[k], mimeFallback));
-                if (ok) { persistedBlobs.add(full); console.log('✓ IDB stored', full); }
+                const data = map[k], ok = await MediaLibrary.putBlob(full, base64ToBlob(data, mimeFallback));
+                if (ok) { persistedBlobs.set(full, data); console.log('✓ IDB stored', full); }
             } catch (e) { console.error('IDB store failed', full, e); }
         }
     }
-    for (const full of [...persistedBlobs]) {
+    for (const full of [...persistedBlobs.keys()]) {
         if (full.startsWith(prefix) && !wanted.has(full)) {
             await MediaLibrary.deleteBlob(full);
             persistedBlobs.delete(full);
@@ -213,18 +215,33 @@ function queueBlobSync(prefix, registryKey, mimeFallback) {
     blobSyncChains.set(prefix, next);
 }
 
+// Nobody waits for these writes. What became of the latest one (a promise of true: stored) is kept for the
+// lists of uploads, so the Lab can ask before it says that something is saved.
+const lastWrite = new Map();
+/** → true when this dancer is in IndexedDB as the registry has it: its picture or its GIF frames, and the list. */
+game.dancerStored = async (key) => {
+    await blobSyncChains.get('image:');                    // every picture write that has begun or is waiting
+    if ((await Promise.all([lastWrite.get('customDancers'), lastWrite.get('customAnimations')])).includes(false)) return false;
+    return !(key in (game.registry.get('customImageData') || {})) || persistedBlobs.has('image:' + key);
+};
+/** → true when this song is: its file, and the list. */
+game.trackStored = async (key) => {
+    await blobSyncChains.get('audio:');
+    return (await lastWrite.get('customTracks')) !== false && persistedBlobs.has('audio:' + key)
+        && persistedBlobs.get('audio:' + key) === (game.registry.get('customAudioData') || {})[key];
+};
 game.registry.events.on('changedata-customDancers', (p, value) => {
-    MediaLibrary.setKV('shuffleRushCustomDancers', value);
+    lastWrite.set('customDancers', MediaLibrary.setKV('shuffleRushCustomDancers', value));
     Storage.set('shuffleRushCustomDancers', value);
 });
 game.registry.events.on('changedata-customTracks', (p, value) => {
-    MediaLibrary.setKV('shuffleRushCustomTracks', value);
+    lastWrite.set('customTracks', MediaLibrary.setKV('shuffleRushCustomTracks', value));
     Storage.set('shuffleRushCustomTracks', value);
 });
 game.registry.events.on('changedata-customImageData', () => queueBlobSync('image:', 'customImageData', 'image/png'));
 game.registry.events.on('changedata-customAudioData', () => queueBlobSync('audio:', 'customAudioData', 'audio/mpeg'));
 game.registry.events.on('changedata-customAnimations', (p, value) => {
-    MediaLibrary.setKV('customAnimations', value);
+    lastWrite.set('customAnimations', MediaLibrary.setKV('customAnimations', value));
 });
 game.registry.events.on('changedata-customVideos', (p, value) => {
     MediaLibrary.setKV('customVideos', value);
@@ -237,11 +254,16 @@ game.registry.events.on('changedata-builtInMusicEnabled', (p, value) => {
     MediaLibrary.setKV('builtInMusicEnabled', value);
     Storage.set('shuffleRushBuiltInMusicEnabled', value);
 });
+// reducedMotion follows the system until the player changes it, so it is saved only from then on. Saved along
+// with any other setting, the value of that day stayed for good and a later change in the system did nothing.
+let motionChosen = BOOT.settings.reducedMotion !== undefined;
+game.registry.events.on('changedata-reducedMotion', () => { motionChosen = true; });   // before the writer below: listeners run in this order
 // Settings bundle — one kv record, updated on any settings key change.
 for (const key of Object.keys(SETTINGS_DEFAULTS)) {
     game.registry.events.on('changedata-' + key, async () => {
         const bundle = {};
         for (const k of Object.keys(SETTINGS_DEFAULTS)) bundle[k] = game.registry.get(k);
+        if (!motionChosen) delete bundle.reducedMotion;
         await MediaLibrary.setKV('settings', bundle);
     });
 }
@@ -250,20 +272,13 @@ for (const key of Object.keys(SETTINGS_DEFAULTS)) {
 window.ShuffleRushCharts = {
     async list() { return (await MediaLibrary.getKV(CHART_INDEX_KEY, [])) || []; },
     async get(songKey) { return MediaLibrary.getKV(chartKvKey(songKey), null); },
+    // import and remove → false when the browser did not store the change (they used to answer true whatever happened)
     async import(songKey, chart) {
         const v = validateChart(chart);
         if (!v.ok) throw new Error('chart rejected: ' + v.reason);
-        await MediaLibrary.setKV(chartKvKey(songKey), chart);
-        const idx = (await MediaLibrary.getKV(CHART_INDEX_KEY, [])) || [];
-        await MediaLibrary.setKV(CHART_INDEX_KEY, Array.from(new Set([...idx, songKey])));
-        return true;
+        return storeChart(MediaLibrary, songKey, chart);
     },
-    async remove(songKey) {
-        await MediaLibrary.setKV(chartKvKey(songKey), null);
-        const idx = (await MediaLibrary.getKV(CHART_INDEX_KEY, [])) || [];
-        await MediaLibrary.setKV(CHART_INDEX_KEY, idx.filter(k => k !== songKey));
-        return true;
-    },
+    async remove(songKey) { return storeChart(MediaLibrary, songKey, null); },
     async download(songKey) {
         const chart = await this.get(songKey);
         if (!chart) return false;

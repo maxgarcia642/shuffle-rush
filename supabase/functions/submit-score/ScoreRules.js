@@ -82,10 +82,11 @@ const BLOCK_WORDS = ['kkk', 'xxx', 'xlf', 'frk', 'encr', 'anmv', 'crqb'].map(rot
 const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', 8: 'b', '@': 'a', $: 's' };
 
 export function sanitizeName(raw) {
-  let s = String(raw ?? '').normalize('NFKC')
+  const clean = String(raw ?? '').normalize('NFKC')
     .replace(/[^\p{L}\p{N} _.\-]/gu, '')
-    .replace(/\s+/g, ' ').trim().slice(0, 16).trim();
-  if (s.length < 2) return null;
+    .replace(/\s+/g, ' ').trim();
+  const s = [...clean].slice(0, 16).join('').trim();                        // whole characters, as the database counts them:
+  if ([...s].length < 2) return null;                                       // .length and .slice() cut some letters in half
   const words = s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
     .map(w => w.replace(/[0134578@$]/g, ch => LEET[ch] || ch));
   const flat = words.join('');

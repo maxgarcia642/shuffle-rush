@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import ThemeManager, { THEMES } from './ThemeManager.js';
 import Calibration from './Calibration.js';
 import MediaLibrary from './MediaLibrary.js';
-import { saveVideo, deleteVideo, videoThumb } from './Uploads.js';
+import { saveVideo, deleteVideo, videoThumb, ONLY_HERE } from './Uploads.js';
 import Backdrop, { BACKDROP_STYLES } from './Backdrop.js';
 import GlassUI from './GlassUI.js';
 import { useStandIns } from './StandIns.js';
@@ -221,6 +221,7 @@ export default class SettingsScene extends Phaser.Scene {
 
   _openGallery(page = 0) {
     const items = this._openOverlay('VIDEO GALLERY');
+    this._gallery = items;                                     // _deleteVideo draws the gallery again only while one is open
     this._galleryPage = page;
     const { width } = this.scale;
     const vids = this.registry.get('customVideos') || [];
@@ -274,10 +275,17 @@ export default class SettingsScene extends Phaser.Scene {
   }
 
   async _deleteVideo(key) {
-    await deleteVideo(this.game, key);
+    const gone = await deleteVideo(this.game, key);
+    if (!this.sys.isActive()) return;
+    this._refresh();
+    if (this._overlay !== this._gallery) return;               // the gallery was closed meanwhile, or the leaderboard is open now: that stays as it is
     const pages = Math.max(1, Math.ceil((this.registry.get('customVideos') || []).length / 5));
     this._openGallery(Math.min(this._galleryPage || 0, pages - 1));
-    this._refresh();
+    if (!gone) {
+      this._overlay.push(this.add.text(this.scale.width / 2, 596, 'The browser could not delete that video. Try again.', {
+        fontSize: '16px', color: '#ffb3b3', stroke: '#000000', strokeThickness: 3
+      }).setOrigin(0.5).setDepth(52));
+    }
   }
 
   async _openBoard() {
@@ -350,7 +358,7 @@ export default class SettingsScene extends Phaser.Scene {
         if (!this.sys.isActive()) return;
         this._videoStatus.setText(v.stored
           ? `✓ ${v.name} saved (${v.seconds}s) — turn on VIDEO BG or VIDEO GUEST, or pick it in the DANCER LAB`
-          : `✓ ${v.name} is here until you close the page (storage is full)`);
+          : `✓ ${v.name} is ${ONLY_HERE}`);
       } catch (e) {
         this._videoStatus.setText('✗ video failed: ' + (e.message || 'unreadable'));
       }

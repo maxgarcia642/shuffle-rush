@@ -3,15 +3,15 @@
 --
 -- After running it:
 --   1. Authentication → Sign In / Providers → turn on "Allow anonymous sign-ins"
---      (recommended: Authentication → Attack Protection → CAPTCHA, e.g. Cloudflare Turnstile).
+--      Leave CAPTCHA (Attack Protection) off: the game can't answer one yet, so nobody new could sign in.
 --   2. Deploy the Edge Function in supabase/functions/submit-score with verify_jwt = true.
---   3. Paste the Project URL + publishable key (sb_publishable_…) into game/LeaderboardConfig.js.
+--   3. Paste the Project URL + publishable key (sb_publishable_…) into LeaderboardConfig.js.
 --
 -- Security model (v2.3)
 --   * Players are signed in anonymously by the game: no email, no password, no personal data.
 --   * The browser may only READ scores — and not who posted them (user_id is not readable).
 --   * Scores are written ONLY by the submit-score Edge Function. It re-adds every run from its
---     replay with game/ScoreRules.js and inserts with the project's secret key, server-side.
+--     replay with ScoreRules.js and inserts with the project's secret key, server-side.
 --   * Nobody can UPDATE or DELETE from the browser.
 
 create table if not exists public.scores (

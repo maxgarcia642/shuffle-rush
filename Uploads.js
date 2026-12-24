@@ -106,6 +106,8 @@ export async function gifPictures(parsed, frames) {
   return out;
 }
 
+/** What the player reads after the name of an upload that the browser did not store. */
+export const ONLY_HERE = 'here until you close the page (the browser did not store it)';
 const onlyHere = new Map();                                  // key → file, when the browser would not store it
 export const videoBlob = async (key) => (await MediaLibrary.getBlob('video:' + key)) || onlyHere.get(key) || null;
 /** Saves a video. → { key, name, stored }; stored = false means it lasts until the page is closed. */
@@ -118,12 +120,19 @@ export async function saveVideo(game, file) {
   game.registry.set('customVideos', [...(game.registry.get('customVideos') || []), { key, name: file.name, duration: Math.round(meta.duration), w: meta.width, h: meta.height, ...(stored ? {} : { onlyHere: true }) }]);
   return { key, name: file.name, seconds: Math.round(meta.duration), stored };
 }
+/**
+ * Takes a video away. → false: the browser could not delete its stored file. The video then stays in the
+ * list and can be removed again; taken off the list first, its file stayed behind where nothing reached it.
+ */
 export async function deleteVideo(game, key) {
+  const deleted = await MediaLibrary.deleteBlob('video:' + key);
+  if (!deleted && MediaLibrary.available() && !onlyHere.has(key)) return false;     // no storage, or never stored: nothing is left behind
+  onlyHere.delete(key);
   game.registry.set('customVideos', (game.registry.get('customVideos') || []).filter(v => v.key !== key));
   if (game.registry.get('selectedVideoKey') === key) game.registry.set('selectedVideoKey', null);
   clearRoles(game, videoRole(key));
-  onlyHere.delete(key); await MediaLibrary.deleteBlob('video:' + key);
   if (game.textures.exists('vthumb-' + key)) game.textures.remove('vthumb-' + key);
+  return true;
 }
 
 /**

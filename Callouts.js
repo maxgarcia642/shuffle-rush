@@ -26,7 +26,7 @@ export default class Callouts {
     if (this.now && this.now.text === text) { this.now.t = Math.min(this.now.t, 0.15); return; }
     if (this.queue.some(q => q.text === text)) return;
     this.queue.push({ text, colour, big, t: 0, hold: big ? 1.25 : 0.95 });
-    if (this.queue.length > WAITING) this.queue.splice(this.queue.findIndex(q => !q.big) + 1 || 1, 1);
+    if (this.queue.length > WAITING) this.queue.splice(Math.max(0, this.queue.findIndex(q => !q.big)), 1);   // too many: the oldest small one goes, a big one only when all are big
   }
   clear() { this.queue.length = 0; this.now = null; this.line.setVisible(false); }
   update(ms) {

@@ -8,13 +8,13 @@ const SUITES = ['run.mjs', 'engine.test.mjs', 'game.test.mjs', 'rhythm.test.mjs'
 const one = (file) => new Promise((done) => {
   let out = ''; const p = spawn(process.execPath, [path.join(HERE, file)]);
   p.stdout.on('data', d => { out += d; }); p.stderr.on('data', d => { out += d; });
-  p.on('close', code => done({ file, code, out }));
+  p.on('close', (code, signal) => done({ file, ok: code === 0, end: signal ? `stopped by ${signal}` : `exit code ${code}`, out }));      // a killed suite has no code
 });
 let failed = 0;
-for (const { file, code, out } of await Promise.all(SUITES.map(one))) {
-  if (code) failed++;
-  console.log(`${code ? '✗' : '✓'} ${file.padEnd(28)} ${(out.match(/RESULT:.*/g) || ['no result line']).pop()}`);
-  if (code) console.log(out.split('\n').filter(l => /✗|Error|at .*\.m?js/.test(l)).slice(0, 25).join('\n'));
+for (const { file, ok, end, out } of await Promise.all(SUITES.map(one))) {
+  if (!ok) failed++;
+  console.log(`${ok ? '✓' : '✗'} ${file.padEnd(28)} ${(out.match(/RESULT:.*/g) || ['no result line']).pop()}${ok ? '' : ` (${end})`}`);
+  if (!ok) console.log(out.split('\n').filter(l => /✗|Error|at .*\.m?js/.test(l)).slice(0, 25).join('\n'));
 }
 console.log(failed ? `\n${failed} suite(s) failed` : '\nall suites passed');
 process.exit(failed ? 1 : 0);

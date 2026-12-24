@@ -67,6 +67,15 @@ console.log('── drawn dancers ──');
   t('there are enough different people and dances', PEOPLE.length >= 8 && names.length >= 6 && DANCE_FRAMES >= 8 && BUILT_IN_DANCERS.length >= PEOPLE.length);
 }
 
+console.log('── announcements ──');
+{
+  const { default: Callouts } = await import('../Callouts.js'), thing = { width: 100 };
+  for (const m of ['setDepth', 'setVisible', 'setOrigin', 'setText', 'setColor', 'setAlpha', 'setScale', 'setPosition', 'setTexture']) thing[m] = () => thing;
+  const c = new Callouts({ add: { image: () => thing, text: () => thing } }, 0, 0), big = { big: true }, line = () => c.queue.map(q => q.text).join();
+  c.say('b1', 0, big); c.say('small'); c.say('b2', 0, big); c.say('b3', 0, big); c.say('b4', 0, big); const one = line();
+  c.say('b5', 0, big); t('when too many wait the oldest small one goes; when all are big, the oldest', one === 'b1,b2,b3,b4' && line() === 'b2,b3,b4,b5', one + ' ' + line());
+}
+
 console.log('── themes and backdrops ──');
 {
   const ids = Object.keys(THEMES), colour = (c) => Number.isInteger(c) && c >= 0 && c <= 0xffffff;

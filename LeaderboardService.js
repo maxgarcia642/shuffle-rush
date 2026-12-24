@@ -124,14 +124,15 @@ export class LocalAdapter {
   constructor(kv) { this.kv = kv; this.kind = 'local'; }
   _key(board) { return 'scores:' + board; }
   async _list(board) { const v = await this.kv.getKV(this._key(board), []); return Array.isArray(v) ? v : []; }
+  /** → { id, rank, stored }. rank 0: not in the top 10. stored false: the browser did not keep it (its storage is full or switched off). */
   async submit(entry) {
     const list = await this._list(entry.board);
     const id = newId();
     list.push({ id, name: entry.name, score: entry.score, enemies: entry.enemies || 0, date: entry.date || new Date().toISOString().slice(0, 10), replay: entry.replay || null });
     list.sort((a, b) => b.score - a.score);
     const top = list.slice(0, LOCAL_KEEP);
-    await this.kv.setKV(this._key(entry.board), top);
-    return { id, rank: top.findIndex(e => e.id === id) + 1 };   // 0 = didn't make the top 10
+    const stored = (await this.kv.setKV(this._key(entry.board), top)) !== false;      // setKV answers false, it does not throw
+    return { id, rank: stored ? top.findIndex(e => e.id === id) + 1 : 0, stored };
   }
   async top10(board) { return (await this._list(board)).slice(0, LOCAL_KEEP).map(summarize); }
   async clear(board) { await this.kv.setKV(this._key(board), []); }
@@ -163,14 +164,26 @@ export class SupabaseAdapter {
   /** config: { url, publishableKey, esmUrl? }; importer(url) → module (tests inject one). */
   constructor(config, { importer = (u) => import(/* @vite-ignore */ u), timeoutMs = 5000 } = {}) {
     this.config = config; this.importer = importer; this.timeoutMs = timeoutMs; this.kind = 'remote';
-    this.client = null; this.userId = null; this._ready = null;
+    this.client = null; this.userId = null; this._ready = null; this._made = null; this._tries = 0;
   }
-  ready() { if (!this._ready) this._ready = this._init(); return this._ready; }
+  /** Signed in and ready. A failure is not kept, so the board comes back with the connection: the next call tries again. */
+  ready() {
+    if (!this._ready) {
+      const mine = this._ready = this._init();
+      mine.catch(() => { if (this._ready === mine) this._ready = null; });
+    }
+    return this._ready;
+  }
   async _init() {
-    const mod = await withTimeout(this.importer(this.config.esmUrl || SUPABASE_ESM_URL), this.timeoutMs * 2, 'loading supabase-js');
-    const client = mod.createClient(this.config.url, this.config.publishableKey, {
-      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false }
-    });
+    if (!this._made) {
+      // some browsers remember a failed import by its address: '#1' and so on makes them fetch it again
+      const url = (this.config.esmUrl || SUPABASE_ESM_URL) + (this._tries ? '#' + this._tries : ''); this._tries++;
+      const mod = await withTimeout(this.importer(url), this.timeoutMs * 2, 'loading supabase-js');
+      this._made = mod.createClient(this.config.url, this.config.publishableKey, {
+        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false }
+      });
+    }
+    const client = this._made;                                // one for the page, however often signing in is tried
     // Reuse a saved session first: sign-ups are rate-limited per IP (30/h by default), and a
     // fresh anonymous user on every visit would also litter auth.users with orphans.
     const got = await withTimeout(client.auth.getSession(), this.timeoutMs, 'getSession');
@@ -245,7 +258,10 @@ export class SupabaseAdapter {
 
 // ── the service ──────────────────────────────────────────────────────────────────────
 export class LeaderboardService {
-  constructor() { this.local = null; this.remote = null; this.kv = null; this.status = 'local'; this.listeners = new Set(); }
+  constructor() {
+    this.local = null; this.remote = null; this.kv = null; this.status = 'local'; this.listeners = new Set();
+    this._turn = Promise.resolve(); this._kept = null; this._flushing = null;      // see _changePending and flushPending
+  }
 
   /** kv = MediaLibrary (getKV/setKV). config = LeaderboardConfig.js's SUPABASE_CONFIG (or null). */
   init({ kv, config = null, importer, timeoutMs } = {}) {
@@ -267,17 +283,19 @@ export class LeaderboardService {
       .catch(e => {
         if (e && e.code === 'anon_disabled') {
           // set up but not switched on: runs are kept and queued, and go up once it's switched on
-          this._setStatus('disabled');
+          this._trouble(e);
           console.log('leaderboard: online board set up but not switched on yet — ' + e.message + ' — local mode, runs are queued');
           return;
         }
-        this._setStatus('offline'); console.warn('leaderboard: online board unreachable — local mode (' + (e && e.message || e) + ')');
+        this._trouble(e); console.warn('leaderboard: online board unreachable — local mode (' + (e && e.message || e) + ')');
       });
     return this;
   }
   get isRemoteConfigured() { return !!this.remote; }
   onStatus(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   _setStatus(s) { this.status = s; this.listeners.forEach(fn => { try { fn(s); } catch (e) { /* ignore */ } }); }
+  /** The online board did not answer, or its owner has not switched it on yet. */
+  _trouble(e) { const s = e && e.code === 'anon_disabled' ? 'disabled' : 'offline'; if (this.status !== s) this._setStatus(s); }
 
   _normalize(entry) {
     return {
@@ -307,14 +325,16 @@ export class LeaderboardService {
         try {
           const r = await this.remote.submit(e);
           remote = 'sent'; remoteRank = r && r.rank != null ? r.rank : null;
-          if (this.status !== 'online') this._setStatus('online');
+          if (this.status !== 'online') { this._setStatus('online'); this.flushPending().catch(() => {}); }   // it is back: the runs that waited go too
         } catch (err) {
           if (err && err.permanent) {
             remote = 'rejected'; reason = err.message;
             console.warn('leaderboard: the online board did not accept this run (' + err.message + ')');
           } else {
-            await this._queue(e); remote = 'queued';
-            if (this.status !== 'disabled') { this._setStatus('offline'); console.warn('leaderboard: score queued for later (' + (err && err.message || err) + ')'); }
+            if (!err || err.status !== 429) this._trouble(err);                              // 429: it answers, this player was too quick
+            remote = 'queued';
+            if (!(await this._queue(e))) reason = 'the browser did not store the waiting run: it is sent later only if the page stays open';
+            if (reason || this.status !== 'disabled') console.warn('leaderboard: score queued for later (' + (err && err.message || err) + ')' + (reason ? '; ' + reason : ''));
           }
         }
       }
@@ -325,7 +345,7 @@ export class LeaderboardService {
     if (source === 'remote') {
       if (!this.remote) return [];
       try { const rows = await this.remote.top10(board); if (this.status !== 'online') this._setStatus('online'); return rows; }
-      catch (e) { if (this.status !== 'disabled') this._setStatus('offline'); return []; }
+      catch (e) { this._trouble(e); return []; }
     }
     return this.local ? this.local.top10(board) : [];
   }
@@ -335,28 +355,54 @@ export class LeaderboardService {
   async ghost(board = 'endless', rank = 1, { source = 'local', rules = null } = {}) {
     let g = null;
     try { g = source === 'remote' ? (this.remote ? await this.remote.ghost(board, rank) : null) : await this.local.ghost(board, rank); }
-    catch (e) { if (this.status !== 'disabled') this._setStatus('offline'); return null; }
+    catch (e) { this._trouble(e); return null; }
     if (!g) return null;
     const check = validateReplay(g.replay);
     if (!check.ok) { console.warn('leaderboard: ghost rejected —', check.reason); return null; }
     if (g.replay.board !== board || (rules !== null && g.replay.rules !== rules)) return null;   // different rules: don't race it
     return new GhostPlayer(g.replay, { name: g.name, source });
   }
-  async _queue(e) {
-    const q = (await this.kv.getKV('scores:pending', [])) || [];
-    q.push(e); await this.kv.setKV('scores:pending', q.slice(-PENDING_MAX));
+  /** The runs that wait. _kept is that list when the browser would not store it: it lasts until the page is closed. */
+  async _pending() {
+    if (this._kept) return this._kept;
+    const q = this.kv ? await this.kv.getKV('scores:pending', []) : []; return Array.isArray(q) ? q : [];
   }
-  async pendingCount() { const q = this.kv ? await this.kv.getKV('scores:pending', []) : []; return Array.isArray(q) ? q.length : 0; }
-  async flushPending() {
-    if (!this.remote) return 0;
-    const q = (await this.kv.getKV('scores:pending', [])) || [];
-    let sent = 0, dropped = 0; const left = [];
-    for (const e of q) {
-      if (!this._onlineVerdict(e).ok) { dropped++; continue; }
-      try { await this.remote.submit(e); sent++; }
-      catch (err) { if (err && err.permanent) dropped++; else left.push(e); }
+  async pendingCount() { return (await this._pending()).length; }
+  /**
+   * Changes the list of waiting runs: read, change, write back. One change after the other, because two at
+   * the same time would each write their own copy and a run would be gone. → false: the browser did not store it.
+   */
+  _changePending(change) {
+    const mine = this._turn.then(async () => {
+      const list = change(await this._pending()).slice(-PENDING_MAX), stored = (await this.kv.setKV('scores:pending', list)) !== false;
+      this._kept = stored ? null : list;
+      return stored;
+    });
+    this._turn = mine.catch(() => {});
+    return mine;
+  }
+  _queue(e) { return this._changePending(q => [...q, { ...e, id: newId() }]); }
+  /** Sends the runs that wait, oldest first. A second call while one is sending joins it. → how many were sent */
+  flushPending() {
+    if (!this.remote) return Promise.resolve(0);
+    if (!this._flushing) this._flushing = this._flush().finally(() => { this._flushing = null; });
+    return this._flushing;
+  }
+  async _flush() {
+    let sent = 0, dropped = 0, trouble = null;
+    if (this.status === 'offline') this._setStatus('connecting');
+    try { await this.remote.ready?.(); } catch (e) { this._trouble(e); return 0; }
+    await this._changePending(q => q.map(e => (e.id ? e : { ...e, id: newId() })));      // runs that an older version left have no id
+    for (const e of await this._pending()) {
+      if (!this._onlineVerdict(e).ok) dropped++;
+      else {
+        try { await this.remote.submit(e); sent++; }
+        catch (err) { if (err && err.permanent) dropped++; else { trouble = err || new Error('no answer'); break; } }      // the others would fare no better now
+      }
+      await this._changePending(q => q.filter(x => x.id !== e.id));                      // only this one: a run may have been added meanwhile
     }
-    await this.kv.setKV('scores:pending', left);
+    if (trouble && trouble.status !== 429) this._trouble(trouble);
+    else if (this.status !== 'online') this._setStatus('online');
     if (sent) console.log(`leaderboard: sent ${sent} queued score(s)`);
     if (dropped) console.warn(`leaderboard: ${dropped} queued score(s) were not accepted online and stay on this device`);
     return sent;

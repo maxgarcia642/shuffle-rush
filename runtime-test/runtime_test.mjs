@@ -777,6 +777,19 @@ if (want('G')) {
     s.hidePlaylistDisplay(); return { ...res, closed: await until(() => lists() === 0), boxes: document.querySelectorAll('input[data-sr-search]').length };
   });
   T('G8c', 'the playlist closed and opened again at once: the new list stays (not just its search box), and closing leaves nothing behind', again8.faded && again8.list === true && again8.rows && again8.open && again8.closed && again8.boxes === 0, JSON.stringify(again8));
+  // G8d — the pause button lies above the open list. Pressed there, the run goes on; here it ends in the same moment, with the list still fading
+  await page.evaluate(() => {
+    const s = window.__game.scene.getScene('GameScene'); s.togglePause(); s.togglePlaylistDisplay();
+    s.togglePause = () => { delete s.togglePause; s.togglePause(); window.__resumed = { paused: s.isPaused, open: s.playlistDisplayVisible }; s.playPlayerDeath(); };
+  });
+  await page.waitForTimeout(500);
+  await clickWorld(page, ...await page.evaluate(() => { const b = window.__game.scene.getScene('GameScene').pauseButton; return [b.x, b.y]; }));
+  await waitFor(page, () => window.__game.scene.getScene('GameScene').children.list.some(o => o.text === 'TRY AGAIN'), 20000);
+  const end8 = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'), b = s.children.list.find(o => o.text === 'TRY AGAIN'); delete s.togglePause; return { ...window.__resumed, lists: s.children.list.filter(o => o.type === 'Container' && o.depth === 2500).length, button: b ? [b.x, b.y] : null }; });
+  await shot(page, '16b-game-over-after-the-playlist');
+  if (end8.button) await clickWorld(page, ...end8.button);
+  const newRun8 = await waitFor(page, () => !window.__game.scene.getScene('GameScene').isDying, 5000);
+  T('G8d', 'the pause button pressed with the playlist open: the run goes on without the list, and if it ends at once, GAME OVER is free and TRY AGAIN starts a new run', end8.paused === false && end8.open === false && end8.lists === 0 && newRun8, JSON.stringify({ ...end8, newRun: newRun8 }));
   await page.evaluate(async () => {
     // Dancer Lab drops "ghost" tracks that have no audio data, so give both a real (placeholder) clip
     const b = await (await fetch('/assets/back-2-back-by-one-wave.mp3')).arrayBuffer();

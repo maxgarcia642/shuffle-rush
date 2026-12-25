@@ -1,20 +1,29 @@
 /**
- * Runs docs/leaderboard.sql (v2.3) in a REAL PostgreSQL (PGlite: Postgres compiled to WebAssembly)
+ * Runs docs/leaderboard.sql (v2.4.1) in a REAL PostgreSQL (PGlite: Postgres compiled to WebAssembly)
  * inside a minimal imitation of Supabase's auth setup, then checks the security rules by acting
  * as the browser's roles and as the Edge Function's secret key (service_role).
  * Imitated (not Supabase itself): the anon/authenticated/service_role roles, auth.users, auth.uid()
  * and auth.jwt() reading request.jwt.* settings the way PostgREST sets them, and Supabase's default
- * "grant all on public tables" privileges.
+ * "grant all on public tables and functions" privileges.
+ * PGlite has ONE connection, so two attempts never really run at the same moment in here. Checked is
+ * what submit_score answers and that it holds the player's lock until its transaction is over. The
+ * race itself needs a server: tests/live_check.mjs runs one on the real project.
  *   cd tests && npm i @electric-sql/pglite && node leaderboard_sql.test.mjs
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
+import { makeHandler } from '../supabase/functions/submit-score/handler.js';
+import * as LB from '../LeaderboardService.js';
+import { simulateRun } from './sim_run.mjs';
+import { fakeScoreDb, PARAMS } from './submit_score_fake.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const sql = fs.readFileSync(path.join(here, '..', 'docs', 'leaderboard.sql'), 'utf8');
 const sqlV22 = fs.readFileSync(path.join(here, 'fixtures', 'leaderboard_v2.2.sql'), 'utf8');
+const sqlV23 = fs.readFileSync(path.join(here, 'fixtures', 'leaderboard_v2.3.sql'), 'utf8');   // v2.4 has the same one
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = '') => { if (cond) { pass++; console.log('  ✓ ' + name); } else { fail++; console.log('  ✗ ' + name + (extra ? ' — ' + extra : '')); } };
 const A = '11111111-1111-1111-1111-111111111111', B = '22222222-2222-2222-2222-222222222222';
@@ -32,6 +41,7 @@ async function supabaseLike() {
     grant usage on schema public, auth to anon, authenticated, service_role;
     grant execute on function auth.uid(), auth.jwt() to anon, authenticated, service_role;
     alter default privileges in schema public grant all on tables to anon, authenticated, service_role;   -- Supabase-style defaults
+    alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
     insert into auth.users values ('${A}'), ('${B}');
   `);
   return db;
@@ -44,6 +54,16 @@ function roleRunner(db) {
   const tryq = async (q, params) => { try { const r = await db.query(q, params); return { ok: true, rows: r.rows }; } catch (e) { return { ok: false, err: String(e.message || e) }; } };
   return { as, tryq };
 }
+/** submit_score called the way Supabase's API does it: one transaction, in the role of the key, the parameters by name. */
+const submit = (db, args, role = 'service_role') => db.transaction(async (tx) => {
+  await tx.exec(`set local role ${role}`);
+  const names = Object.keys(args);
+  return (await tx.query(`select public.submit_score(${names.map((n, i) => `${n} := $${i + 1}`).join(', ')}) as answer`, Object.values(args))).rows[0].answer;
+});
+const aRun = (who, id, score, over = {}) => ({ p_user_id: who, p_per_minute: 5, p_run_id: id, p_board: 'endless', p_display_name: 'Max', p_score: score, p_enemies: 3, p_rules: 'abcdef12', p_replay: { v: 1 }, p_keep_replay_top: 3, ...over });
+const aRefusal = (who) => ({ p_user_id: who, p_per_minute: 5, p_refused: true });
+/** Time goes by: everything that is there gets older. */
+const later = (db, seconds) => db.exec(`update public.scores set created_at = created_at - interval '${seconds} seconds'; update public.score_refusals set refused_at = refused_at - interval '${seconds} seconds';`);
 const replayOf = (n) => {
   const ev = []; let ms = 400, s = 0;
   for (let i = 0; i < n; i++) { ms += 200 + (i % 7) * 37; const c = 'PGHM'[i % 4]; s += { P: 200, G: 150, H: 100, M: 0 }[c]; ev.push([ms, i % 3, c, s]); }
@@ -54,7 +74,7 @@ const replayOf = (n) => {
 {
   const db = await supabaseLike(); const { as, tryq } = roleRunner(db);
   await db.exec(sql);
-  console.log('docs/leaderboard.sql (v2.3) executed in PostgreSQL (PGlite)');
+  console.log(`docs/leaderboard.sql (v2.4.1) executed in PostgreSQL ${(await db.query('show server_version')).rows[0].server_version} (PGlite)`);
   await db.exec(sql);
   ok('the script can run twice (idempotent)', true);
 
@@ -92,6 +112,112 @@ const replayOf = (n) => {
   ok(`an oversized replay (${Math.round(huge.length / 1024)} KB) is refused by the 512 KB text check`, !r10.ok && /scores_replay_size/i.test(r10.err), r10.err);
   const idx = await tryq(`select indexname from pg_indexes where tablename = 'scores' order by 1`);
   ok('indexes for the top 10 and for the per-player rate check exist', idx.ok && ['scores_board_score_idx', 'scores_user_recent_idx'].every(n => idx.rows.some(r => r.indexname === n)), JSON.stringify(idx.rows));
+
+  console.log('── v2.4.1: what the browser gets of it: nothing ──');
+  const denied = (r) => !r.ok && /permission denied/i.test(r.err);
+  const seen = []; for (const [role, sub] of [['anon', null], ['authenticated', A]]) for (const q of [
+    `select public.submit_score(p_user_id := '${A}', p_per_minute := 5, p_refused := true)`, `select run_id from public.scores`,
+    `select * from public.score_refusals`, `insert into public.score_refusals (user_id) values ('${B}')`, `delete from public.score_refusals`
+  ]) seen.push([role, q, await as(role, sub, () => tryq(q))]);
+  ok('neither a visitor nor a signed-in player can call submit_score, read run_id, or read, write or delete refused attempts', seen.length === 10 && seen.every(s => denied(s[2])), JSON.stringify(seen.filter(s => !denied(s[2]))));
+  const bare = await tryq(`select relname from pg_class c where relnamespace = 'public'::regnamespace and relkind = 'r' and (not relrowsecurity or not exists (select from pg_policy where polrelid = c.oid))`);
+  const open = await tryq(`select proname from pg_proc where pronamespace = 'public'::regnamespace and (prosecdef or not coalesce(proconfig @> array['search_path=""'], false))`);
+  ok('what Supabase\'s security advisor looks for: row-level security with a policy on every table, a fixed search_path, no security definer', bare.ok && !bare.rows.length && open.ok && !open.rows.length, JSON.stringify([bare, open]));
+}
+
+// ── v2.4.1: submit_score ──────────────────────────────────────────────────────────────
+console.log('── v2.4.1: submit_score answers as it should, and as its stand-in in the other suites does ──');
+{
+  const db = await supabaseLike(); await db.exec(sql);
+  let clock = Date.now(); const fake = fakeScoreDb({ now: () => clock });
+  // [what happens, what it should answer]; a number: so many seconds go by
+  const script = [
+    [aRun(A, 'run-0001', 500), 'stored', 1], [aRun(A, 'run-0001', 500), 'duplicate', 1],                 // the answer got lost, the game sends it again
+    [aRun(B, 'run-0001', 700), 'stored', 1], [aRun(A, 'run-0001', 500), 'duplicate', 2],                 // the id counts per player; the rank is today's
+    [aRun(A, null, 500), 'stored', 2], [aRun(A, null, 500), 'stored', 2],                                // games before v2.4.1: no id, never a duplicate
+    [aRefusal(A), 'refused'], [aRun(A, 'run-0002', 400), 'stored', 5],                                   // the 4th and 5th attempt of this minute
+    [aRun(A, 'run-0003', 900), 'slow_down'], [aRefusal(A), 'slow_down'],
+    [aRun(A, 'run-0002', 400), 'duplicate', 5],                                                          // stored already, so not one too many
+    [aRun(B, 'run-0002', 600), 'stored', 2], 59, [aRun(A, 'run-0003', 900), 'slow_down'], 2, [aRun(A, 'run-0003', 900), 'stored', 1],
+    [aRun(A, 'run-0004', 1000, { p_board: 'other' }), 'stored', 1], [aRun(A, 'run-0005', 5, { p_replay: null }), 'stored', 8], [aRun(A, 'run-0005', 5), 'duplicate', 8]
+  ];
+  const wrong = [], different = [];
+  for (const step of script) {
+    if (typeof step === 'number') { clock += step * 1000; await later(db, step); continue; }
+    const [args, status, rank] = step, real = await submit(db, args), its = fake.submit_score(args), what = JSON.stringify([args.p_run_id, args.p_score, real, its]);
+    if (real.status !== status || real.rank !== rank) wrong.push(what);
+    if (!isDeepStrictEqual(real, its)) different.push(what);
+  }
+  ok('stored, duplicate, slow_down, refused: the limit counts both, a duplicate is never one too many, a minute later there is room', wrong.length === 0, wrong.join(' · '));
+  ok('the stand-in gives the same answers, down to id, rank and replay_kept', different.length === 0, different.join(' · '));
+  const cols = 'user_id, run_id, board, display_name, score, enemies, rules, replay', table = (await db.query(`select id::int, ${cols} from public.scores order by id`)).rows;
+  const without = table.filter(r => !r.replay).map(r => r.score).join();                                 // 400 came in as #5, the 5 had none
+  ok('…and has the same rows; a run keeps its replay only if it comes in among the best 3 (3 in here)', isDeepStrictEqual(table, fake.rows.map(({ created_at, ...r }) => r)) && without === '400,5', without + JSON.stringify(table));
+  const names = (await db.query(`select proargnames as n from pg_proc where proname = 'submit_score'`)).rows;
+  ok('…and knows the same parameters', names.length === 1 && isDeepStrictEqual([...names[0].n], PARAMS), JSON.stringify([names, PARAMS]));
+  const twice = await db.query(`insert into public.scores (user_id, run_id, display_name, score) values ('${A}', 'run-0001', 'Max', 1)`).then(() => 'stored', e => e.code);
+  ok('the table itself takes no run twice, whoever writes to it', twice === '23505', twice);
+
+  const locks = async () => (await db.query(`select classid, objid from pg_locks where locktype = 'advisory' and granted`)).rows.length, held = [];
+  await db.exec('begin'); for (const who of [A, A, B]) { await db.query(`select public.submit_score('${who}', 99, true)`); held.push(await locks()); }
+  await db.exec('commit'); held.push(await locks());
+  ok('a player\'s attempt holds a lock of their own until its transaction is over', held.join() === '1,1,2,0', held.join());
+  await db.exec(`delete from auth.users where id = '${A}'`);
+  const left = (await db.query(`select (select count(*)::int from public.scores where user_id = '${A}') as runs, (select count(*)::int from public.score_refusals where user_id = '${A}') as refusals, (select count(*)::int from public.scores) as others`)).rows[0];
+  ok('a deleted player\'s runs and refused attempts go with the account', left.runs === 0 && left.refusals === 0 && left.others === 2, JSON.stringify(left));
+}
+
+console.log('── v2.4.1: the real Edge Function code on the real SQL ──');
+{
+  const db = await supabaseLike(); await db.exec(sql);
+  const fetchImpl = async (u, init) => {
+    if (new URL(u).pathname === '/auth/v1/user') return new Response(JSON.stringify({ id: A }));
+    if (new URL(u).pathname !== '/rest/v1/rpc/submit_score') return new Response('{}', { status: 404 });
+    try { return new Response(JSON.stringify(await submit(db, JSON.parse(init.body)))); }
+    catch (e) { return new Response(JSON.stringify({ code: e.code, message: e.message }), { status: 400 }); }
+  };
+  const handle = makeHandler({ env: { SUPABASE_URL: 'https://p.supabase.co', SUPABASE_SECRET_KEYS: '{"default":"sb_secret_S"}' }, fetchImpl, log: { error() {}, warn() {} } });
+  const post = async (seed, over = {}) => {
+    const { run } = simulateRun(LB, { seed, seconds: 60 });
+    const res = await handle(new Request('https://p.supabase.co/functions/v1/submit-score', { method: 'POST', headers: { Authorization: 'Bearer a.b.c' }, body: JSON.stringify({ run_id: 'run-000' + seed, board: 'endless', display_name: 'Max', score: run.score, enemies: run.enemies, rules: run.rules, replay: run.replay, ...over }) }));
+    return { status: res.status, ...(await res.json()) };
+  };
+  const rows = async (t) => (await db.query(`select count(*)::int as n from public.${t}`)).rows[0].n;
+  const eight = (await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map(n => post(n)))).map(r => r.status).sort().join();
+  ok('8 runs at once → 5 × 201 and 3 × 429, five rows', eight === '201,201,201,201,201,429,429,429' && (await rows('scores')) === 5, eight);
+  await later(db, 61);
+  const first = await post(9), again = await post(9);
+  ok('the same run twice → 201, then 200 with the same id and rank; one row more', first.status === 201 && again.status === 200 && again.duplicate && again.id === first.id && again.rank === first.rank && (await rows('scores')) === 6, JSON.stringify([first, again]));
+  const { run } = simulateRun(LB, { seed: 10, seconds: 60 });
+  const big = await post(10, { replay: { ...run.replay, padding: 'x'.repeat(530000) } }), zero = await post(10, { replay: { ...run.replay, padding: '\u0000' } }), tampered = await post(10, { score: run.score + 5000 });
+  ok('what the table refuses (a replay over 512 KB, a NUL character) is final, 422, like a forged score', big.status === 422 && big.code === 'database' && zero.status === 422 && zero.code === 'database' && tampered.status === 422 && tampered.code === 'score', JSON.stringify([big, zero, tampered]));
+  const fifth = await post(11), sixth = await post(12);
+  ok('…and all three count: the next run is the 5th attempt of this minute, the one after gets 429', (await rows('score_refusals')) === 3 && fifth.status === 201 && sixth.status === 429, JSON.stringify([fifth.status, sixth.status]));
+}
+
+// ── upgrade from v2.3 / v2.4 (what the live project has) ──────────────────────────────
+console.log('── upgrades ──');
+{
+  const db = await supabaseLike(); const { as, tryq } = roleRunner(db);
+  await db.exec(sqlV23);
+  // what the function of v2.3/v2.4 does: count, then insert
+  const oldInsert = (score) => as('service_role', null, () => tryq(`insert into public.scores (user_id, board, display_name, score, enemies, rules, replay) values ('${A}', 'endless', 'Old', ${score}, 3, 'abcdef12', '{"v":1}') returning *`));
+  const oldCount = () => as('service_role', null, () => tryq(`select id from public.scores where user_id = '${A}' and created_at >= now() - interval '1 minute' limit 5`));
+  await oldInsert(100); await oldInsert(100);
+  await db.exec(sql);
+  const kept = await tryq(`select display_name, score, run_id from public.scores order by id`);
+  ok('upgrade v2.3 → v2.4.1: the runs on the board stay, also two that are alike', kept.ok && kept.rows.length === 2 && kept.rows.every(r => r.display_name === 'Old' && r.score === 100 && r.run_id === null), JSON.stringify(kept));
+  const still = await oldInsert(300), counted = await oldCount();
+  ok('…and the function that is deployed today keeps working until the new one is', still.ok && still.rows[0].run_id === null && counted.ok && counted.rows.length === 3, JSON.stringify([still.err, counted.err]));
+  const next = await submit(db, aRun(A, 'run-0001', 200)); await oldInsert(400);
+  const full = await submit(db, aRun(A, 'run-0002', 200));
+  ok('…its runs count for the new one too', next.status === 'stored' && next.rank === 2 && full.status === 'slow_down', JSON.stringify([next, full]));
+  const schema = async () => (await db.query(`select conname as name, pg_get_constraintdef(oid) as what from pg_constraint where connamespace = 'public'::regnamespace
+    union all select indexname, indexdef from pg_indexes where schemaname = 'public' union all select policyname, tablename from pg_policies
+    union all select relname, relacl::text from pg_class where relnamespace = 'public'::regnamespace union all select proname, proacl::text from pg_proc where pronamespace = 'public'::regnamespace order by 1, 2`)).rows;
+  const once = await schema(); await db.exec(sql);
+  const same = await submit(db, aRun(A, 'run-0001', 200)), twice = await schema();
+  ok('…and running the file once more changes nothing: not the rows, not the rules, not the rights', same.status === 'duplicate' && same.id === next.id && (await tryq(`select from public.scores`)).rows.length === 5 && once.length > 30 && isDeepStrictEqual(once, twice), JSON.stringify([same, once.length, twice.filter(t => !once.some(o => isDeepStrictEqual(o, t)))]));
 }
 
 // ── upgrade from v2.2 ─────────────────────────────────────────────────────────────────
@@ -102,7 +228,7 @@ const replayOf = (n) => {
   ok('(baseline) under v2.2 a player could insert directly', before.ok, before.err);
   await db.exec(sql);
   const after = await as('authenticated', A, () => tryq(`insert into public.scores (user_id, board, display_name, score) values ('${A}', 'endless', 'New', 60)`));
-  ok('upgrade v2.2 → v2.3 removes the direct INSERT right', !after.ok && /permission denied/i.test(after.err), after.err);
+  ok('upgrade v2.2 → v2.4.1 removes the direct INSERT right', !after.ok && /permission denied/i.test(after.err), after.err);
   const pol = await tryq(`select policyname from pg_policies where tablename = 'scores' order by 1`);
   ok('…and the old insert policy; only the read policy remains', pol.ok && pol.rows.length === 1 && pol.rows[0].policyname === 'scores are readable by everyone', JSON.stringify(pol.rows));
   const con = await tryq(`select conname from pg_constraint where conrelid = 'public.scores'::regclass and conname like 'scores_replay%'`);

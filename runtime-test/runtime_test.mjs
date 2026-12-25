@@ -950,28 +950,21 @@ if (want('G10')) {
   const handlerPath = path.join(HERE, '..', 'supabase', 'functions', 'submit-score', 'handler.js');
   if (!sbVendored || !fs.existsSync(handlerPath)) { S('G10', 'online leaderboard in the browser', 'vendor/supabase-js.js or the function handler missing (see runtime-test/README.md)'); }
   else {
-    const { makeHandler } = await import(pathToFileURL(handlerPath).href);
+    const { makeHandler, RUN_ID } = await import(pathToFileURL(handlerPath).href);
+    const { fakeScoreDb } = await import(pathToFileURL(path.join(HERE, '..', 'tests', 'submit_score_fake.mjs')).href);
     const UID = '11111111-1111-1111-1111-111111111111', SECRET = 'sb_secret_RT_SERVER_ONLY';
     const b64u = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
     const ACCESS = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({ sub: UID, role: 'authenticated', is_anonymous: true, exp: Math.floor(Date.now() / 1000) + 3600 })}.sig`;
-    const net = { signups: 0, fnCalls: [], inserts: [], reads: 0, browserKeys: new Set(), browserBodies: [] };
+    const net = { signups: 0, fnCalls: [], reads: 0, browserKeys: new Set(), browserBodies: [] };
     const table = [{ id: 1, user_id: '99999999-9999-9999-9999-999999999999', display_name: 'Ann', score: 900, enemies: 3, board: 'endless', rules: '', created_at: '2026-11-20T10:00:00Z', replay: null }];
-    const J = (status, body, headers = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
-    // the function's own backend (Auth + PostgREST), in Node — only the handler talks to it
+    const J = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    // the function's own backend (Auth + submit_score), in Node — only the handler talks to it
+    const db = fakeScoreDb({ rows: table });
     const backend = async (u, init = {}) => {
-      const url = new URL(u); const method = (init.method || 'GET').toUpperCase(); const h = Object.fromEntries(new Headers(init.headers || {}).entries());
+      const url = new URL(u), h = Object.fromEntries(new Headers(init.headers || {}).entries());
       if (h.apikey !== SECRET) return J(401, { message: 'bad apikey' });
       if (url.pathname === '/auth/v1/user') return h.authorization === 'Bearer ' + ACCESS ? J(200, { id: UID }) : J(401, { msg: 'invalid JWT' });
-      if (url.pathname === '/rest/v1/scores' && method === 'GET') {
-        let rows = table.slice();
-        const v = (k) => (url.searchParams.get(k) || '').replace(/^[a-z]+\./, '');
-        if (url.searchParams.get('board')) rows = rows.filter(r => r.board === v('board'));
-        if (url.searchParams.get('user_id')) rows = rows.filter(r => r.user_id === v('user_id'));
-        if (url.searchParams.get('created_at')) rows = rows.filter(r => r.created_at >= v('created_at'));
-        if (url.searchParams.get('score')) rows = rows.filter(r => r.score > Number(v('score')));
-        return J(200, rows.slice(0, Number(url.searchParams.get('limit') || rows.length)).map(r => ({ id: r.id })), { 'content-range': `*/${rows.length}` });
-      }
-      if (url.pathname === '/rest/v1/scores' && method === 'POST') { const row = { id: table.length + 1, created_at: new Date().toISOString(), ...JSON.parse(init.body) }; table.push(row); net.inserts.push(row); return J(201, [row]); }
+      if (url.pathname === '/rest/v1/rpc/submit_score') return J(...db.rpc(JSON.parse(init.body)));
       return J(404, {});
     };
     const handler = makeHandler({ env: { SUPABASE_URL: 'https://testproj.supabase.co', SUPABASE_SECRET_KEYS: JSON.stringify({ default: SECRET }) }, fetchImpl: backend, log: { error() {}, warn() {} } });
@@ -1010,14 +1003,14 @@ if (want('G10')) {
     const signupsBefore = net.signups;
     await boot(page, true);
     await waitFor(page, async () => (await import('/LeaderboardService.js')).default.status === 'online', 8000);
-    const ins = net.inserts[0], fn = net.fnCalls[0];
+    const ins = table[1], fn = net.fnCalls[0];
     const secretLeak = net.browserBodies.some(b => b.includes('sb_secret_'));
     // Chromium logs every 4xx fetch as "Failed to load resource …" — the forged submit's 422 is expected here
     const gameErrors = page.log.errors.filter(e => !/Failed to load resource: the server responded with a status of 422/.test(e));
-    T('G10', 'online (real supabase-js → the REAL submit-score handler): real play is accepted and stored as the looked-up player; browser uses only the publishable key + its session token, never the secret; a tampered score gets 422 (final); ONLINE ✓; world board lists both; reload reuses the session',
-      online && played.length === 6 && sub.remote === 'sent' && sub.remoteRank === 1 && fn && fn.auth === 'Bearer ' + ACCESS && fn.apikey === 'sb_publishable_RT' && !('user_id' in fn.body) && ins && ins.display_name === 'Online Max' && ins.user_id === UID && ins.score === sub.score && net.inserts.length === 1
+    T('G10', 'online (real supabase-js → the REAL submit-score handler): real play is accepted and stored as the looked-up player, with the id the game gave the run; browser uses only the publishable key + its session token, never the secret; a tampered score gets 422 (final); ONLINE ✓; world board lists both; reload reuses the session',
+      online && played.length === 6 && sub.remote === 'sent' && sub.remoteRank === 1 && fn && fn.auth === 'Bearer ' + ACCESS && fn.apikey === 'sb_publishable_RT' && !('user_id' in fn.body) && ins && ins.display_name === 'Online Max' && ins.user_id === UID && ins.score === sub.score && RUN_ID.test(fn.body.run_id) && ins.run_id === fn.body.run_id && table.length === 2
       && forged && forged.status === 422 && forged.permanent === true && [...net.browserKeys].every(k => k === 'sb_publishable_RT') && !secretLeak && boardLabel === 'ONLINE ✓' && /Online Max/.test(worldText) && /Ann/.test(worldText) && signupsBefore === 1 && net.signups === 1 && gameErrors.length === 0,
-      JSON.stringify({ online, played, sub, forged, boardLabel, world: worldText.slice(0, 120), inserts: net.inserts.length, signups: net.signups, keys: [...net.browserKeys], gameErrors: gameErrors.slice(0, 2), expected422Logs: page.log.errors.length - gameErrors.length }));
+      JSON.stringify({ online, played, sub, forged, boardLabel, world: worldText.slice(0, 120), inserts: table.length - 1, runId: fn && fn.body.run_id, signups: net.signups, keys: [...net.browserKeys], gameErrors: gameErrors.slice(0, 2), expected422Logs: page.log.errors.length - gameErrors.length }));
     await page.ctx.close();
   }
 }

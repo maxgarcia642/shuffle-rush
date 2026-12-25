@@ -1,3 +1,64 @@
+# SHUFFLE RUSH v2.4.1 — Online board: the limit holds, and no run is stored twice (Claude, Dec 25, 2026)
+
+v2.4.1 closes the two findings on the online board that v2.4.0 left open, because they need a change in the database and a new deploy. The rest of the game is untouched. Merging it changes nothing on Supabase: that takes the steps under "going live", in their order.
+
+## v2.4.1 — what changed
+| Area | What it does now | Files | Proof |
+|---|---|---|---|
+| The limit holds | Looking at a player's last minute and storing the run are one step in the database, and a player's attempts go through it one by one. Of eight runs sent at the same instant, five get in and three are told to wait. Until now all eight got in. | `docs/leaderboard.sql` (`submit_score`), `handler.js` | `function_handler.test.mjs`, `leaderboard_sql.test.mjs`, `live_check.mjs` |
+| No run twice | The game gives a run its id before it sends it for the first time, and the database takes an id once per player. When the answer to a stored run is lost on the way, the game sends the run again and gets the place it already has. The same goes for two open tabs that send the same waiting run. | `LeaderboardService.js`, `docs/leaderboard.sql`, `handler.js` | `supabase_adapter.test.mjs`, `leaderboard_sql.test.mjs`, `run.mjs`, G10 |
+| Refused attempts count | A forged or broken run uses up one of the five attempts a minute. Until now nothing counted them, so forged runs could be tried out without end. | `docs/leaderboard.sql` (`score_refusals`), `handler.js` | `function_handler.test.mjs`, `leaderboard_sql.test.mjs` |
+| Older games | A game that sends no id gets its runs in as before. The limit holds for it too, but a run it sends again counts as a new one. | `handler.js` | `function_handler.test.mjs`, `leaderboard_sql.test.mjs` |
+
+## v2.4.1 — going live
+Three steps, in this order. The board works after each of them, so there is no hurry between two.
+
+1. **Database.** Run the whole of `docs/leaderboard.sql` in the project's SQL editor, or as a migration the way v2.3 went in. Every run on the board stays, running it twice does no harm, and the function that is deployed today keeps working. The editor may ask whether you are sure: the file takes a few rules away and puts them back at once (`drop … if exists`). Then check who may call the new function:
+   ```sql
+   select r.rolname as role, has_function_privilege(r.rolname, p.oid, 'execute') as may_call
+   from pg_proc p, pg_roles r
+   where p.proname = 'submit_score' and r.rolname in ('anon', 'authenticated', 'service_role')
+   order by 1;
+   ```
+   `service_role` has to say true, the other two false. The security advisor had 0 findings and should still have none. Once anonymous sign-ins are on, it may list the rules of both tables for information (0012: anonymous players share a role with signed-in ones). For this board that is right.
+2. **Function.** Deploy `supabase/functions/submit-score/`: all three files, with verify_jwt on. Do it in the dashboard, or from this folder with the Supabase CLI:
+   ```
+   supabase functions deploy submit-score --project-ref ytspdwpkwusgynjetnap --use-api
+   ```
+   From here on the limit holds for every version of the game, and names are cut by the rule of v2.4.
+3. **Game.** Publish `LeaderboardService.js` and this file. From here on no run is stored twice. (If v2.4.0 isn't published yet, its install list below covers both.)
+
+**Then the live check,** as soon as anonymous sign-ins are on (see v2.3, honest limits) and before you tell anybody about the board: `tests/live_check.mjs` should say **12 passed, 0 failed**. Its first lines say how to run it, and how to delete the four rows it leaves on the board. If only "the same run once more" and "eight more runs" fail, the old function is still deployed. If the honest run gets a 502, step 1 is missing.
+
+**In the wrong order** no run is lost. Function before database: the function answers 502, and the runs wait in the game (the newest 20) until step 1 is done. Game before function: the board works as in v2.4.0.
+
+**The way back:** deploy `supabase/functions/submit-score/` as it was in v2.4.0. The database can stay as it is.
+
+## v2.4.1 — decisions, and why
+- **The score check stays in the Edge Function.** Only counting and storing moved into the database, because only there can they be one step. The rules still exist once, in `ScoreRules.js`.
+- **A run that comes again is answered before the limit is looked at,** so it never uses up an attempt.
+- **The attempt that is one too many is not counted itself.** Otherwise a game that keeps asking would never get in again.
+- **What counts as refused:** everything that is turned down once the session has been checked. That is a body that is too large or broken, a board that isn't online, a run that breaks the rules, and a row the database refuses. A missing session, or a database that can't be reached, doesn't count.
+
+## v2.4.1 — how it was tested
+- `node tests/all.mjs` → **356 of 356** in seven suites (339 in v2.4.0). These suites have no database. They use a stand-in for `submit_score`, and `leaderboard_sql.test.mjs` plays the same calls on both and compares every answer.
+- `tests/supabase_adapter.test.mjs` → **28 of 28**. `tests/leaderboard_sql.test.mjs` → **38 of 38** in PostgreSQL 19.0 (PGlite), with the real function code on the real SQL, and with the upgrade from v2.3's schema, which is the one the live project has.
+- The same suites on the code of v2.4.0, to see whether they notice: all eight runs of one instant got in, the run that was sent again was there twice, and forged runs were never told to wait.
+- `tests/live_check.mjs` → **12 of 12** against an imitation of the project on one computer: the real supabase-js, the real function code and the real SQL, over HTTP. With the function of v2.4.0 the repeated run was on the board twice, and all eight runs got in.
+- Every step of going live and both wrong orders, on the same imitation, with the game of v2.4.0 and of v2.4.1.
+- `runtime-test/` → all **90** checks passed in headless Chromium, group by group (`ONLY=…`), N2 at the second try. G10 now also checks the id. Other programs kept the computer busy, and a run of the whole suite had 87 of 90: C12 got only 3 frames a second, and U12 and U7 ran into the bug below.
+
+## v2.4.1 — found on the way, not fixed here
+- **Dancer Lab (in v2.4.0 too):** whoever leaves the Lab while its progress window is up can't add any files after that, until the page is reloaded. `showUploadProgress()` in `ImageUploadScene.js` goes on using the window that went with the scene, and throws.
+
+## v2.4.1 — not tested
+- **Nothing was run on the live project,** neither the SQL nor the function.
+- **Two attempts inside the database at the very same moment.** The database of the tests has a single connection. It shows that an attempt holds its player's lock until it is done; the race itself is what `live_check.mjs` is for.
+- **Deno.** There was none at hand. `deno_function.test.mjs` is adapted and ran with Node in Deno's place (8 of 8). `index.ts`, the only file that uses Deno, is unchanged.
+- **The live project's Postgres version** was not looked up. The SQL needs PostgreSQL 13 or newer.
+
+---
+
 # SHUFFLE RUSH v2.4.0 — Finishing pass (Claude, Dec 23–24, 2026: rhythm, stage, uploads, menu, phones, then two reviews)
 
 v2.4.0 puts v2.3.0 on this repo's flat layout, keeps the safety fixes that only `main` had, and then works through what the game is meant to be: notes that are always on the beat, a show that moves with the song, and uploads you can play as or against. Each line names the check that proves it.
@@ -24,7 +85,7 @@ v2.4.0 puts v2.3.0 on this repo's flat layout, keeps the safety fixes that only 
 | Power-ups | A pause costs no power-up any time. The 12 s of DOUBLE DOWN are 12 s of play, and a star on the stage waits with the game. | `Powerups.js`, `GameScene.js` | `game.test.mjs`, `run.mjs`, C9 |
 | Small things | A video's card shows its length. The empty Lab says that uploads stay in the browser. A tap on STORAGE says how much room is used. The credits name the open-source code. | `ImageUploadScene.js`, `SettingsScene.js`, `Uploads.js`, `CreditsScene.js` | U1, G4, `uploads.test.mjs`, `run.mjs` |
 
-New registry keys: `playAs`, `playAgainst` (which upload is YOU and RIVAL; empty by default) and `liteShow` (not saved). Every older key, scene key and asset path is unchanged. Scoring is unchanged too. One rule in `ScoreRules.js` did change: a name is now cut after 16 whole letters, where it could cut a rare letter (one outside the usual alphabets) in half. The `submit-score` function on Supabase still has the old rule; deploy it again when convenient, nothing else depends on it.
+New registry keys: `playAs`, `playAgainst` (which upload is YOU and RIVAL; empty by default) and `liteShow` (not saved). Every older key, scene key and asset path is unchanged. Scoring is unchanged too. One rule in `ScoreRules.js` did change: a name is now cut after 16 whole letters, where it could cut a rare letter (one outside the usual alphabets) in half. The `submit-score` function on Supabase keeps the old rule until it is deployed again (v2.4.1, going live, step 2).
 
 ## v2.4 — please do this once
 **Calibrate again** (Settings → LATENCY) if you calibrated an older version. The old offset contains the wait for the next frame, which the game now takes off itself: about 10 ms with keys or a mouse at 60 frames a second, more with a finger on the screen or on a slow device.
@@ -76,7 +137,7 @@ Lightning and ZzFX are used as code; the NET and FLOW backdrops follow ideas fro
 - **Not tried with the real songs and dancer art,** which aren't in this repo. The new detector has only heard made-up songs.
 - **The iPhone's ringer switch** may still mute the game in Safari.
 - **The flash rule is a count, not a measurement.** The game counts its own flashes, lane lights and pulses on the beat and keeps them under three a second. The picture was not run through a photosensitivity analyser, and a video or GIF you upload can still flash as it likes.
-- **Two findings on the online board are open,** because they need a change in the database and a new deploy. The function counts a player's runs of the last minute and stores the new run in two steps, so two runs sent at the same instant can both get past the limit of five. And a run whose answer is lost on the way is sent again and can be stored twice.
+- **Two findings on the online board were left open,** because they need a change in the database and a new deploy; v2.4.1 closes them. The function counted a player's runs of the last minute and stored the new run in two steps, so two runs sent at the same instant could both get past the limit of five. And a run whose answer was lost on the way was sent again and could be stored twice.
 - **The credits name the open-source code, not each licensed song.** That list has to come from whoever holds the licences.
 - **A video is copied to the stage on a timer,** whether or not it has a new frame. Asking the browser for each new frame (`requestVideoFrameCallback`) would save a little work. It was left out because it could not be tried in Safari here.
 - **A file's type is taken from what the browser says and from its name,** and the content then has to decode. A file with neither is refused with a message; its content is not looked at to guess.

@@ -659,7 +659,7 @@ if (want('G')) {
   });
   const mono = g3.ms.every((v, i, a) => i === 0 || v >= a[i - 1]);
   T('G3', 'run → local board with replay ([ms,lane,code,score], monotonic, MISS events from real unhit markers)', g3.submit && g3.submit.rank === 1 && g3.submit.remote === 'skipped' && g3.top[0][0] === 'RT Tester' && g3.top[0][1] === 4321 && g3.top[0][2] && g3.events >= 2 && g3.misses >= 1 && mono, JSON.stringify({ ...g3, ms: g3.ms.slice(0, 6) }));
-  await startScene(page, 'GameScene'); await page.waitForTimeout(2500);
+  await startScene(page, 'GameScene'); await waitFor(page, () => window.__game.scene.getScene('GameScene').ghost?.i > 0, 12000);     // it passes the first note of its run: 2.5 s, longer on a busy computer
   const g3b = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { ghost: !!s.ghost, name: s.ghost && s.ghost.name, text: s.ghostText && s.ghostText.text, advanced: s.ghost ? s.ghost.i : -1 }; });
   await page.evaluate(() => { window.__game.registry.set('timingMode', 'strict'); });
   await startScene(page, 'GameScene'); await page.waitForTimeout(1500);
@@ -711,6 +711,24 @@ if (want('G')) {
     S('G5', 'video gallery', 'the page could not record a clip');
   }
 
+  // G5b — DELETE in the video gallery asks every time, for every video by itself, and remembers no "SURE?" from an earlier visit
+  const kept5 = await page.evaluate(() => { const r = window.__game.registry, was = r.get('customVideos'); r.set('customVideos', ['one', 'two', 'three'].map(k => ({ key: 'rt-' + k, name: k + '.webm', duration: 2, w: 96, h: 64 }))); return was; });
+  const gallery = () => page.evaluate(() => {
+    const says = [], walk = (o) => { if (/^(DELETE|SURE\?)$/.test(o.text || '')) says.push(o.text); (o.list || []).forEach(walk); };
+    (window.__game.scene.getScene('SettingsScene')._overlay || []).forEach(walk);
+    return says.join() + ' | ' + window.__game.registry.get('customVideos').map(v => v.key.slice(3)).join();
+  });
+  const openGallery = async () => { await page.evaluate(() => { const s = window.__game.scene.getScene('SettingsScene'); s._closeOverlay(); s._openGallery(); }); await page.waitForTimeout(250); };
+  const tapDelete = async (row) => { await clickWorld(page, 512 + 330, 186 + row * 88); await page.waitForTimeout(250); return gallery(); };
+  await startScene(page, 'SettingsScene'); await openGallery(); const g5b = { first: await tapDelete(0) };
+  await startScene(page, 'MenuScene'); await startScene(page, 'SettingsScene'); await openGallery(); g5b.nextVisit = await tapDelete(0);
+  await openGallery(); g5b.openedAgain = await tapDelete(0); g5b.another = await tapDelete(1);
+  await waitFor(page, () => { let n = 0; const walk = (o) => { if (o.text === 'DELETE') n++; (o.list || []).forEach(walk); }; window.__game.scene.getScene('SettingsScene')._overlay.forEach(walk); return n === 3; }, 8000);
+  g5b.waited = await gallery(); await tapDelete(0); await tapDelete(0); await page.waitForTimeout(400); g5b.gone = await gallery();
+  await page.evaluate((was) => window.__game.registry.set('customVideos', was || []), kept5);
+  const asks = 'SURE?,DELETE,DELETE | one,two,three';
+  T('G5b', 'VIDEO GALLERY: DELETE asks again on the next visit and when the gallery is opened again, each video by itself; without a second tap every button goes back to DELETE; two taps delete', g5b.first === asks && g5b.nextVisit === asks && g5b.openedAgain === asks && g5b.another === 'SURE?,SURE?,DELETE | one,two,three' && g5b.waited === 'DELETE,DELETE,DELETE | one,two,three' && g5b.gone === 'DELETE,DELETE | two,three', JSON.stringify(g5b));
+
   // G6 — Block P: ambient object/tween budget per PARTICLES setting
   const census = async (d) => {
     await page.evaluate((d) => { window.__game.registry.set('particleDensity', d); }, d);
@@ -751,6 +769,27 @@ if (want('G')) {
   await page.evaluate(() => window.__game.scene.getScene('GameScene').hidePlaylistDisplay()); await page.waitForTimeout(400);
   const afterHide = await page.evaluate(() => ({ inputs: document.querySelectorAll('input[data-sr-search]').length, kb: window.__game.scene.getScene('GameScene').input.keyboard.enabled }));
   T('G8', 'playlist search: DOM box over the canvas, typing "super" → 1 row (Supercell) with 0 game hits fired; clear → all rows; closing removes the box and restores keys', inputCount === 1 && typed.visible && typed.shown.join() === 'supercell' && typed.hits === 0 && typed.kbEnabled === false && cleared === typed.total && afterHide.inputs === 0 && afterHide.kb === true, JSON.stringify({ inputCount, typed, cleared, afterHide }));
+  // G8c — closed and opened again before the old list has faded out
+  const again8 = await page.evaluate(async () => {
+    const s = window.__game.scene.getScene('GameScene'), lists = () => s.children.list.filter(o => o.type === 'Container' && o.depth === 2500).length, until = async (ok) => { for (let i = 0; i < 40 && !ok(); i++) await new Promise(r => setTimeout(r, 100)); return ok(); };
+    s.showPlaylistDisplay(); await until(() => s.playlistContainer.alpha === 1); s.hidePlaylistDisplay(); s.showPlaylistDisplay();
+    const res = { faded: await until(() => lists() === 1), list: await until(() => s.playlistContainer?.active && s.playlistContainer.alpha === 1), rows: s._playlistRowObjs.filter(o => o.active).length > 0, open: s.playlistDisplayVisible };
+    s.hidePlaylistDisplay(); return { ...res, closed: await until(() => lists() === 0), boxes: document.querySelectorAll('input[data-sr-search]').length };
+  });
+  T('G8c', 'the playlist closed and opened again at once: the new list stays (not just its search box), and closing leaves nothing behind', again8.faded && again8.list === true && again8.rows && again8.open && again8.closed && again8.boxes === 0, JSON.stringify(again8));
+  // G8d — the pause button lies above the open list. Pressed there, the run goes on; here it ends in the same moment, with the list still fading
+  await page.evaluate(() => {
+    const s = window.__game.scene.getScene('GameScene'); s.togglePause(); s.togglePlaylistDisplay();
+    s.togglePause = () => { delete s.togglePause; s.togglePause(); window.__resumed = { paused: s.isPaused, open: s.playlistDisplayVisible }; s.playPlayerDeath(); };
+  });
+  await page.waitForTimeout(500);
+  await clickWorld(page, ...await page.evaluate(() => { const b = window.__game.scene.getScene('GameScene').pauseButton; return [b.x, b.y]; }));
+  await waitFor(page, () => window.__game.scene.getScene('GameScene').children.list.some(o => o.text === 'TRY AGAIN'), 20000);
+  const end8 = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'), b = s.children.list.find(o => o.text === 'TRY AGAIN'); delete s.togglePause; return { ...window.__resumed, lists: s.children.list.filter(o => o.type === 'Container' && o.depth === 2500).length, button: b ? [b.x, b.y] : null }; });
+  await shot(page, '16b-game-over-after-the-playlist');
+  if (end8.button) await clickWorld(page, ...end8.button);
+  const newRun8 = await waitFor(page, () => !window.__game.scene.getScene('GameScene').isDying, 5000);
+  T('G8d', 'the pause button pressed with the playlist open: the run goes on without the list, and if it ends at once, GAME OVER is free and TRY AGAIN starts a new run', end8.paused === false && end8.open === false && end8.lists === 0 && newRun8, JSON.stringify({ ...end8, newRun: newRun8 }));
   await page.evaluate(async () => {
     // Dancer Lab drops "ghost" tracks that have no audio data, so give both a real (placeholder) clip
     const b = await (await fetch('/assets/back-2-back-by-one-wave.mp3')).arrayBuffer();
@@ -1117,7 +1156,7 @@ if (want('U')) {
   T('U8', 'a song uploaded again under the same name replaces the old file, also after a reload', first.n === 1 && second.n === 1 && first.key === second.key && first.sum !== second.sum && first.stored && second.stored && after.key === second.key && after.sum === second.sum, JSON.stringify({ first, second, after }));
   // U10/U11 — v2.4: a sound file the browser can not read. It used to be reported as added and then never played.
   await startScene(page, 'ImageUploadScene'); await page.waitForTimeout(700);
-  const junk = Buffer.from(Array.from({ length: 3000 }, (_, i) => (i * 37 + 11) % 251)), labSays = () => lab(() => window.__game.scene.getScene('ImageUploadScene').activeFeedbacks.map(m => m.text).join(' | '));
+  const junk = Buffer.from(Array.from({ length: 3000 }, (_, i) => (i * 37 + 11) % 251)), labSays = () => lab(() => (window.__game.scene.getScene('ImageUploadScene').activeFeedbacks || []).map(m => m.text).join(' | '));
   await page.locator('input[type=file]').nth(1).setInputFiles([file('noise.mp3', 'audio/mpeg', junk)]); await page.waitForTimeout(900);
   const refused = { ...(await songNow()), says: await labSays() };
   await page.locator('input[type=file]').nth(1).setInputFiles([file('tune.wav', 'audio/wav', junk)]); await page.waitForTimeout(900);
@@ -1133,13 +1172,14 @@ if (want('U')) {
   const u11 = await lab(async (goodKey) => {
     const s = window.__game.scene.getScene('GameScene'), wait = (ms) => new Promise(r => setTimeout(r, ms)), said = [], real = s.showFeedback;
     s.showFeedback = function (text, ...rest) { said.push(text); return real.call(this, text, ...rest); };
+    const song = () => !!s.currentTrack && s.currentTrack.isPlaying, until = async (ok) => { for (let i = 0; i < 40 && !ok(); i++) await wait(200); return ok(); };      // on a busy computer the next song takes longer than the 2 s
     const state = { dead: s.deadSongs.has('custom-dead'), waiting: s.decodingAudio.size, listed: s.playlist.some(t => t.key === 'custom-dead'), good: s.playlist.some(t => t.key === goodKey) };
     s.playSpecificTrack({ key: 'custom-dead', title: 'Dead Air', artist: 'x' }); await wait(2000);
-    const moved = { told: said.filter(x => /CAN NOT BE PLAYED/.test(x)).length, plays: s.currentTrackKey !== 'custom-dead' && !!s.currentTrack && s.currentTrack.isPlaying };
+    const plays = await until(() => s.currentTrackKey !== 'custom-dead' && song()), moved = { told: said.filter(x => /CAN NOT BE PLAYED/.test(x)).length, plays };
     said.length = 0; s.decodingAudio.add('custom-slow'); s.playSpecificTrack({ key: 'custom-slow', title: 'Slow', artist: 'x' }); await wait(1400);
     const loading = said.filter(x => /LOADING THE SONG/.test(x)).length; s.decodingAudio.delete('custom-slow'); await wait(2400);
-    s.showFeedback = real;
-    return { state, moved, loading, after: !!s.currentTrack && s.currentTrack.isPlaying };
+    const after = await until(song); s.showFeedback = real;
+    return { state, moved, loading, after };
   }, second.key);
   // its file can be read after all (a pack brought it again, or a second try worked): the mark on its card goes
   await startScene(page, 'ImageUploadScene'); await page.waitForTimeout(900);
@@ -1155,13 +1195,44 @@ if (want('U')) {
   const addOne = async (f) => {
     const had = await lab(() => (window.__had = window.__game.registry.get('customDancers').slice())); await page.locator('input[type=file]').first().setInputFiles([f]);
     await waitFor(page, () => { const s = window.__game.scene.getScene('ImageUploadScene'); return !s.isProcessingBatch && window.__game.registry.get('customDancers').length > window.__had.length; }); await page.waitForTimeout(500);
-    return lab(async (had) => { const g = window.__game, key = g.registry.get('customDancers').find(k => !had.includes(k)); return { key, stored: await g.dancerStored(key), says: g.scene.getScene('ImageUploadScene').activeFeedbacks.map(m => m.text).join(' | ') }; }, had);
+    return lab(async (had) => { const g = window.__game, key = g.registry.get('customDancers').find(k => !had.includes(k)); return { key, stored: await g.dancerStored(key), says: (g.scene.getScene('ImageUploadScene').activeFeedbacks || []).map(m => m.text).join(' | ') }; }, had);
   };
   const noRoom = await addOne(file('wink.gif', 'image/gif', tinyGif())), small = await addOne(file('spot.png', 'image/png', made.spot)); await lab(() => window.__setKV());
   await boot(page, true); await waitFor(page, () => window.__game.scene.isActive('MenuScene'), 8000); await lab((keys) => { window.__keys = keys; }, { gif: noRoom.key, small: small.key });
   const back = await waitFor(page, () => !!(window.__game.registry.get('customImageData') || {})[window.__keys.small] && window.__game.textures.exists(window.__keys.small));
   await startScene(page, 'ImageUploadScene'); const gone = await waitFor(page, () => !window.__game.registry.get('customDancers').includes(window.__keys.gif));
   T('U12', 'when the GIFs find no room, the Lab says so about the GIF and not about a small picture added after it; after a reload the picture is there again and the GIF has left no empty entry', !!noRoom.key && !!small.key && noRoom.stored === false && /wink\.gif: here until you close the page/.test(noRoom.says) && small.stored === true && !/spot\.png: here until you close the page/.test(small.says) && back && gone, JSON.stringify({ back, gone, noRoom, small }));
+  // U14 — whoever left the Lab while its progress window was up could add nothing more until the page was reloaded: the next upload wrote into the window of that visit, which was gone, and failed.
+  // A file is read when the test lets it in, so the test can leave in the middle of an upload however slow the computer is.
+  const pics = await lab(() => Array.from({ length: 8 }, (_, i) => { const c = Object.assign(document.createElement('canvas'), { width: 24 + i, height: 24 }), g = c.getContext('2d'); g.fillStyle = `hsl(${i * 45} 90% 50%)`; g.fillRect(4, 4, 14, 14); return c.toDataURL('image/png').split(',')[1]; }));
+  const pic = (i) => file(`pic${i}.png`, 'image/png', pics[i]), pick = (button, ...files) => page.locator('input[type=file]').nth(button).setInputFiles(files);
+  const hold = () => lab(() => { const s = window.__game.scene.getScene('ImageUploadScene'), waiting = window.__waiting = []; s.readFileAsync = (...a) => new Promise(go => waiting.push(go)).then(() => Object.getPrototypeOf(s).readFileAsync.apply(s, a)); });
+  const waits = () => waitFor(page, () => window.__waiting.length > 0, 8000, 20), letIn = async (n) => { for (; n > 0; n--) { await waits(); await lab(() => { window.__waiting.shift()?.(); }); } };
+  const free = () => lab(() => { delete window.__game.scene.getScene('ImageUploadScene').readFileAsync; }), dancersAre = async (n) => { await lab((n) => { window.__n = n; }, n); return waitFor(page, () => window.__game.registry.get('customDancers').length >= window.__n, 8000, 20); };
+  const through = async () => { await waitFor(page, () => !window.__game.scene.getScene('ImageUploadScene').isProcessingBatch, 8000, 20); await page.waitForTimeout(500); await free(); };
+  const labNow = () => lab(() => { const g = window.__game, s = g.scene.getScene('ImageUploadScene'); return { dancers: g.registry.get('customDancers').length, shown: s.labShown.dancers, waiting: (window.__waiting || []).length, windows: s.children.list.filter(o => o.list && o.list.some(t => t.text === 'PROCESSING FILES...')).length, says: (s.activeFeedbacks || []).map(m => m.text).join(' | ') }; });
+  const enterLab = async () => { await startScene(page, 'ImageUploadScene'); await page.waitForTimeout(400); };
+  const leaveAfter = (method) => lab((method) => new Promise((done) => { const g = window.__game, s = g.scene.getScene('ImageUploadScene'); s[method] = function (...a) { delete s[method]; s[method](...a); setTimeout(() => { g.scene.stop('ImageUploadScene'); g.scene.start('MenuScene'); done(true); }, 0); }; setTimeout(() => done(false), 9000); }), method);
+  const had = (await labNow()).dancers;
+  await hold(); await pick(0, pic(0)); await waits(); const during = await labNow(); await startScene(page, 'MenuScene'); await letIn(1); await dancersAre(had + 1); await free();
+  await enterLab(); const midway = { during: during.windows, ...(await addOne(pic(1))), ...(await labNow()) }, tuneThen = await songNow(), tuneNow = await addSong(420); midway.song = tuneNow.sum !== tuneThen.sum && /TRACK ADDED/.test(await labSays());
+  const inTheFade = leaveAfter('hideUploadProgress'); await pick(0, pic(2)); const fade = { left: await inTheFade }; await page.waitForTimeout(500);
+  await enterLab(); Object.assign(fade, await addOne(pic(3)), await labNow());
+  const inThePause = leaveAfter('showFeedback'); await pick(1, file('noise.mp3', 'audio/mpeg', junk), file('second.wav', 'audio/wav', tune(520))); const pause = { left: await inThePause }; await page.waitForTimeout(1200);
+  await enterLab(); Object.assign(pause, await labNow());
+  T('U14', 'whoever leaves the Lab during an upload, or while its progress window fades out, can add pictures and songs on the next visit; no window stays behind when the Lab is left between two songs',
+    midway.during === 1 && !!midway.key && midway.dancers === had + 2 && midway.song && fade.left && !!fade.key && fade.dancers === had + 4 && /1 PICTURE ADDED/.test(fade.says) && pause.left && pause.windows === 0,
+    JSON.stringify({ had, midway, fade, pause }));
+  // U15 — whoever was back before the file was in could start an upload beside the old one, which went on: both used one window, and the first to end cleared the busy mark of the other.
+  await hold(); await pick(0, pic(4), pic(5), pic(6)); await waits(); await startScene(page, 'MenuScene'); await enterLab();
+  await pick(0, pic(7)); await waitFor(page, () => window.__waiting.length > 1, 8000, 20); const back2 = await labNow(); await shot(page, '32b-lab-back-during-an-upload');
+  await letIn(1); await dancersAre(had + 5); await page.waitForTimeout(300); const ended = await labNow();      // the old upload's file is in; it must not ask for the next one
+  await pick(0, pic(5)); await page.waitForTimeout(300); const busy = await labNow(); await letIn(1); await through(); const both = await labNow();
+  await hold(); await pick(1, file('first.wav', 'audio/wav', tune(610)), file('second.wav', 'audio/wav', tune(520))); await waits(); await startScene(page, 'MenuScene'); await enterLab(); await letIn(1);
+  const songIn = await waitFor(page, () => window.__game.registry.get('customTracks').some(t => t.title === 'first'), 8000, 20); await page.waitForTimeout(300); const songs = await labNow(); await free();
+  T('U15', 'an upload ends with the visit it was started in, after the file it is at: whoever is back before that can add more at once, and the old upload does not go on beside the new one or let a third one in; the same goes for songs',
+    back2.waiting === 2 && back2.windows === 1 && !/STILL WORKING/.test(back2.says) && ended.waiting === 1 && ended.dancers === had + 5 && busy.waiting === 1 && busy.windows === 1 && /STILL WORKING ON THE LAST FILES/.test(busy.says) && both.dancers === had + 6 && both.shown === had + 6 && both.windows === 0 && /1 PICTURE ADDED/.test(both.says) && songIn && songs.waiting === 0 && songs.windows === 0,
+    JSON.stringify({ had, back: back2, ended, busy, both, songIn, songs }));
   await startScene(page, 'ImageUploadScene'); await lab(async () => { const M = (await import('/MediaLibrary.js')).default; M.putBlob = async () => false; });
   await page.locator('input[type=file]').first().setInputFiles([file('ring.png', 'image/png', made.ring)]); await page.waitForTimeout(700);
   const said = await lab(() => window.__game.scene.getScene('ImageUploadScene').activeFeedbacks.map(m => m.text).join(' | ')), song3 = await addSong(500);

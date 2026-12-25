@@ -1131,6 +1131,7 @@ export default class GameScene extends Phaser.Scene {
       
       // Hide pause menu
       this.hidePauseMenu();
+      this.hidePlaylistDisplay();                      // the pause button lies above it: the run used to go on behind the open list
     }
   }
   
@@ -1676,20 +1677,11 @@ export default class GameScene extends Phaser.Scene {
     this._playlistSearch = null;
     this._playlistRowObjs = [];
     
-    if (this.playlistContainer) {
-      this.tweens.add({
-        targets: this.playlistContainer,
-        alpha: 0,
-        duration: 300,
-        ease: 'Back.easeIn',
-        onComplete: () => {
-          if (this.playlistContainer) {
-            this.playlistContainer.destroy();
-            this.playlistContainer = null;
-          }
-        }
-      });
-    }
+    const list = this.playlistContainer;           // the one that fades out: opened again meanwhile, playlistContainer is the new one
+    this.playlistContainer = null;
+    if (!list) return;
+    this.tweens.add({ targets: list, alpha: 0, duration: 300, ease: 'Back.easeIn' });
+    this.time.delayedCall(300, () => list.destroy());   // not by the tween: a death ends them all, and the list stayed over GAME OVER
   }
   
   createLowHealthEffect() {

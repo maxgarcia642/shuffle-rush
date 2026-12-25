@@ -154,15 +154,7 @@ export default class GameScene extends Phaser.Scene {
     document.addEventListener('visibilitychange', onHidden);
     this.events.once('shutdown', () => document.removeEventListener('visibilitychange', onHidden));
     
-    // Y2K RAVE MAXIMALIST PALETTE
-    this.neonColors = [
-      0xff00ff, // Magenta
-      0x00ffff, // Cyan
-      0xccff00, // Lime
-      0xff3300, // Neon Red/Orange
-      0x9d00ff, // Purple
-      0xffffff  // White
-    ];
+    this.neonColors = [];            // the theme fills it in: ThemeManager.applyToGameScene(), below
     this.currentColorIndex = 0;
 
     // Black void; the show itself is StageFX, below
@@ -2459,7 +2451,11 @@ celebrateHighScore() {
       const m = this.beatMarkers[i];
       if (m.hit || !m.sprite || !m.sprite.active) continue;
       const remaining = m.targetTime - now;
-      if (remaining < -missAfterMs) { this.handleMiss(m); continue; }
+      if (remaining < -missAfterMs) {
+        this.handleMiss(m);
+        if (this.isDying) return;                        // it ended the run, and the notes this loop goes through are gone
+        continue;
+      }
       const p = ConductorMath.markerProgress(m.targetTime, now, m.travelTime);
       m.sprite.setVisible(p > 0);                        // not on its way yet: see the landing beat in _spawnOnBeat
       m.sprite.setScale(Math.min(1, 0.55 + p * 4));      // pops in over the first tenth of the fall

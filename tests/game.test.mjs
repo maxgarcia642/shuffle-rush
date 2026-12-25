@@ -98,6 +98,9 @@ say('── keys, pause, death, high score ──');
   t('beating the best score is celebrated once', v.score === 1400 && parties === 1, `${parties}`);
   v.isDying = true; const m = note(v, -900); v._renderMarkers(); v.handleMiss(m); v.togglePause(); v.toggleMusicMode(); v.playRandomTrack();
   t('after death: no more misses, no pausing, no new song', v.totalMisses === 0 && !v.isPaused && !v.played.some(k => !k.startsWith('sfx:')));
+  const last = scene({ enemy: any, lowHealthOverlay: any, lowHealthText: any, player: new Proxy({ health: 1, takeDamage(n) { this.health -= n; } }, { get: (o, k) => (k in o ? o[k] : any) }) }); for (const ms of [-900, -800, -700]) note(last, ms);
+  let threw = ''; try { last._renderMarkers(); } catch (e) { threw = e.message; }
+  t('three notes run out in one frame and the first miss ends the run: no error, one miss, no note left', !threw && last.isDying && last.totalMisses === 1 && last.beatMarkers.length === 0, threw || `${last.totalMisses} misses, ${last.beatMarkers.length} notes`);
   t('a key event without a code (some phone keyboards) does nothing bad', scene()._inputKeyOf({ key: 'a' }) !== undefined);
   const p = scene({ playlist: [{ key: 'x', title: 'X', artist: '-' }] }); let menu = 0; p.showPlaylistDisplay = () => { menu++; }; p.isPaused = true; p.toggleMusicMode();
   t('"change song" while paused opens the playlist; nothing plays behind the menu', menu === 1 && p.played.length === 0);

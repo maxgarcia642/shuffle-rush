@@ -713,11 +713,12 @@ if (want('G')) {
   const census = async (d) => {
     await page.evaluate((d) => { window.__game.registry.set('particleDensity', d); }, d);
     await startScene(page, 'GameScene'); await page.waitForTimeout(900);
-    return page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); const types = {}; s.children.list.forEach(c => { types[c.type] = (types[c.type] || 0) + 1; }); return { dots: s.halftoneDots.length, staticLayer: !!s.halftoneGraphics, tweens: s.tweens.getTweens().length, arcs: types.Arc || 0, objects: s.children.list.length }; });
+    return page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); const types = {}; s.children.list.forEach(c => { types[c.type] = (types[c.type] || 0) + 1; }); const used = s.halftoneGraphics ? s.halftoneGraphics.displayTexture : s.halftoneDots[0].bob.frame.texture, at = used.getSourceImage().width / 2, dot = [...used.getSourceImage().getContext('2d').getImageData(at, at, 1, 1).data.slice(0, 3)]; return { dot, dots: s.halftoneDots.length, staticLayer: !!s.halftoneGraphics, tweens: s.tweens.getTweens().length, arcs: types.Arc || 0, objects: s.children.list.length }; });
   };
   const pFull = await census(1), pLow = await census(0.5), pOff = await census(0);
+  const dotColour = await page.evaluate(async () => { const t = (await import('/ThemeManager.js')).default.current, A = await import('/StageArt.js'); return A.rgb(A.mix(t.bgTop, t.glow, 0.45)); }), inTheme = (p) => p.dot.every((v, i) => Math.abs(v - dotColour[i]) <= 9);
   await page.evaluate(() => { window.__game.registry.set('particleDensity', 1); });
-  T('G6', 'PARTICLES budget: FULL = v1 grid (spacing 40), LOW = spacing 56 + half sparkles, OFF = one static halftone layer; fewer objects at each step, under 400 objects and 40 tweens at FULL (v2.3: 744 and 194)', pFull.dots === 567 && !pFull.staticLayer && pLow.dots === 300 && pOff.dots === 0 && pOff.staticLayer && pFull.objects > pLow.objects && pLow.objects > pOff.objects && pFull.tweens < 40 && pFull.objects < 400, JSON.stringify({ pFull, pLow, pOff }));
+  T('G6', 'PARTICLES budget: FULL = v1 grid (spacing 40), LOW = spacing 56 + half sparkles, OFF = one static halftone layer; fewer objects at each step, under 400 objects and 40 tweens at FULL (v2.3: 744 and 194); the dots have the colour of the theme without WebGL too', [pFull, pLow, pOff].every(inTheme) && pFull.dots === 567 && !pFull.staticLayer && pLow.dots === 300 && pOff.dots === 0 && pOff.staticLayer && pFull.objects > pLow.objects && pLow.objects > pOff.objects && pFull.tweens < 40 && pFull.objects < 400, JSON.stringify({ dotColour, pFull, pLow, pOff }));
 
   // G7 — Block 4: a non-default theme re-skins lanes, target zones, equalizer and the effect palette
   const themeState = async (id) => {
@@ -1054,7 +1055,7 @@ if (want('U')) {
   const lab = (fn, arg) => page.evaluate(fn, arg), clip = await recordClip(page);
   const made = await page.evaluate(async () => {
     const png = async (w, h, type, draw) => { const c = Object.assign(document.createElement('canvas'), { width: w, height: h }); draw(c.getContext('2d')); return c.toDataURL(type).split(',')[1]; };
-    return { photo: await png(3000, 2000, 'image/jpeg', (g) => { g.fillStyle = '#ff8800'; g.fillRect(0, 0, 3000, 2000); }), dot: await png(60, 90, 'image/png', (g) => { g.fillStyle = '#00ff66'; g.beginPath(); g.arc(30, 45, 28, 0, 7); g.fill(); }), ring: await png(50, 50, 'image/png', (g) => { g.strokeStyle = '#ff00aa'; g.lineWidth = 8; g.strokeRect(8, 8, 34, 34); }) };
+    return { photo: await png(3000, 2000, 'image/jpeg', (g) => { g.fillStyle = '#ff8800'; g.fillRect(0, 0, 3000, 2000); }), dot: await png(60, 90, 'image/png', (g) => { g.fillStyle = '#00ff66'; g.beginPath(); g.arc(30, 45, 28, 0, 7); g.fill(); }), ring: await png(50, 50, 'image/png', (g) => { g.strokeStyle = '#ff00aa'; g.lineWidth = 8; g.strokeRect(8, 8, 34, 34); }), spot: await png(40, 40, 'image/png', (g) => { g.fillStyle = '#3355ff'; g.fillRect(10, 10, 20, 20); }) };
   });
   const file = (name, mimeType, data) => ({ name, mimeType, buffer: Buffer.isBuffer(data) ? data : Buffer.from(data, 'base64') });
   await startScene(page, 'ImageUploadScene');
@@ -1072,6 +1073,8 @@ if (want('U')) {
   });
   T('U1', 'pictures, GIF and video go in together; a broken picture and a text file stay out; a photo is shrunk, a small picture is not blown up, see-through stays see-through; the video\'s card shows its length when the file tells it', u1.dancers === 3 && u1.videos === 1 && u1.sizes.join() === '1000x667,60x90' && u1.corner === '0000' && u1.length.right, JSON.stringify(u1));
   T('U2', 'a GIF that stores only changes comes out as whole pictures, each with its own time', u1.ms === '200,500,100' && u1.plays === '200,500,100' && u1.pixels === '1001 0101 1001 0101 0011', JSON.stringify([u1.ms, u1.plays, u1.pixels]));
+  const rise = await lab(() => { const s = window.__game.scene.getScene('ImageUploadScene'), go = (calm) => { const b = { ...s.bubbles[0], y: 500 }; s._moveBubbles.call({ scale: s.scale, time: s.time, bubbles: [b], registry: { get: (k) => k === 'reducedMotion' && calm } }, 50); return 500 - b.y; }; return { full: go(false), calm: go(true) }; });
+  T('U13', 'with REDUCED MOTION the bubbles of the Lab rise at less than half their speed', rise.calm > 0 && rise.calm < rise.full / 2, JSON.stringify(rise));
   const badge = (role, video) => lab(([role, video]) => { const s = window.__game.scene.getScene('ImageUploadScene'), gifs = window.__game.registry.get('customAnimations') || {}, b = s._badges.find(b => b.role === role && (video ? b.value.startsWith('video:') : !!gifs[b.value])), m = b.bg.getWorldTransformMatrix(); return { x: m.tx, y: m.ty, value: b.value }; }, [role, video]);
   const you = await badge('playAs', false), rival = await badge('playAgainst', true); await clickWorld(page, you.x, you.y); await page.waitForTimeout(200); await clickWorld(page, rival.x, rival.y); await page.waitForTimeout(900);
   await boot(page, true); await waitFor(page, () => window.__game.scene.isActive('MenuScene'), 8000); await page.waitForTimeout(700);
@@ -1139,6 +1142,18 @@ if (want('U')) {
   }, second.key);
   await lab(() => { window.__game.cache.audio.remove('custom-dead'); const r = window.__game.registry, data = { ...r.get('customAudioData') }; delete data['custom-dead']; r.set('customTracks', r.get('customTracks').filter(t => t.key !== 'custom-dead')); r.set('customAudioData', data); r.set('noFail', false); });
   T('U11', 'a stored song that can not be read: the Lab marks it and keeps the file; a run leaves it out of the playlist, says so once when it is asked for and plays another; a song still loading is announced once, not twice a second; the mark goes when a second try can read it', marked.dead && marked.shown === 1 && marked.kept && marked.tracks === 2 && u11.state.dead && u11.state.waiting === 0 && !u11.state.listed && u11.state.good && u11.moved.told === 1 && u11.moved.plays && u11.loading === 1 && u11.after && cleared.before === 1 && cleared.after === 0 && !cleared.marked && cleared.plays, JSON.stringify({ cleared, marked, u11 }));
+  // U12 — v2.4: all GIFs are one record. When there is no room for it, a small picture added after it is stored all the same, and is not called lost.
+  await startScene(page, 'ImageUploadScene'); await lab(async () => { const M = (await import('/MediaLibrary.js')).default, real = M.setKV; M.setKV = async (key, value) => (key === 'customAnimations' ? false : real.call(M, key, value)); window.__setKV = () => { M.setKV = real; }; });
+  const addOne = async (f) => {
+    const had = await lab(() => (window.__had = window.__game.registry.get('customDancers').slice())); await page.locator('input[type=file]').first().setInputFiles([f]);
+    await waitFor(page, () => { const s = window.__game.scene.getScene('ImageUploadScene'); return !s.isProcessingBatch && window.__game.registry.get('customDancers').length > window.__had.length; }); await page.waitForTimeout(500);
+    return lab(async (had) => { const g = window.__game, key = g.registry.get('customDancers').find(k => !had.includes(k)); return { key, stored: await g.dancerStored(key), says: g.scene.getScene('ImageUploadScene').activeFeedbacks.map(m => m.text).join(' | ') }; }, had);
+  };
+  const noRoom = await addOne(file('wink.gif', 'image/gif', tinyGif())), small = await addOne(file('spot.png', 'image/png', made.spot)); await lab(() => window.__setKV());
+  await boot(page, true); await waitFor(page, () => window.__game.scene.isActive('MenuScene'), 8000); await lab((keys) => { window.__keys = keys; }, { gif: noRoom.key, small: small.key });
+  const back = await waitFor(page, () => !!(window.__game.registry.get('customImageData') || {})[window.__keys.small] && window.__game.textures.exists(window.__keys.small));
+  await startScene(page, 'ImageUploadScene'); const gone = await waitFor(page, () => !window.__game.registry.get('customDancers').includes(window.__keys.gif));
+  T('U12', 'when the GIFs find no room, the Lab says so about the GIF and not about a small picture added after it; after a reload the picture is there again and the GIF has left no empty entry', !!noRoom.key && !!small.key && noRoom.stored === false && /wink\.gif: here until you close the page/.test(noRoom.says) && small.stored === true && !/spot\.png: here until you close the page/.test(small.says) && back && gone, JSON.stringify({ back, gone, noRoom, small }));
   await startScene(page, 'ImageUploadScene'); await lab(async () => { const M = (await import('/MediaLibrary.js')).default; M.putBlob = async () => false; });
   await page.locator('input[type=file]').first().setInputFiles([file('ring.png', 'image/png', made.ring)]); await page.waitForTimeout(700);
   const said = await lab(() => window.__game.scene.getScene('ImageUploadScene').activeFeedbacks.map(m => m.text).join(' | ')), song3 = await addSong(500);

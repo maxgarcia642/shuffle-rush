@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import ThemeManager from './ThemeManager.js';
-import { ensureStageArt, keyTexture, rgb, hex, mix, SPEAKER_RINGS, RING_RADIUS, SHAPE_COUNT, NOTE_SHAPES, NOTE_RADIUS } from './StageArt.js';
+import { ensureStageArt, inColour, keyTexture, rgb, hex, mix, SPEAKER_RINGS, RING_RADIUS, SHAPE_COUNT, NOTE_SHAPES, NOTE_RADIUS } from './StageArt.js';
 import { lightning } from './Lightning.js';
 import { liteShow } from './Quality.js';
 
@@ -69,10 +69,10 @@ export default class StageFX {
     this.dots = []; s.halftoneDots = this.dots; s.halftoneGraphics = null;
     if (this.density <= 0) {                                  // one repeated picture, nothing moves
       if (!s.textures.exists('sr-dot-tile')) { const c = s.textures.createCanvas('sr-dot-tile', 40, 40), g = c.getContext(); g.fillStyle = '#ffffff'; g.beginPath(); g.arc(20, 20, 2.5, 0, TAU); g.fill(); c.refresh(); }
-      s.halftoneGraphics = s.add.tileSprite(this.cx, this.cy, this.w, this.h, 'sr-dot-tile').setDepth(-90).setTint(colour).setAlpha(0.35);
+      s.halftoneGraphics = s.add.tileSprite(this.cx, this.cy, this.w, this.h, inColour(s, 'sr-dot-tile', colour)).setDepth(-90).setTint(colour).setAlpha(0.35);
       return;
     }
-    const gap = this.density >= 1 ? 40 : 56, field = s.add.blitter(0, 0, 'sr-dot').setDepth(-90).setBlendMode(Phaser.BlendModes.ADD);
+    const gap = this.density >= 1 ? 40 : 56, field = s.add.blitter(0, 0, inColour(s, 'sr-dot', colour)).setDepth(-90).setBlendMode(Phaser.BlendModes.ADD);
     for (let x = 0; x < this.w + gap; x += gap) for (let y = 0; y < this.h + gap; y += gap) {
       const bob = field.create(x - 4, y - 4), far = Math.hypot(x - this.cx, y - this.cy) || 1;
       bob.tint = colour;

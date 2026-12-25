@@ -10,6 +10,8 @@ import { keepFrames } from './GifFrames.js';
 export const PACK_VERSION = 2;
 /** The most frames a GIF from a pack may have. The Lab keeps fewer today; older versions kept every one. */
 const MOST_FRAMES = 240;
+/** The longest that a frame may stay: an hour. A GIF can say 655 s for one, and a GIF that is thinned out adds some up. */
+const LONGEST_MS = 3600000;
 const DANCER = /^custom-dancer-[\w-]{1,60}$/, TRACK = /^custom-[\w-]{1,60}$/;
 const isPicture = (s) => typeof s === 'string' && /^data:image\/(png|webp|jpe?g);base64,[\w+/=]+$/.test(s);
 const isSound = (s) => typeof s === 'string' && /^data:[\w.+-]+\/[\w.+-]+;base64,[\w+/=]+$/.test(s) && !/^data:(image|text)\//.test(s);
@@ -25,10 +27,10 @@ function readGif(key, gif) {
   const all = own(gif, 'frameData');
   if (!Array.isArray(all) || !all.length || !all.every(f => isPicture(own(f, 'base64')))) return null;
   const rate = Number(own(gif, 'frameRate')), frameRate = rate > 0 && rate <= 100 ? rate : 10;
-  const ms = (f) => (Number(f.ms) >= 10 && Number(f.ms) <= 60000 ? Number(f.ms) : null);
+  const ms = (f) => (Number(f.ms) >= 10 && Number(f.ms) <= LONGEST_MS ? Number(f.ms) : null);
   // A long GIF of an older version is thinned out, not left out, and takes as long as it did: each frame that stays also stands for the ones after it.
   const frames = all.length <= MOST_FRAMES ? all.map(f => ({ base64: f.base64, ms: ms(f) }))
-    : keepFrames(all.map(f => ms(f) ?? 1000 / frameRate), MOST_FRAMES).map(k => ({ base64: all[k.index].base64, ms: Math.min(60000, k.ms) }));
+    : keepFrames(all.map(f => ms(f) ?? 1000 / frameRate), MOST_FRAMES).map(k => ({ base64: all[k.index].base64, ms: Math.min(LONGEST_MS, k.ms) }));
   const frameData = frames.map((f, i) => ({ key: `${key}-frame-${i}`, base64: f.base64, ...(f.ms ? { ms: f.ms } : {}) }));
   return { fileName: text(own(gif, 'fileName'), 'dancer.gif'), frameKeys: frameData.map(f => f.key), frameData, frameRate };
 }

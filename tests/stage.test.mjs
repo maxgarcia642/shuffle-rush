@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MIN_COLOUR_S, bandLevels } from '../StageFX.js';
-import { hex, mix, rgb, NOTE_SHAPES } from '../StageArt.js';
+import { hex, inColour, mix, rgb, NOTE_SHAPES } from '../StageArt.js';
 import { lightning } from '../Lightning.js';
 import { MOVES, BUILT_IN_DANCERS } from '../Dancer.js';
 import { DANCES, DANCE_FRAMES, PEOPLE, joints } from '../DrawnDancer.js';
@@ -41,8 +41,9 @@ console.log('── flashes: one budget for the camera and the lanes; the lights
   t('a lane that is fading from a full light is not cut short by a hit that may not flash', fading.bright === true && fading.flash === 0.6 && fading.pop === 1);
   const red = 0xff3355, now = (l) => `${l.bright ? 'bright' : 'dim'} ${l.light.tint === red ? 'red' : l.light.tint === l.colour ? 'own' : '?'} ${l.flash}`;
   hit(0, true); const missed = now(fading); hit(0, true); Object.assign(fading, { flash: 0.6, bright: true }); hit(0); const back = now(fading);
-  t('a lane that is still bright never changes its colour: a miss that may not flash is shown dim and red, and a hit after a bright miss dim and its own', missed === 'dim red 1' && back === 'dim own 1', `${missed}, ${back}`);
-  at = 30000; hit(0, true); t('with room in the budget a miss lights the lane red', now(fading) === 'bright red 1', now(fading));
+  t('with the budget used up a bright lane goes dim before it changes its colour: a miss is shown dim and red, and a hit after a bright miss dim and its own', missed === 'dim red 1' && back === 'dim own 1', `${missed}, ${back}`);
+  at = 30000; hit(0); const own = now(fading); hit(0, true); const turned = now(fading); hit(0);
+  t('with room in the budget a miss turns a bright lane red, and that counts as a flash: the next hit finds no room', own === 'bright own 1' && turned === 'bright red 1' && now(fading) === 'dim own 1', `${own}, ${turned}, ${now(fading)}`);
   stage.calm = true; at = 60000; const calmLane = stage.lanes[1]; Object.assign(calmLane, { flash: 0, bright: false, pop: 0 }); hit(1, true);
   t('REDUCED MOTION: a lane answers, and never lights up fully', calmLane.flash === 1 && calmLane.pop === 1 && calmLane.bright === false);
   t('what a lane shows when it may not flash is under a tenth of full brightness', DIM_LANE > 0 && DIM_LANE < 0.1 && LIT_LANE >= 0.3);
@@ -121,6 +122,14 @@ console.log('── themes and backdrops ──');
   t('NEON RUSH is the first and the default, with the lanes of the first release', ids[0] === 'neonRush' && ThemeManager.currentId === 'neonRush' && THEMES.neonRush.neon[0] === 0xff00ff);
   t('every theme gives the menu at least four skies', ids.every(id => { ThemeManager.currentId = id; const p = ThemeManager.menuPalette(); return p.length >= 4 && p.every(c => colour(c.main) && colour(c.dark)); })); ThemeManager.currentId = 'neonRush';
   t('"off" and the default are among the backdrops', BACKDROP_STYLES.includes('off') && BACKDROP_STYLES[0] === 'aurora' && new Set(BACKDROP_STYLES).size === BACKDROP_STYLES.length);
+}
+
+console.log('── without WebGL ──');
+{
+  const { default: Phaser } = await import('phaser'); Phaser.CANVAS ??= 1; Phaser.WEBGL ??= 2;
+  const made = new Map([['sr-dot', 'the white one']]), textures = { exists: (k) => made.has(k), get: () => ({ getSourceImage: () => ({ width: 8, height: 8 }) }), createCanvas: (k) => { const ctx = { drawImage() {}, fillRect() {} }; made.set(k, ctx); return { getContext: () => ctx, refresh() {} }; } };
+  const dot = (type, colour) => inColour({ sys: { renderer: { type } }, textures }, 'sr-dot', colour), gl = dot(Phaser.WEBGL, 0x8800cc), flat = dot(Phaser.CANVAS, 0x8800cc);
+  t('the halftone dots get a copy in their colour, made once, because nothing tints them there; with WebGL the white ones are used', gl === 'sr-dot' && flat === 'sr-dot@8800cc' && made.get(flat).fillStyle === '#8800cc' && dot(Phaser.CANVAS, 0x8800cc) === flat && dot(Phaser.CANVAS, 0xffffff) === 'sr-dot' && made.size === 2, `${gl} ${flat} ${made.size}`);
 }
 
 console.log('── made-up sounds, for a clone without assets/ ──');

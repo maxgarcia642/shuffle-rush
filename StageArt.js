@@ -62,22 +62,26 @@ export const SHAPE_COUNT = SHAPES.length;
  * on one of our own pictures swaps in a coloured copy. Colours are rounded and copies are limited.
  */
 let copies = 0;
+/** One of our own pictures in this colour, rounded to steps. → the key of the copy, or null when there are too many. */
+function copyIn(scene, base, colour, step) {
+  const near = hex(rgb(colour).map(v => Math.min(255, Math.round(v / step) * step))), key = near === 0xffffff ? base : base + '@' + near.toString(16), all = scene.textures;
+  if (!all.exists(key) && copies < 240) {
+    const source = all.get(base).getSourceImage(); copies++;
+    bake(scene, key, source.width, source.height, (ctx, w, h) => { ctx.drawImage(source, 0, 0); ctx.globalCompositeOperation = 'source-in'; ctx.fillStyle = '#' + near.toString(16).padStart(6, '0'); ctx.fillRect(0, 0, w, h); });
+  }
+  return all.exists(key) ? key : null;
+}
+const noWebGL = (scene) => !!scene.sys.renderer && scene.sys.renderer.type === Phaser.CANVAS;
+/** The picture to use for something that is no Image (a blitter, a tile sprite) in this colour. With WebGL it is the white one, and the tint does the rest. */
+export const inColour = (scene, key, colour) => (noWebGL(scene) && copyIn(scene, key, colour, 0x11)) || key;
 function tintWithoutWebGL() {
   const proto = Phaser.GameObjects.Image.prototype, plain = proto.setTint;
   if (proto.srTints) return;
   proto.srTints = true;
   proto.setTint = function (colour = 0xffffff) {
     const [base] = String(this.texture && this.texture.key).split('@');
-    if (base.startsWith('sr-') && this.scene) {
-      const step = this.width > 160 ? 0x33 : 0x11, near = hex(rgb(colour).map(v => Math.min(255, Math.round(v / step) * step))), key = near === 0xffffff ? base : base + '@' + near.toString(16), all = this.scene.textures;
-      if (key !== this.texture.key) {
-        if (!all.exists(key) && copies < 240) {
-          const source = all.get(base).getSourceImage(); copies++;
-          bake(this.scene, key, source.width, source.height, (ctx, w, h) => { ctx.drawImage(source, 0, 0); ctx.globalCompositeOperation = 'source-in'; ctx.fillStyle = '#' + near.toString(16).padStart(6, '0'); ctx.fillRect(0, 0, w, h); });
-        }
-        if (all.exists(key)) this.setTexture(key);
-      }
-    }
+    const key = base.startsWith('sr-') && this.scene ? copyIn(this.scene, base, colour, this.width > 160 ? 0x33 : 0x11) : null;
+    if (key && key !== this.texture.key) this.setTexture(key);
     return plain.call(this, colour);
   };
 }
@@ -85,7 +89,7 @@ function tintWithoutWebGL() {
 /** Make whatever is missing. Textures belong to the game, so this does work only once. */
 export function ensureStageArt(scene) {
   if (!scene.textures || scene.textures.exists('sr-ready')) return;
-  if (scene.sys.renderer && scene.sys.renderer.type === Phaser.CANVAS) tintWithoutWebGL();
+  if (noWebGL(scene)) tintWithoutWebGL();
   const disc = (ctx, w) => { ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(w / 2, w / 2, w / 2 - 1.5, 0, TAU); ctx.fill(); };
   bake(scene, 'sr-dot', 8, 8, disc);
   bake(scene, 'sr-disc', 32, 32, disc);

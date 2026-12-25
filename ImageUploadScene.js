@@ -987,7 +987,7 @@ export default class ImageUploadScene extends Phaser.Scene {
       this.bubbles = [...kind(150, [0.7, 1.6], [0.1, 0.4], [320, 800], 0), ...kind(80, [2, 5], [0.3, 0.7], [130, 270], 8), ...kind(15, [8, 20], [0.1, 0.2], [80, 130], 20)];
   }
   _moveBubbles(ms) {
-      const { width, height } = this.scale, dt = Math.min(0.1, ms / 1000), t = this.time.now / 1000;
+      const { width, height } = this.scale, pace = this.registry.get('reducedMotion') === true ? 0.4 : 1, dt = Math.min(0.1, ms / 1000) * pace, t = this.time.now / 1000 * pace;
       for (const b of this.bubbles) {
           b.y -= b.speed * dt;
           if (b.y < -30) { b.y = height + 30; b.x = Phaser.Math.Between(0, width); }

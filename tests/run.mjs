@@ -229,7 +229,7 @@ console.log('── v2.3 ScoreRules mirrors the game (drift guard) ──');
   t('DOUBLE DOWN lasts 12 s, pickups 6 s, both on the run\'s own clock', /double_down:\s*\{[^}]*durationMs: 12000/.test(pw) && /const STAR_MS = 6000;/.test(pw) && !/delayedCall/.test(pw) && /nowFn: \(\) => this\._runMs\(\)/.test(gs) &&SR.SCORE_RULES.doubleDownMs === 12000 && SR.SCORE_RULES.pickupLifeMs === 6000);
   t('enemy HP 100, then 100 + 20 × defeats; next enemy after 500 ms of the run\'s own time', /new Enemy\(this, width \* 0\.75, height \* 0\.52, 100\)/.test(gs) && /this\._nextEnemy = \{ at: this\._runMs\(\) \+ 500, health: 100 \+ \(this\.enemiesDefeated \* 20\), tempo \};/.test(gs) && SR.SCORE_RULES.respawnMs === 500 && SR.SCORE_RULES.firstEnemyHp === 100 && SR.SCORE_RULES.enemyHpStep === 20);
   t('BPM clamped to 40..300, at most one marker per beat', /Math\.max\(40, Math\.min\(300, n\)\)/.test(cd) && /if \(this\.beatCount < this\.nextSpawnBeat\) return;/.test(gs) && SR.SCORE_RULES.maxBpm === 300);
-  t('v2.3 respawn guard in place (no damage, no extra defeat while the next enemy is on its way)', /if \(!this\._enemyRespawning\) \{/.test(gs) && /this\._enemyRespawning = true;/.test(gs) && /this\.enemy = new Enemy\(this, width \* 0\.75, height \* 0\.52, next\.health\);\s*this\._enemyRespawning = false;/.test(gs) && /this\._enemyRespawning = false;.*\n\s*this\._nextEnemy = null;/.test(gs));
+  t('v2.3 respawn guard in place (no damage, no extra defeat while the next enemy is on its way)', /if \(!this\._enemyRespawning\) \{/.test(gs) && /this\._enemyRespawning = true;/.test(gs) && /this\.enemy = new Enemy\(this, width \* 0\.75, height \* 0\.52, next\.health\);\s*this\._enemyRespawning = false;/.test(gs) && /this\._enemyRespawning = false;.*\n\s*this\._nextEnemy = null;/.test(gs) && /if \(!next \|\| this\._runMs\(\) < next\.at\) return;\s*this\._nextEnemy = null;/.test(gs));
   t('v2.3 DOUBLE DOWN pick-ups are written into the replay', /if \(id === 'double_down'\) this\._recordFx\('D'\)/.test(gs));
   t('six valid rules fingerprints (3 timing modes × NO-FAIL)', SR.VALID_RULES.size === 6 && SR.VALID_RULES.has(LB.rulesHash({ timingMode: 'strict', noFail: true })) && !SR.VALID_RULES.has(LB.rulesHash({ timingMode: 'turbo' })));
   t('LeaderboardService re-exports the shared helpers unchanged', LB.rulesHash === SR.rulesHash && LB.sanitizeName === SR.sanitizeName && LB.fnv1a === SR.fnv1a && LB.MAX_EVENTS === SR.CHECK_LIMITS.maxEvents && LB.MAX_EVENTS === 9000);
@@ -409,9 +409,18 @@ console.log('── v2.3 Charts (format, recorder, spawner) + calibration fix �
 
 console.log('── settings: how much room the uploads have ──');
 {
-  const { storageRoom } = await import('../SettingsScene.js'), MB = 1048576, GB = 1073741824;
+  const { default: SettingsScene, storageRoom } = await import('../SettingsScene.js'), { default: MediaLibrary } = await import('../MediaLibrary.js'), MB = 1048576, GB = 1073741824;
   t('a tap on STORAGE says how much is used of what the browser allows, in MB or GB', storageRoom({ usage: 12.34 * MB, quota: 2.5 * GB }) === ' Used: 12.3 MB of about 2.5 GB.' && storageRoom({ usage: 0, quota: 300 * MB }) === ' Used: 0.0 MB of about 300 MB.', storageRoom({ usage: 12.34 * MB, quota: 2.5 * GB }) + '|' + storageRoom({ usage: 0, quota: 300 * MB }));
   t('and says nothing about room when the browser does not tell', storageRoom({ usage: 5 * MB, quota: 0 }) === '' && storageRoom(null) === '' && storageRoom({}) === '');
+  // The browser asks the player whether to keep the uploads. Meanwhile the player may leave SETTINGS and come back.
+  const ask = MediaLibrary.requestPersist, status = MediaLibrary.storageStatus; MediaLibrary.storageStatus = async () => ({});
+  const visit = async (leaves) => {
+    let answer; MediaLibrary.requestPersist = () => new Promise(done => { answer = done; });
+    const line = { said: [], setText(x) { this.said.push(x); } }, s = Object.assign(Object.create(SettingsScene.prototype), { sys: { isActive: () => true }, _visit: 1, _page: 2, _videoStatus: line, _refresh() {} });
+    const done = s._keepUploads(); if (leaves) { s._visit = 2; s._videoStatus = line; } answer(true); await done; return line.said.length;
+  };
+  const stayed = await visit(false), back = await visit(true); Object.assign(MediaLibrary, { requestPersist: ask, storageStatus: status });
+  t('the answer to STORAGE is shown to who waited for it, not on a later visit', stayed === 1 && back === 0, `${stayed} ${back}`);
 }
 
 console.log(`\nRESULT: ${pass} passed, ${fail} failed`);

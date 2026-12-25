@@ -218,11 +218,15 @@ function queueBlobSync(prefix, registryKey, mimeFallback) {
 // Nobody waits for these writes. What became of the latest one (a promise of true: stored) is kept for the
 // lists of uploads, so the Lab can ask before it says that something is saved.
 const lastWrite = new Map();
-/** → true when this dancer is in IndexedDB as the registry has it: its picture or its GIF frames, and the list. */
+/**
+ * → true when this dancer is in IndexedDB as the registry has it: its picture or its GIF frames, and the list.
+ * All GIFs are one record. That one may have found no room, and a small picture after it is stored all the same.
+ */
 game.dancerStored = async (key) => {
     await blobSyncChains.get('image:');                    // every picture write that has begun or is waiting
-    if ((await Promise.all([lastWrite.get('customDancers'), lastWrite.get('customAnimations')])).includes(false)) return false;
-    return !(key in (game.registry.get('customImageData') || {})) || persistedBlobs.has('image:' + key);
+    const has = (list) => key in (game.registry.get(list) || {});
+    if ((await lastWrite.get('customDancers')) === false || (has('customAnimations') && (await lastWrite.get('customAnimations')) === false)) return false;
+    return !has('customImageData') || persistedBlobs.has('image:' + key);
 };
 /** → true when this song is: its file, and the list. */
 game.trackStored = async (key) => {

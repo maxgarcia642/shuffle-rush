@@ -39,6 +39,7 @@ export default class SettingsScene extends Phaser.Scene {
     ThemeManager.init(this.registry);
     this._rows = [];
     this._page = (data && data.page) || 1;
+    this._visit = (this._visit || 0) + 1;
     this._overlay = null;
     this._storage = null;
     this._calibrating = false; this._calText = null;     // the scene object is reused between visits
@@ -185,11 +186,14 @@ export default class SettingsScene extends Phaser.Scene {
     this._storage = await MediaLibrary.storageStatus();
     if (this.sys.isActive()) this._refresh();
   }
+  /** For whoever has to wait: → a question to ask afterwards, whether the player is still on the same visit. */
+  _stay() { const visit = this._visit; return () => visit === this._visit && this.sys.isActive(); }
   async _keepUploads() {
+    const here = this._stay();
     // a click is a user gesture — Firefox shows its permission prompt here
     const ok = await MediaLibrary.requestPersist();
     await this._refreshStorage();
-    if (this._videoStatus && this._page === 2 && this.sys.isActive()) {
+    if (this._videoStatus && this._page === 2 && here()) {
       this._videoStatus.setText((ok ? '✓ The browser agreed to keep your uploads.' : ok === false
         ? 'The browser said no for now (it decides from how often you play). Your uploads are still saved.'
         : 'This browser has no storage-persistence option.') + storageRoom(this._storage));
@@ -354,15 +358,16 @@ export default class SettingsScene extends Phaser.Scene {
       const file = input.files && input.files[0];
       this._removeInput();
       if (!file) return;
+      const here = this._stay();
       this._videoStatus.setText('checking the video…');
       try {
         const v = await saveVideo(this.game, file);
-        if (!this.sys.isActive()) return;
+        if (!here()) return;
         this._videoStatus.setText(v.stored
           ? `✓ ${v.name} saved (${v.seconds}s) — turn on VIDEO BG or VIDEO GUEST, or pick it in the DANCER LAB`
           : `✓ ${v.name} is ${ONLY_HERE}`);
       } catch (e) {
-        this._videoStatus.setText('✗ video failed: ' + (e.message || 'unreadable'));
+        if (here()) this._videoStatus.setText('✗ video failed: ' + (e.message || 'unreadable'));
       }
     };
     input.click();

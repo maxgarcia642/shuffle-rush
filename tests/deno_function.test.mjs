@@ -15,6 +15,7 @@ const ROOT = path.join(here, '..');
 const ENTRY = path.join(ROOT, 'supabase/functions/submit-score/index.ts');
 const LB = await import('../LeaderboardService.js');
 const SIM = await import('./sim_run.mjs');
+const { fakeScoreDb } = await import('./submit_score_fake.mjs');
 
 const deno = process.env.DENO_BIN || 'deno';
 const v = spawnSync(deno, ['--version'], { encoding: 'utf8' });
@@ -28,19 +29,15 @@ const chk = spawnSync(deno, ['check', ENTRY], { encoding: 'utf8', env: { ...proc
 ok('deno check index.ts (type-checks with handler.js + ScoreRules.js)', chk.status === 0, (chk.stderr || '').slice(0, 300));
 
 const UID = '44444444-4444-4444-4444-444444444444', TOKEN = 'header.payload.sig', SECRET = 'sb_secret_DENOTEST';
-const rows = []; const seen = [];
+const db = fakeScoreDb(), rows = db.rows; const seen = [];
 const backend = http.createServer((req, res) => {
   let data = ''; req.on('data', c => data += c); req.on('end', () => {
     const url = new URL(req.url, 'http://x');
     seen.push({ method: req.method, path: url.pathname, apikey: req.headers.apikey, auth: req.headers.authorization || '' });
-    const send = (status, obj, headers = {}) => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(obj)); };
+    const send = (status, obj) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
     if (req.headers.apikey !== SECRET) return send(401, { message: 'wrong apikey' });
     if (url.pathname === '/auth/v1/user') return req.headers.authorization === 'Bearer ' + TOKEN ? send(200, { id: UID }) : send(401, { msg: 'invalid JWT' });
-    if (url.pathname === '/rest/v1/scores' && req.method === 'GET') {
-      if (url.searchParams.get('user_id')) return send(200, []);
-      return send(200, [], { 'content-range': `*/${rows.length}` });
-    }
-    if (url.pathname === '/rest/v1/scores' && req.method === 'POST') { const row = { id: rows.length + 1, ...JSON.parse(data) }; rows.push(row); return send(201, [row]); }
+    if (url.pathname === '/rest/v1/rpc/submit_score' && req.method === 'POST') return send(...db.rpc(JSON.parse(data)));
     send(404, {});
   });
 });
@@ -61,9 +58,12 @@ try {
   const post = (body, auth = 'Bearer ' + TOKEN) => fetch(FN, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: auth } : {}) }, body: JSON.stringify(body) });
   const pre = await fetch(FN, { method: 'OPTIONS', headers: { Origin: 'https://rosebud.ai', 'Access-Control-Request-Method': 'POST' } });
   ok('preflight → 204 + Access-Control-Allow-Origin: *', pre.status === 204 && pre.headers.get('access-control-allow-origin') === '*');
-  const good = await post({ board: 'endless', display_name: 'Deno', score: honest.score, enemies: honest.enemies, rules: honest.rules, replay: honest.replay });
+  const honestBody = { run_id: 'deno-run-1', board: 'endless', display_name: 'Deno', score: honest.score, enemies: honest.enemies, rules: honest.rules, replay: honest.replay };
+  const good = await post(honestBody);
   const gj = await good.json();
   ok('an honest run → 201, stored with the secret key and the looked-up user id', good.status === 201 && gj.ok && rows.length === 1 && rows[0].user_id === UID && rows[0].score === honest.score, JSON.stringify(gj).slice(0, 200));
+  const again = await post(honestBody), aj = await again.json();
+  ok('the same run again → 200 with the same id, still one row', again.status === 200 && aj.duplicate === true && aj.id === gj.id && rows.length === 1, JSON.stringify(aj).slice(0, 200));
   const bad = await post({ board: 'endless', display_name: 'Deno', score: honest.score * 2, enemies: honest.enemies, rules: honest.rules, replay: honest.replay });
   const bj = await bad.json();
   ok('a forged score → 422 with a reason, nothing stored', bad.status === 422 && bj.code === 'score' && rows.length === 1, JSON.stringify(bj));
@@ -74,4 +74,4 @@ try {
   child.kill('SIGTERM'); backend.close();
 }
 console.log(`\nRESULT: ${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+process.exitCode = fail ? 1 : 0;      // not process.exit(): on Windows Node sometimes crashes when it is ended right after a request

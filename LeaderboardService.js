@@ -13,6 +13,8 @@
  *   ScoreRules.js before it inserts (docs/leaderboard.sql, supabase/functions/submit-score).
  *   Offline, timeout or a paused free project → local mode, the score is queued and retried.
  *   A run the rules reject is never queued: it stays on this device.
+ *   v2.4.1: a run has its id before it is sent for the first time and keeps it while it waits, so
+ *   the board can tell the same run sent again (its answer got lost) from a new one.
  *
  * Why "board" and not "song": a Shuffle Rush run is endless and chains random tracks, so
  * one run is not one song. Runs are ranked on the 'endless' board; a ghost only plays
@@ -127,7 +129,7 @@ export class LocalAdapter {
   /** → { id, rank, stored }. rank 0: not in the top 10. stored false: the browser did not keep it (its storage is full or switched off). */
   async submit(entry) {
     const list = await this._list(entry.board);
-    const id = newId();
+    const id = entry.id || newId();
     list.push({ id, name: entry.name, score: entry.score, enemies: entry.enemies || 0, date: entry.date || new Date().toISOString().slice(0, 10), replay: entry.replay || null });
     list.sort((a, b) => b.score - a.score);
     const top = list.slice(0, LOCAL_KEEP);
@@ -218,7 +220,7 @@ export class SupabaseAdapter {
   async submit(entry) {
     await this.ready();
     const body = {
-      board: entry.board, display_name: sanitizeName(entry.name) || 'PLAYER',
+      run_id: entry.id || null, board: entry.board, display_name: sanitizeName(entry.name) || 'PLAYER',
       score: Math.max(0, Math.round(entry.score) || 0), enemies: Math.max(0, entry.enemies | 0),
       rules: entry.replay ? String(entry.replay.rules || '') : '', replay: entry.replay || null
     };
@@ -313,7 +315,7 @@ export class LeaderboardService {
   }
   async submitScore(entry) {
     if (!this.local) throw new Error('LeaderboardService.init() was not called');
-    const e = this._normalize(entry);
+    const e = { ...this._normalize(entry), id: newId() };                     // one id for all its tries
     const local = await this.local.submit(e);
     let remote = 'skipped', remoteRank = null, reason = '';
     if (this.remote) {
@@ -381,7 +383,7 @@ export class LeaderboardService {
     this._turn = mine.catch(() => {});
     return mine;
   }
-  _queue(e) { return this._changePending(q => [...q, { ...e, id: newId() }]); }
+  _queue(e) { return this._changePending(q => [...q, e]); }
   /** Sends the runs that wait, oldest first. A second call while one is sending joins it. → how many were sent */
   flushPending() {
     if (!this.remote) return Promise.resolve(0);
@@ -392,7 +394,8 @@ export class LeaderboardService {
     let sent = 0, dropped = 0, trouble = null;
     if (this.status === 'offline') this._setStatus('connecting');
     try { await this.remote.ready?.(); } catch (e) { this._trouble(e); return 0; }
-    await this._changePending(q => q.map(e => (e.id ? e : { ...e, id: newId() })));      // runs that an older version left have no id
+    // Runs that v2.3 left have no id. Theirs follows from the run itself, so that two open tabs give it the same one.
+    await this._changePending(q => q.map(e => (e.id ? e : { ...e, id: 'old-' + fnv1a(JSON.stringify(e)) })));
     for (const e of await this._pending()) {
       if (!this._onlineVerdict(e).ok) dropped++;
       else {

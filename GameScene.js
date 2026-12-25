@@ -1676,20 +1676,9 @@ export default class GameScene extends Phaser.Scene {
     this._playlistSearch = null;
     this._playlistRowObjs = [];
     
-    if (this.playlistContainer) {
-      this.tweens.add({
-        targets: this.playlistContainer,
-        alpha: 0,
-        duration: 300,
-        ease: 'Back.easeIn',
-        onComplete: () => {
-          if (this.playlistContainer) {
-            this.playlistContainer.destroy();
-            this.playlistContainer = null;
-          }
-        }
-      });
-    }
+    const list = this.playlistContainer;           // the one that fades out: opened again meanwhile, playlistContainer is the new one
+    this.playlistContainer = null;
+    if (list) this.tweens.add({ targets: list, alpha: 0, duration: 300, ease: 'Back.easeIn', onComplete: () => list.destroy() });
   }
   
   createLowHealthEffect() {

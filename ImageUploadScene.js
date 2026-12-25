@@ -528,9 +528,9 @@ export default class ImageUploadScene extends Phaser.Scene {
     }
     const done = { image: 0, gif: 0, video: 0, audio: 0 }, uploads = [];
     if (jobs.length) {
-      this.isProcessingBatch = true;
       for (let i = 0; i < jobs.length; i++) {
         const { file, kind } = jobs[i];
+        this.isProcessingBatch = true;             // for each file: create() clears it when the player left and is back before the rest is in
         this.showUploadProgress(i, jobs.length, file.name.slice(0, 48));
         try {
           let key = null;
@@ -853,6 +853,9 @@ export default class ImageUploadScene extends Phaser.Scene {
   shutdown() {
     for (const [eventName, fn] of this._canvasDragHandlers || []) this.game.canvas.removeEventListener(eventName, fn, false);
     this._canvasDragHandlers = [];
+    // Phaser destroys the progress window with the visit, but this scene object stays. The next upload
+    // wrote into the old window and failed, and so did every upload after it until the page was reloaded.
+    this.uploadProgressContainer = null;
       if (this.fileInputs) {
           this.fileInputs.forEach(item => {
               if (item.element && item.element.parentNode) {
@@ -1131,6 +1134,7 @@ export default class ImageUploadScene extends Phaser.Scene {
         const uploads = [];
         
         for (let i = 0; i < audioFiles.length; i++) {
+            if (!this.sys.isActive()) return;                     // left the Lab in the pause between two songs
             const file = audioFiles[i];
             
             // Log file info for debugging

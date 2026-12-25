@@ -263,12 +263,12 @@ export default class SettingsScene extends Phaser.Scene {
         fontSize: '16px', color: ThemeManager.current.glow,
         onClick: () => { this.registry.set('selectedVideoKey', v.key); this._openGallery(this._galleryPage); }
       }).setDepth(53));
-      let del = null;                                         // two taps: DELETE → SURE? → gone
-      del = GlassUI.button(this, width / 2 + 330, y, 120, 38, 'DELETE', {
+      let sure = false;                                       // two taps: DELETE → SURE? → gone. Each button remembers it for itself: on the scene it outlived the visit, and then one tap was enough
+      const del = GlassUI.button(this, width / 2 + 330, y, 120, 38, 'DELETE', {
         fontSize: '16px', color: 0xff5566, onClick: () => {
-          if (this._confirmDelete === v.key) { this._confirmDelete = null; this._deleteVideo(v.key); return; }
-          this._confirmDelete = v.key; del.setLabel('SURE?');
-          this.time.delayedCall(2500, () => { if (this._confirmDelete === v.key) { this._confirmDelete = null; if (del.active) del.setLabel('DELETE'); } });
+          if (sure) { sure = false; this._deleteVideo(v.key); return; }
+          sure = true; del.setLabel('SURE?');
+          this.time.delayedCall(2500, () => { sure = false; if (del.active) del.setLabel('DELETE'); });
         }
       }).setDepth(53);
       items.push(del);

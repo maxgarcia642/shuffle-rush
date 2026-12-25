@@ -11,9 +11,10 @@ v2.4.1 closes the two findings on the online board that v2.4.0 left open, becaus
 | Older games | A game that sends no id gets its runs in as before. The limit holds for it too, but a run it sends again counts as a new one. So does a run that an older game had stored and still had waiting when it was updated. | `handler.js` | `function_handler.test.mjs`, `leaderboard_sql.test.mjs` |
 
 ## v2.4.1 — going live
-Three steps, in this order. The board works after each of them, so there is no hurry between two.
+Four steps, in this order. Once the project is awake, the board works after each of them.
 
-1. **Database.** Run the whole of `docs/leaderboard.sql` in the project's SQL editor, or as a migration the way v2.3 went in. Every run on the board stays, running it twice does no harm, and the function that is deployed today keeps working. The editor may ask whether you are sure: the file takes a few rules away and puts them back at once (`drop … if exists`). Then check who may call the new function:
+1. **Project.** Supabase has paused it (seen on Dec 25, 2026). Open it in the dashboard, press **Resume project** and confirm. Data and settings come back as they were, up to a year after the pause. Supabase pauses a free project whenever a week goes by with little activity, so this one will pause again after the next quiet week, and the board with it. Best resume it when the other steps can follow soon. A few requests to the database each day keep it awake, and a warning comes by mail about a week before.
+2. **Database.** Run the whole of `docs/leaderboard.sql` in the project's SQL editor, or as a migration the way v2.3 went in. Every run on the board stays, running it twice does no harm, and the function that is deployed today keeps working. The editor may ask whether you are sure: the file takes a few rules away and puts them back at once (`drop … if exists`). Then check who may call the new function:
    ```sql
    select r.rolname as role, has_function_privilege(r.rolname, p.oid, 'execute') as may_call
    from pg_proc p, pg_roles r
@@ -21,16 +22,16 @@ Three steps, in this order. The board works after each of them, so there is no h
    order by 1;
    ```
    `service_role` has to say true, the other two false. The security advisor had 0 findings and should still have none. Once anonymous sign-ins are on, it may list the rules of both tables for information (0012: anonymous players share a role with signed-in ones). For this board that is right.
-2. **Function.** Deploy `supabase/functions/submit-score/`: all three files, with verify_jwt on. Do it in the dashboard, or from this folder with the Supabase CLI:
+3. **Function.** Deploy `supabase/functions/submit-score/`: all three files, with verify_jwt on. Do it in the dashboard, or from this folder with the Supabase CLI:
    ```
    supabase functions deploy submit-score --project-ref ytspdwpkwusgynjetnap --use-api
    ```
    From here on the limit holds for every version of the game, and names are cut by the rule of v2.4.
-3. **Game.** Publish `LeaderboardService.js` and this file. From here on no run is stored twice. (If v2.4.0 isn't published yet, its install list below covers both.)
+4. **Game.** Publish `LeaderboardService.js` and this file. From here on no run is stored twice. (If v2.4.0 isn't published yet, its install list below covers both.)
 
-**Then the live check,** as soon as anonymous sign-ins are on (see v2.3, honest limits) and before you tell anybody about the board: `tests/live_check.mjs` should say **12 passed, 0 failed**. Its first lines say how to run it, and how to delete the four rows it leaves on the board. If "the same run once more" fails with a 201, the old function is still deployed ("eight more runs" mostly fails along with it). If the honest run gets a 502, step 1 is missing.
+**Then the live check,** as soon as anonymous sign-ins are on (see v2.3, honest limits) and before you tell anybody about the board: `tests/live_check.mjs` should say **12 passed, 0 failed**. Its first lines say how to run it, and how to delete the four rows it leaves on the board. If "the same run once more" fails with a 201, the old function is still deployed ("eight more runs" mostly fails along with it). If the honest run gets a 502, step 2 is missing. If the sign-in already fails with "fetch failed", the project is paused again: step 1.
 
-**In the wrong order** no run is lost. Function before database: the function answers 502, and the runs wait in the game (the newest 20) until step 1 is done. Game before function: the board works as in v2.4.0.
+**In the wrong order** no run is lost. Function before database: the function answers 502, and the runs wait in the game (the newest 20) until step 2 is done. Game before function: the board works as in v2.4.0. While the project is paused, the runs wait in the game as well.
 
 **The way back:** deploy `supabase/functions/submit-score/` as it was in v2.4.0. The database can stay as it is.
 
@@ -53,7 +54,7 @@ Three steps, in this order. The board works after each of them, so there is no h
 - **Dancer Lab (in v2.4.0 too):** whoever leaves the Lab while its progress window is up can't add any files after that, until the page is reloaded. `showUploadProgress()` in `ImageUploadScene.js` goes on using the window that went with the scene, and throws.
 
 ## v2.4.1 — not tested
-- **Nothing was run on the live project,** neither the SQL nor the function.
+- **Nothing was run on the live project,** neither the SQL nor the function. It was paused at the time.
 - **Two attempts inside the database at the very same moment.** The database of the tests has a single connection. It shows that an attempt holds its player's lock until it is done; the race itself is what `live_check.mjs` is for.
 - **Deno.** There was none at hand. `deno_function.test.mjs` is adapted and ran with Node in Deno's place (8 of 8). `index.ts`, the only file that uses Deno, is unchanged.
 - **The live project's Postgres version** was not looked up. The SQL needs PostgreSQL 13 or newer.

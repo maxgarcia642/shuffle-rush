@@ -8,6 +8,7 @@ v2.4.1 closes the two findings on the online board that v2.4.0 left open, becaus
 | The limit holds | Looking at a player's last minute and storing the run are one step in the database, and a player's attempts go through it one by one. Of eight runs sent at the same instant, five get in and three are told to wait. Until now all eight got in. | `docs/leaderboard.sql` (`submit_score`), `handler.js` | `function_handler.test.mjs`, `leaderboard_sql.test.mjs`, `live_check.mjs` |
 | No run twice | The game gives a run its id before it sends it for the first time, and the database takes an id once per player. When the answer to a stored run is lost on the way, the game sends the run again and gets the place it already has. The same goes for two open tabs that send the same waiting run, also one that v2.3 left there without an id. | `LeaderboardService.js`, `docs/leaderboard.sql`, `handler.js` | `supabase_adapter.test.mjs`, `leaderboard_sql.test.mjs`, `run.mjs`, G10 |
 | Refused attempts count | A forged or broken run uses up one of the five attempts a minute. Until now nothing counted them, so forged runs could be tried out without end. | `docs/leaderboard.sql` (`score_refusals`), `handler.js` | `function_handler.test.mjs`, `leaderboard_sql.test.mjs` |
+| Only the run is stored | Anybody can read a replay on the board. The function now stores only the fields it has checked. Until now a sender could add up to 512 KB of any text to a run, and the board would have handed it to everybody. | `handler.js` | `function_handler.test.mjs`, `leaderboard_sql.test.mjs` |
 | Older games | A game that sends no id gets its runs in as before. The limit holds for it too, but a run it sends again counts as a new one. So does a run that an older game had stored and still had waiting when it was updated. | `handler.js` | `function_handler.test.mjs`, `leaderboard_sql.test.mjs` |
 
 ## v2.4.1 — going live
@@ -26,7 +27,7 @@ Four steps, in this order. Once the project is awake, the board works after each
    ```
    supabase functions deploy submit-score --project-ref ytspdwpkwusgynjetnap --use-api
    ```
-   From here on the limit holds for every version of the game, and names are cut by the rule of v2.4.
+   From here on the limit holds for every version of the game, names are cut by the rule of v2.4, and nothing but the run itself is stored.
 4. **Game.** Publish `LeaderboardService.js` and this file. From here on no run is stored twice. (If v2.4.0 isn't published yet, its install list below covers both.)
 
 **Then the live check,** as soon as anonymous sign-ins are on (see v2.3, honest limits) and before you tell anybody about the board: `tests/live_check.mjs` should say **12 passed, 0 failed**. Its first lines say how to run it, and how to delete the four rows it leaves on the board. If "the same run once more" fails with a 201, the old function is still deployed ("eight more runs" mostly fails along with it). If the honest run gets a 502, step 2 is missing. If the sign-in already fails with "fetch failed", the project is paused again: step 1.
@@ -41,17 +42,19 @@ Four steps, in this order. Once the project is awake, the board works after each
 - **The attempt that is one too many is not counted itself.** Otherwise a game that keeps asking would never get in again.
 - **It gets a 429 and not the reason, also when the run is a bad one.** The reason would tell a forger what to change next, and then the limit would be no use against trying things out.
 - **What counts as refused:** everything that is turned down once the session has been checked. That is a body that is too large or broken, a board that isn't online, a run that breaks the rules, and a row the database refuses. A missing session, or a database that can't be reached, doesn't count.
+- **A copied run still gets in,** like a forged one that obeys every rule (v2.3, honest limits). Whoever downloads a replay from the board can send it under a name of their own. Refusing runs that are exactly alike would help little: change one number, and it is another run.
 
 ## v2.4.1 — how it was tested
-- `node tests/all.mjs` → **356 of 356** in seven suites (339 in v2.4.0). These suites have no database. They use a stand-in for `submit_score`, and `leaderboard_sql.test.mjs` plays the same calls on both and compares every answer.
-- `tests/supabase_adapter.test.mjs` → **29 of 29**. `tests/leaderboard_sql.test.mjs` → **39 of 39** in PostgreSQL 19.0 (PGlite), with the real function code on the real SQL, and with the upgrade from v2.3's schema, which is the one the live project has.
+- `node tests/all.mjs` → **357 of 357** in seven suites (339 in v2.4.0). These suites have no database. They use a stand-in for `submit_score`, and `leaderboard_sql.test.mjs` plays the same calls on both and compares every answer.
+- `tests/supabase_adapter.test.mjs` → **29 of 29**. `tests/leaderboard_sql.test.mjs` → **40 of 40** in PostgreSQL 19.0 (PGlite), with the real function code on the real SQL, and with the upgrade from v2.3's schema, which is the one the live project has.
 - The same suites on the code of v2.4.0, to see whether they notice: all eight runs of one instant got in, the run that was sent again was there twice, and forged runs were never told to wait.
 - `tests/live_check.mjs` → **12 of 12** against an imitation of the project on one computer: the real supabase-js, the real function code and the real SQL, over HTTP. With the function of v2.4.0 the repeated run was on the board twice, and all eight runs got in, except once when they happened to arrive one after the other.
 - Every step of going live and both wrong orders, on the same imitation, with the game of v2.4.0 and of v2.4.1.
 - `runtime-test/` → all **90** checks passed in headless Chromium, group by group (`ONLY=…`), N2 at the second try. G10 now also checks the id. Other programs kept the computer busy, and a run of the whole suite had 87 of 90: C12 got only 3 frames a second, and U12 and U7 ran into the bug below.
 
-## v2.4.1 — found on the way, not fixed here
-- **Dancer Lab (in v2.4.0 too):** whoever leaves the Lab while its progress window is up can't add any files after that, until the page is reloaded. `showUploadProgress()` in `ImageUploadScene.js` goes on using the window that went with the scene, and throws.
+## v2.4.1 — found on the way, fixed apart from this
+- **Dancer Lab (in v2.4.0 too):** whoever left the Lab while its progress window was up couldn't add any files after that, until the page was reloaded. The fix is a change of its own: "v2.4 — found, fixed", number 21.
+- **The command that installs PostgreSQL for `leaderboard_sql.test.mjs`** took away `node_modules/phaser/`, a stand-in that belongs to this repo, and five of the seven suites failed after it. The head of that file now has a command that leaves it alone.
 
 ## v2.4.1 — not tested
 - **Nothing was run on the live project,** neither the SQL nor the function. It was paused at the time.
@@ -87,7 +90,7 @@ v2.4.0 puts v2.3.0 on this repo's flat layout, keeps the safety fixes that only 
 | Power-ups | A pause costs no power-up any time. The 12 s of DOUBLE DOWN are 12 s of play, and a star on the stage waits with the game. | `Powerups.js`, `GameScene.js` | `game.test.mjs`, `run.mjs`, C9 |
 | Small things | A video's card shows its length. The empty Lab says that uploads stay in the browser. A tap on STORAGE says how much room is used. The credits name the open-source code. | `ImageUploadScene.js`, `SettingsScene.js`, `Uploads.js`, `CreditsScene.js` | U1, G4, `uploads.test.mjs`, `run.mjs` |
 
-New registry keys: `playAs`, `playAgainst` (which upload is YOU and RIVAL; empty by default) and `liteShow` (not saved). Every older key, scene key and asset path is unchanged. Scoring is unchanged too. One rule in `ScoreRules.js` did change: a name is now cut after 16 whole letters, where it could cut a rare letter (one outside the usual alphabets) in half. The `submit-score` function on Supabase keeps the old rule until it is deployed again (v2.4.1, going live, step 2).
+New registry keys: `playAs`, `playAgainst` (which upload is YOU and RIVAL; empty by default) and `liteShow` (not saved). Every older key, scene key and asset path is unchanged. Scoring is unchanged too. One rule in `ScoreRules.js` did change: a name is now cut after 16 whole letters, where it could cut a rare letter (one outside the usual alphabets) in half. The `submit-score` function on Supabase keeps the old rule until it is deployed again (v2.4.1, going live, step 3).
 
 ## v2.4 — please do this once
 **Calibrate again** (Settings → LATENCY) if you calibrated an older version. The old offset contains the wait for the next frame, which the game now takes off itself: about 10 ms with keys or a mouse at 60 frames a second, more with a finger on the screen or on a slow device.

@@ -140,12 +140,16 @@ export function makeHandler({ env, fetchImpl = globalThis.fetch, log = console }
       return refuse(422, { error: 'rejected', code: verdict.code, reason: verdict.reason });
     }
 
+    // Anybody can read a stored replay. So nothing goes in but what the check has looked at: a sender could add any text.
+    const { v, durationMs, finalScore, events, fx } = run.replay;
+    const replay = { v, board, rules: run.rules, durationMs, finalScore, events, fx };
+
     // 4. the limit, the rank and the insert: one call, so that nothing can come in between
     try {
       const out = await attempt(user.id, {
         p_run_id: typeof body.run_id === 'string' && RUN_ID.test(body.run_id) ? body.run_id : null,
         p_board: board, p_display_name: sanitizeName(body.display_name) || 'PLAYER',
-        p_score: run.score, p_enemies: run.enemies, p_rules: run.rules, p_replay: run.replay
+        p_score: run.score, p_enemies: run.enemies, p_rules: run.rules, p_replay: replay
       });
       if (out.status === 'slow_down') return slowDown();
       const duplicate = out.status === 'duplicate';

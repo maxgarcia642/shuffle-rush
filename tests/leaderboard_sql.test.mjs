@@ -8,7 +8,8 @@
  * PGlite has ONE connection, so two attempts never really run at the same moment in here. Checked is
  * what submit_score answers and that it holds the player's lock until its transaction is over. The
  * race itself needs a server: tests/live_check.mjs runs one on the real project.
- *   cd tests && npm i @electric-sql/pglite && node leaderboard_sql.test.mjs
+ *   npm i --prefix tests --no-save @electric-sql/pglite && node tests/leaderboard_sql.test.mjs
+ * (Without --prefix npm works in the folder above, and takes away its node_modules/phaser, which the other suites need.)
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -198,10 +199,13 @@ console.log('── v2.4.1: the real Edge Function code on the real SQL ──')
   const first = await post(9), again = await post(9);
   ok('the same run twice → 201, then 200 with the same id and rank; one row more', first.status === 201 && again.status === 200 && again.duplicate && again.id === first.id && again.rank === first.rank && (await rows('scores')) === 6, JSON.stringify([first, again]));
   const { run } = simulateRun(LB, { seed: 10, seconds: 60 });
-  const big = await post(10, { replay: { ...run.replay, padding: 'x'.repeat(530000) } }), zero = await post(10, { replay: { ...run.replay, padding: '\u0000' } }), tampered = await post(10, { score: run.score + 5000 });
-  ok('what the table refuses (a replay over 512 KB, a NUL character) is final, 422, like a forged score', big.status === 422 && big.code === 'database' && zero.status === 422 && zero.code === 'database' && tampered.status === 422 && tampered.code === 'score', JSON.stringify([big, zero, tampered]));
+  const added = await post(10, { replay: { ...run.replay, padding: 'x'.repeat(530000), zero: '\u0000' } }), kept = (await db.query(`select replay from public.scores where id = ${+added.id || 0}`)).rows[0]?.replay;
+  ok('what a sender adds to a replay (530 KB of text, a NUL character) never gets to the table: the run is stored, whole and without it', added.status === 201 && isDeepStrictEqual(kept, run.replay), JSON.stringify([added, Object.keys(kept || {})]));
+  await db.exec(`alter table public.scores add constraint only_in_this_test check (display_name <> 'Refused')`);         // the function lets nothing through that breaks the table's own rules
+  const refused = await post(13, { display_name: 'Refused' }), tampered = await post(14, { score: 1 });
+  ok('a row that breaks a rule of the table is final, 422, like a forged score', refused.status === 422 && refused.code === 'database' && tampered.status === 422 && tampered.code === 'score', JSON.stringify([refused, tampered]));
   const fifth = await post(11), sixth = await post(12);
-  ok('…and all three count: the next run is the 5th attempt of this minute, the one after gets 429', (await rows('score_refusals')) === 3 && fifth.status === 201 && sixth.status === 429, JSON.stringify([fifth.status, sixth.status]));
+  ok('…and both count: the next run is the 5th attempt of this minute, the one after gets 429', (await rows('score_refusals')) === 2 && fifth.status === 201 && sixth.status === 429, JSON.stringify([fifth.status, sixth.status]));
 }
 
 // ── upgrade from v2.3 / v2.4 (what the live project has) ──────────────────────────────

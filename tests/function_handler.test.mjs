@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..');
@@ -124,6 +125,9 @@ be = backend(); got = await send(be, [{}, {}]);
 ok('games before v2.4.1 send no id: they get in as before', got.join() === '201,201' && be.rows.length === 2 && be.rows.every(x => x.run_id === null), got.join());
 be = backend(); got = await send(be, ['short', 'x'.repeat(65), 'has space', 12345678, ['abcdefgh']].map(run_id => ({ body: body({ run_id }) })));
 ok('something that is no id is not taken for one, and the run gets in all the same', got.every(s => s === 201) && be.rows.length === 5 && be.rows.every(x => x.run_id === null), got.join() + JSON.stringify(be.rows.map(x => x.run_id)));
+
+be = backend(); got = await send(be, [{ body: body({ replay: { ...honest.replay, note: 'any text ', more: { deep: ['any text'] } } }) }]);
+ok('something added to a replay is not stored with it (anybody can read a replay); the run itself is, whole', got[0] === 201 && isDeepStrictEqual(be.rows[0].replay, honest.replay), got.join() + ' ' + Object.keys(be.rows[0]?.replay || {}));
 
 const forged = { body: body({ score: honest.score + 400 }) };
 be = backend(); got = await send(be, [{ body: 'x'.repeat(LIMITS.maxBodyBytes + 1) }, { body: '{nope' }, { body: '[1,2]' }, { body: body({ board: 'chart:demo' }) }, forged, forged, {}]);

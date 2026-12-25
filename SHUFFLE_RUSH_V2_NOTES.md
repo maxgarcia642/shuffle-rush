@@ -27,7 +27,7 @@ v2.4.0 puts v2.3.0 on this repo's flat layout, keeps the safety fixes that only 
 New registry keys: `playAs`, `playAgainst` (which upload is YOU and RIVAL; empty by default) and `liteShow` (not saved). Every older key, scene key and asset path is unchanged. Scoring is unchanged too. One rule in `ScoreRules.js` did change: a name is now cut after 16 whole letters, where it could cut a rare letter (one outside the usual alphabets) in half. The `submit-score` function on Supabase still has the old rule; deploy it again when convenient, nothing else depends on it.
 
 ## v2.4 — please do this once
-**Calibrate again** (Settings → LATENCY) if you calibrated an older version on a slow device. The old offset contains the wait for the next frame, which the game now takes off itself: about 10 ms at 60 frames a second, 50 ms and more on a slow phone.
+**Calibrate again** (Settings → LATENCY) if you calibrated an older version. The old offset contains the wait for the next frame, which the game now takes off itself: about 10 ms with keys or a mouse at 60 frames a second, more with a finger on the screen or on a slow device.
 
 ## v2.4 — installing on Rosebud
 The install list written for v2.3.0 names 30 scripts. v2.4.0 has 48, and with only those 30 the game does not start.
@@ -66,7 +66,7 @@ Lightning and ZzFX are used as code; the NET and FLOW backdrops follow ideas fro
 - `node tests/all.mjs` → **339 of 339** in seven suites.
 - `runtime-test/` → **90 of 90** in headless Chromium, with placeholder songs and dancers. The test's own player now says when it pressed, as a real key does; before, a busy computer made it late and two checks (H3, H5) failed now and then. The check of a pause (C8) failed when a note that was already past the line was on the screen, and no longer does. The check of the calibration (F3) tapped by the page's clock, which gets ahead of the sound on a busy computer; it goes by the sound now, and also fails when the wait for the frame is counted.
 - `tests/supabase_adapter.test.mjs` → **23 of 23**: the real supabase-js client against a stand-in for Supabase that runs the real `submit-score` code.
-- The update and a step back, in one browser on one storage: v2.3.0 with uploads, a chart and runs, then v2.4.0; and v2.4.0, then v2.3.0, then v2.4.0 again. Uploads, songs, charts, scores and settings are all found each time. Only YOU and RIVAL are empty once v2.3.0 has saved a setting.
+- The update and a step back, in one browser on one storage: v2.3.0 with uploads, a chart and runs, then v2.4.0; and v2.4.0, then v2.3.0, then v2.4.0 again. Uploads, songs, charts, scores and settings are found each time, with two limits. YOU and RIVAL are empty once v2.3.0 has saved a setting. And v2.3.0 does not show the runs v2.4.0 saved on the chart of an uploaded song, because it looks under the old name; v2.4.0 still has them.
 - Whole runs on the beat: 100 runs of 4 minutes with the game's own dice thrown from a seed, up to 300 BPM. The worst note was 0.00 ms off the beat.
 - Work per frame, this version and v2.3 measured in turn: 1.8 ms and 8.1 ms.
 - By eye: every screen on desktop and phone size, nine themes, seven backdrops.

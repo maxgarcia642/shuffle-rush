@@ -38,12 +38,13 @@ export function chartBoard(songKey) {
 /**
  * Up to v2.3 the name was the first 26 characters of the slug, too few for the key of any uploaded song. Runs saved
  * under such a name are copied to today's name once (the best of them is the ghost on that chart). The old entry
- * stays as it is, for a step back to v2.3.
+ * stays as it is, for a step back to v2.3. Runs that two songs shared are left alone: nobody can tell whose they are.
  */
 export async function adoptOldBoards(kv) {
-  for (const songKey of (await kv.getKV(CHART_INDEX_KEY, [])) || []) {
-    const board = chartBoard(songKey), old = 'chart:' + slugOf(songKey).slice(0, 26);
-    if (board === old || await kv.getKV('scores:' + board, null)) continue;
+  const songs = (await kv.getKV(CHART_INDEX_KEY, [])) || [], was = (songKey) => 'chart:' + slugOf(songKey).slice(0, 26);
+  for (const songKey of songs) {
+    const board = chartBoard(songKey), old = was(songKey);
+    if (board === old || songs.some(other => other !== songKey && was(other) === old) || await kv.getKV('scores:' + board, null)) continue;
     const runs = await kv.getKV('scores:' + old, null);
     if (Array.isArray(runs) && runs.length) await kv.setKV('scores:' + board, runs.map(e => ({ ...e, replay: e.replay && { ...e.replay, board } })));
   }

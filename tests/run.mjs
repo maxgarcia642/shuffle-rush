@@ -402,8 +402,9 @@ console.log('── v2.3 Charts (format, recorder, spawner) + calibration fix �
     disk.clear(); disk.set(CH.CHART_INDEX_KEY, [song, 'rave-planet']); disk.set('scores:' + was, [run]); disk.set('scores:chart:rave-planet', [run]); await CH.adoptOldBoards(kv);
     const first = disk.get('scores:' + is), left = JSON.stringify([disk.get('scores:' + was), disk.get('scores:chart:rave-planet')]) === JSON.stringify([[run], [run]]);
     t('a run of v2.3 on the chart of an uploaded song is found under the board\'s name of today; the old entry stays as it was', is !== was && first?.length === 1 && first[0].score === 900 && first[0].replay.board === is && left, JSON.stringify(first));
-    disk.set('scores:' + is, [{ ...run, score: 1200 }]); await CH.adoptOldBoards(kv); disk.delete(CH.CHART_INDEX_KEY);
-    t('the next start leaves what has been played since; without charts nothing is written', disk.get('scores:' + is)[0].score === 1200 && await CH.adoptOldBoards(kv).then(() => disk.size === 3));
+    disk.set('scores:' + is, [{ ...run, score: 1200 }]); await CH.adoptOldBoards(kv); const kept = disk.get('scores:' + is)[0].score === 1200;
+    disk.delete('scores:' + is); disk.set(CH.CHART_INDEX_KEY, [song, 'custom-track-1733800000000-78']); await CH.adoptOldBoards(kv); const nobody = disk.size === 3; disk.delete(CH.CHART_INDEX_KEY);
+    t('the next start leaves what has been played since; runs that two songs shared go to neither; without charts nothing is written', kept && nobody && await CH.adoptOldBoards(kv).then(() => disk.size === 2), JSON.stringify([kept, nobody, [...disk.keys()]]));
     const late = new CH.ChartRecorder({ songKey: 'x', title: 'X' }), end = CH.CHART_LIMITS.maxSongMs;
     const early = late.tap(end - 2000, 0, 'A'), last = late.tap(end - 3, 1, 'R'), over = late.tap(end + 1, 2, 'K'), chart = late.toChart({ bpm: 71, quantize: { division: 4 } });
     t('a tap after the longest song allowed is not taken, and snapping never moves one past it', early && last && !over && late.count === 2 && chart.notes.length >= 1 && CH.validateChart(chart, laneKeys).ok, JSON.stringify(chart.notes));

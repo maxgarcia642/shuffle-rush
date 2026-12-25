@@ -1202,22 +1202,31 @@ if (want('U')) {
   const pic = (i) => file(`pic${i}.png`, 'image/png', pics[i]), pick = (button, ...files) => page.locator('input[type=file]').nth(button).setInputFiles(files);
   const hold = () => lab(() => { const s = window.__game.scene.getScene('ImageUploadScene'), waiting = window.__waiting = []; s.readFileAsync = (...a) => new Promise(go => waiting.push(go)).then(() => Object.getPrototypeOf(s).readFileAsync.apply(s, a)); });
   const waits = () => waitFor(page, () => window.__waiting.length > 0, 8000, 20), letIn = async (n) => { for (; n > 0; n--) { await waits(); await lab(() => { window.__waiting.shift()?.(); }); } };
-  const through = async () => { await waitFor(page, () => !window.__game.scene.getScene('ImageUploadScene').isProcessingBatch, 8000, 20); await page.waitForTimeout(500); await lab(() => { delete window.__game.scene.getScene('ImageUploadScene').readFileAsync; }); };
-  const labNow = () => lab(() => { const g = window.__game, s = g.scene.getScene('ImageUploadScene'); return { dancers: g.registry.get('customDancers').length, shown: s.labShown.dancers, windows: s.children.list.filter(o => o.list && o.list.some(t => t.text === 'PROCESSING FILES...')).length, says: (s.activeFeedbacks || []).map(m => m.text).join(' | ') }; });
+  const free = () => lab(() => { delete window.__game.scene.getScene('ImageUploadScene').readFileAsync; }), dancersAre = async (n) => { await lab((n) => { window.__n = n; }, n); return waitFor(page, () => window.__game.registry.get('customDancers').length >= window.__n, 8000, 20); };
+  const through = async () => { await waitFor(page, () => !window.__game.scene.getScene('ImageUploadScene').isProcessingBatch, 8000, 20); await page.waitForTimeout(500); await free(); };
+  const labNow = () => lab(() => { const g = window.__game, s = g.scene.getScene('ImageUploadScene'); return { dancers: g.registry.get('customDancers').length, shown: s.labShown.dancers, waiting: (window.__waiting || []).length, windows: s.children.list.filter(o => o.list && o.list.some(t => t.text === 'PROCESSING FILES...')).length, says: (s.activeFeedbacks || []).map(m => m.text).join(' | ') }; });
   const enterLab = async () => { await startScene(page, 'ImageUploadScene'); await page.waitForTimeout(400); };
   const leaveAfter = (method) => lab((method) => new Promise((done) => { const g = window.__game, s = g.scene.getScene('ImageUploadScene'); s[method] = function (...a) { delete s[method]; s[method](...a); setTimeout(() => { g.scene.stop('ImageUploadScene'); g.scene.start('MenuScene'); done(true); }, 0); }; setTimeout(() => done(false), 9000); }), method);
   const had = (await labNow()).dancers;
-  await hold(); await pick(0, pic(0)); await waits(); const during = await labNow(); await startScene(page, 'MenuScene'); await letIn(1); await through();
+  await hold(); await pick(0, pic(0)); await waits(); const during = await labNow(); await startScene(page, 'MenuScene'); await letIn(1); await dancersAre(had + 1); await free();
   await enterLab(); const midway = { during: during.windows, ...(await addOne(pic(1))), ...(await labNow()) }, tuneThen = await songNow(), tuneNow = await addSong(420); midway.song = tuneNow.sum !== tuneThen.sum && /TRACK ADDED/.test(await labSays());
   const inTheFade = leaveAfter('hideUploadProgress'); await pick(0, pic(2)); const fade = { left: await inTheFade }; await page.waitForTimeout(500);
   await enterLab(); Object.assign(fade, await addOne(pic(3)), await labNow());
-  await page.waitForTimeout(500); await hold(); await pick(0, pic(4), pic(5), pic(6)); await waits(); await startScene(page, 'MenuScene'); await enterLab(); await letIn(1); await waits();
-  await pick(0, pic(7)); await page.waitForTimeout(300); const rest = await labNow(); await shot(page, '32b-lab-back-during-an-upload'); await letIn(2); await through(); const all = await labNow();
   const inThePause = leaveAfter('showFeedback'); await pick(1, file('noise.mp3', 'audio/mpeg', junk), file('second.wav', 'audio/wav', tune(520))); const pause = { left: await inThePause }; await page.waitForTimeout(1200);
   await enterLab(); Object.assign(pause, await labNow());
-  T('U14', 'whoever leaves the Lab during an upload, or while its progress window fades out, can add pictures and songs on the next visit; whoever is back before the upload is through finds the rest going in, with the window and without a second batch beside it; no window stays behind when the Lab is left between two songs',
-    midway.during === 1 && !!midway.key && midway.dancers === had + 2 && midway.song && fade.left && !!fade.key && fade.dancers === had + 4 && /1 PICTURE ADDED/.test(fade.says) && rest.windows === 1 && /STILL WORKING ON THE LAST FILES/.test(rest.says) && all.dancers === had + 7 && all.shown === had + 7 && all.windows === 0 && /3 PICTURES ADDED/.test(all.says) && pause.left && pause.windows === 0,
-    JSON.stringify({ had, midway, fade, rest, all, pause }));
+  T('U14', 'whoever leaves the Lab during an upload, or while its progress window fades out, can add pictures and songs on the next visit; no window stays behind when the Lab is left between two songs',
+    midway.during === 1 && !!midway.key && midway.dancers === had + 2 && midway.song && fade.left && !!fade.key && fade.dancers === had + 4 && /1 PICTURE ADDED/.test(fade.says) && pause.left && pause.windows === 0,
+    JSON.stringify({ had, midway, fade, pause }));
+  // U15 — whoever was back before the file was in could start an upload beside the old one, which went on: both used one window, and the first to end cleared the busy mark of the other.
+  await hold(); await pick(0, pic(4), pic(5), pic(6)); await waits(); await startScene(page, 'MenuScene'); await enterLab();
+  await pick(0, pic(7)); await waitFor(page, () => window.__waiting.length > 1, 8000, 20); const back2 = await labNow(); await shot(page, '32b-lab-back-during-an-upload');
+  await letIn(1); await dancersAre(had + 5); await page.waitForTimeout(300); const ended = await labNow();      // the old upload's file is in; it must not ask for the next one
+  await pick(0, pic(5)); await page.waitForTimeout(300); const busy = await labNow(); await letIn(1); await through(); const both = await labNow();
+  await hold(); await pick(1, file('first.wav', 'audio/wav', tune(610)), file('second.wav', 'audio/wav', tune(520))); await waits(); await startScene(page, 'MenuScene'); await enterLab(); await letIn(1);
+  const songIn = await waitFor(page, () => window.__game.registry.get('customTracks').some(t => t.title === 'first'), 8000, 20); await page.waitForTimeout(300); const songs = await labNow(); await free();
+  T('U15', 'an upload ends with the visit it was started in, after the file it is at: whoever is back before that can add more at once, and the old upload does not go on beside the new one or let a third one in; the same goes for songs',
+    back2.waiting === 2 && back2.windows === 1 && !/STILL WORKING/.test(back2.says) && ended.waiting === 1 && ended.dancers === had + 5 && busy.waiting === 1 && busy.windows === 1 && /STILL WORKING ON THE LAST FILES/.test(busy.says) && both.dancers === had + 6 && both.shown === had + 6 && both.windows === 0 && /1 PICTURE ADDED/.test(both.says) && songIn && songs.waiting === 0 && songs.windows === 0,
+    JSON.stringify({ had, back: back2, ended, busy, both, songIn, songs }));
   await startScene(page, 'ImageUploadScene'); await lab(async () => { const M = (await import('/MediaLibrary.js')).default; M.putBlob = async () => false; });
   await page.locator('input[type=file]').first().setInputFiles([file('ring.png', 'image/png', made.ring)]); await page.waitForTimeout(700);
   const said = await lab(() => window.__game.scene.getScene('ImageUploadScene').activeFeedbacks.map(m => m.text).join(' | ')), song3 = await addSong(500);

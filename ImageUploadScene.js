@@ -528,9 +528,10 @@ export default class ImageUploadScene extends Phaser.Scene {
     }
     const done = { image: 0, gif: 0, video: 0, audio: 0 }, uploads = [];
     if (jobs.length) {
+      const left = this._leftSinceNow();
+      this.isProcessingBatch = true;
       for (let i = 0; i < jobs.length; i++) {
         const { file, kind } = jobs[i];
-        this.isProcessingBatch = true;             // for each file: create() clears it when the player left and is back before the rest is in
         this.showUploadProgress(i, jobs.length, file.name.slice(0, 48));
         try {
           let key = null;
@@ -544,11 +545,12 @@ export default class ImageUploadScene extends Phaser.Scene {
           console.error(`Could not add ${file.name}:`, e);
           problems.push(`${file.name}: ${(e && e.message) || 'this file can not be read'}`);
         }
-        if (!this.sys.isActive()) { this.isProcessingBatch = false; return; }      // left the Lab; what was added is saved
+        if (left()) return;                        // what was added is saved; the busy mark may be the next visit's by now
       }
       this.showUploadProgress(jobs.length, jobs.length);
       problems.push(...(await this._notStored(uploads)).map(name => `${name}: ${ONLY_HERE}`));
-      this.isProcessingBatch = false; if (!this.sys.isActive()) return;
+      if (left()) return;
+      this.isProcessingBatch = false;
       this.hideUploadProgress();
       this.refreshGallery();
       this.updateToggleButtonStates();
@@ -556,6 +558,15 @@ export default class ImageUploadScene extends Phaser.Scene {
     const added = [['image', 'PICTURE'], ['gif', 'GIF'], ['video', 'VIDEO'], ['audio', 'SONG']].filter(([k]) => done[k]).map(([k, name]) => `${done[k]} ${name}${done[k] > 1 ? 'S' : ''}`);
     if (added.length) this.showFeedback(`${added.join(' + ')} ADDED!`, 0x00ff00);
     if (problems.length) this.showFeedback(problems.slice(0, 2).join('\n') + (problems.length > 2 ? `\n+ ${problems.length - 2} more` : ''), 0xff6600);
+  }
+  /**
+   * An upload ends with the visit it was started in, after the file it is at. → a function: has the player
+   * left the Lab since now? It says yes for good, also when the player is back: the next visit may have an
+   * upload of its own, and two must not share the progress window.
+   */
+  _leftSinceNow() {
+    let left = false; this.events.once('shutdown', () => { left = true; });
+    return () => left;
   }
   /** uploads: [{ name, key, song }]. → the names of those that the browser did not store (main.js knows). */
   async _notStored(uploads) {
@@ -1118,15 +1129,7 @@ export default class ImageUploadScene extends Phaser.Scene {
     
     // SEQUENTIAL processing for mobile (prevents memory crash)
     if (audioFiles.length > 0) {
-        // Warn about large files
-        const largeFiles = audioFiles.filter(f => f.size > 50 * 1024 * 1024); // >50MB
-        if (largeFiles.length > 0) {
-            const largeFileNames = largeFiles.map(f => `${f.name} (${this.formatFileSize(f.size)})`).join(', ');
-            console.warn(`⚠️ Large files detected: ${largeFileNames}`);
-            this.showFeedback(`Processing ${largeFiles.length} large file(s) - This may take a while...`, 0xff6600);
-            await new Promise(resolve => setTimeout(resolve, 2000)); // Brief pause to show message
-        }
-        
+        const left = this._leftSinceNow();
         this.showUploadProgress(0, audioFiles.length);
         
         let successCount = 0;
@@ -1134,7 +1137,7 @@ export default class ImageUploadScene extends Phaser.Scene {
         const uploads = [];
         
         for (let i = 0; i < audioFiles.length; i++) {
-            if (!this.sys.isActive()) return;                     // left the Lab in the pause between two songs
+            if (left()) return;                                   // in the pause between two songs
             const file = audioFiles[i];
             
             // Log file info for debugging
@@ -1161,7 +1164,7 @@ export default class ImageUploadScene extends Phaser.Scene {
                 
                 // Add to game with error handling (the browser decodes it first: a file it can not play is not added)
                 uploads.push({ name: file.name, key: await this.addCustomTrack(dataUrl, file.name), song: true });
-                if (!this.sys.isActive()) return;                 // left the Lab meanwhile; what was added is saved
+                if (left()) return;                               // what was added is saved
                 successCount++;
                 
                 // Update progress after each file
@@ -1180,7 +1183,7 @@ export default class ImageUploadScene extends Phaser.Scene {
                 failCount++;
                 
                 // Show specific error message
-                if (!this.sys.isActive()) return;
+                if (left()) return;
                 const errorMsg = error.message.includes('timeout')
                     ? `${file.name}: File too large or slow to read`
                     : error.message === CANT_PLAY ? `${file.name}: ${CANT_PLAY}` : `${file.name}: Processing failed`;
@@ -1209,7 +1212,7 @@ export default class ImageUploadScene extends Phaser.Scene {
         }
         
         const lost = await this._notStored(uploads);
-        if (!this.sys.isActive()) return;
+        if (left()) return;
         const feedbackColor = successCount > 0 ? 0x00ff00 : 0xff0000;
         this.showFeedback(msg, feedbackColor);
         if (lost.length) this.showFeedback(`${lost[0]}${lost.length > 1 ? ` + ${lost.length - 1} more` : ''}: ${ONLY_HERE}`, 0xff6600);
@@ -2275,7 +2278,7 @@ export default class ImageUploadScene extends Phaser.Scene {
         this.refreshGallery(); this.updateToggleButtonStates();
         this.showFeedback(added.dancers + added.tracks ? `${added.dancers} DANCERS + ${added.tracks} SONGS ADDED!` : 'YOU ALREADY HAVE ALL OF THIS', 0x00ff00);
         if (lost.length) this.showFeedback(`${lost.length} of them: ${ONLY_HERE}`, 0xff6600);
-      } catch (e) { console.error('Pack:', e); this.showFeedback(String(e.message || 'THIS FILE CAN NOT BE READ').toUpperCase(), 0xff0000); }
+      } catch (e) { console.error('Pack:', e); if (this.sys.isActive()) this.showFeedback(String(e.message || 'THIS FILE CAN NOT BE READ').toUpperCase(), 0xff0000); }
     };
     input.click();
   }

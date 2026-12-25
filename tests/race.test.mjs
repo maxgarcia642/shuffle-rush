@@ -159,7 +159,8 @@ await quiet(async () => {
     console.log = say; t(`gone for good (${how}): after 12 seconds both pages stop waiting`, still && a.phase === 'closed' && b.phase === 'closed' && a.why === 'lost' && b.why === 'lost' && !a.on && a.result === null, JSON.stringify([still, a.phase, a.why, b.phase, b.why])); console.log = () => {};
   }
   const w = world(), { A, a, b } = await pair(w); a.play({ score: 300, paused: true }); await w.run(1000); w.cut(A, 'silent'); await w.run(25000); const kept = b.phase; await w.run(8000);
-  console.log = say; t('a player who has paused gets 30 seconds: a phone goes to sleep when it is put down', kept === 'race' && b.phase === 'closed' && b.why === 'lost', JSON.stringify([kept, b.phase])); console.log = () => {};
+  const w1 = world(), u = await pair(w1, { go: false }); w1.cut(u.A, 'silent'); await w1.run(25000); const waits = u.b.phase; await w1.run(8000);
+  console.log = say; t('30 seconds for a player who has paused, and before the start: a phone goes to sleep when it is put down, and songs can take long to load', kept === 'race' && b.phase === 'closed' && b.why === 'lost' && waits === 'seated' && u.b.phase === 'closed' && u.b.why === 'lost', JSON.stringify([kept, b.phase, waits, u.b.phase, u.b.why])); console.log = () => {};
   const w2 = world(), p = await pair(w2); p.A.asleep = true; await w2.run(8000); p.A.asleep = false; await w2.run(600); const awake = p.a.phase === 'race' && p.b.phase === 'race';
   console.log = say; t('a page that stood still for eight seconds does not take the other one for lost', awake, JSON.stringify([p.a.phase, p.a.why, p.b.phase, p.b.why])); console.log = () => {};
   const w3 = world(), q = await pair(w3); q.b.finish(400); await w3.run(600); w3.cut(q.B, 'silent'); await w3.run(60000); q.a.play({ score: 350 }); q.a.finish(350); await w3.run(600);

@@ -1115,7 +1115,7 @@ else if (want('L')) {
   const state = (page) => page.evaluate(() => {
     const s = window.__game.scene.getScene('GameScene'), v = s.race, r = v && v.race;
     return { race: !!v, phase: r && r.phase, why: r && r.why, started: !!v && v.started, line: v && v.line ? v.line.text : null, end: v && v.title ? [v.title.text, v.verdict.text] : null,
-      score: s.score, combo: s.combo, dying: s.isDying, song: s.currentTrackKey, plays: !!s.currentTrack && s.currentTrack.isPlaying, notes: s.__notes || [], rules: s._rules() };
+      score: s.score, combo: s.combo, dying: s.isDying, paused: s.isPaused, list: !!s.playlistDisplayVisible, song: s.currentTrackKey, plays: !!s.currentTrack && s.currentTrack.isPlaying, notes: s.__notes || [], rules: s._rules() };
   });
   const b64u = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
   // a lost connection takes 12 s to be certain of, and the placeholder songs last 14: here they go round three times (29 whole beats each)
@@ -1208,6 +1208,11 @@ else if (want('L')) {
     for (const body of nasty) rt.tell(x.room, 'race', body); rt.tell(x.room, 'race', Buffer.from('{"v":1,"t":"state"'), { encoding: 0 }); rt.tell(x.room, 'other', { v: 1, id, n: 9000001, t: 'bye' }); await host.waitForTimeout(1200);
     const after = await Promise.all(both.map(state)); await hit(guest, 1); const still = await until(async () => { const [h, g] = await Promise.all(both.map(state)); return h.line && h.line.startsWith(`Bob: ${g.score} `) && g.score > 100 && h.line; }, 4000);
     T('L10', 'a stranger who knows the code sends rubbish: nothing of it reaches the race, and the two play on', after.every(s => s.phase === 'race' && !s.dying) && after[0].line.split('  ')[0] === before.line.split('  ')[0] && !!still && both.every(p => errors(p).length === 0), JSON.stringify({ before: before.line, after: after.map(s => [s.phase, s.line]), still, errors: both.map(p => errors(p).slice(0, 2)) }));
+    // the pause menu of a race still holds RESTART, unseen: a real click on its place, then the keys for another song and for the playlist
+    await guest.keyboard.press('='); const told = await reads(host, /^Bob: \d+  PAUSED/), menu = (await words(guest)).filter(w => /^(PAUSED|RESUME|RESTART|MAIN MENU|TAP TEMPO)$/.test(w));
+    await clickWorld(guest, 512, 768 * 0.575); await guest.keyboard.press('-'); await guest.keyboard.press(';'); await guest.waitForTimeout(800); const held = await Promise.all(both.map(state));
+    await clickWorld(guest, 512, 768 * 0.45); const goes = await reads(host, /^Bob: \d+  COMBO/), next = await hit(guest, 1), on = await state(guest);
+    T('L16', 'a pause in a race: the other player sees it, the menu offers neither RESTART nor TAP TEMPO, a click where RESTART is in a run alone does nothing, nor do the keys for another song; RESUME, and the race goes on', !!told && menu.join() === 'PAUSED,RESUME,MAIN MENU' && held.every(s => s.phase === 'race' && s.song === after[1].song && !s.list) && held[0].plays && held[1].paused && !held[1].plays && !!goes && !!next[0] && on.phase === 'race' && on.plays && on.song === after[1].song && errors(guest).length === 0, JSON.stringify({ told, menu, held: held.map(s => [s.phase, s.song, s.paused, s.plays, s.list]), goes, next, on: [on.phase, on.song, on.plays], errors: errors(guest).slice(0, 2) }));
     const t0 = Date.now(); await guest.goto('about:blank'); const left = await until(async () => { const s = await state(host); return s.phase === 'closed' && s; }, 16000), secs = (Date.now() - t0) / 1000;
     T('L11', 'the other player closes the page: it still says goodbye, so this one knows at once and plays on', !!left && left.why === 'left' && left.plays && !left.dying && secs < 4, JSON.stringify({ why: left && left.why, secs: +secs.toFixed(1), plays: left && left.plays }));
     await x.end();

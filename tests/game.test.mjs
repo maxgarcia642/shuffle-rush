@@ -20,7 +20,7 @@ const { store } = await import('../SafeStorage.js');
 const any = new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => 0 : k === 'then' ? undefined : any), apply: () => any, set: () => true });
 function scene(over = {}) {
   const s = Object.create(GameScene.prototype), timers = [], played = [], said = [];
-  const sound = (key) => { const x = { key, rate: 1, isPlaying: false, isPaused: false, seek: 0, audioBuffer: { length: 1, key }, _done: null,
+  const sound = (key) => { const x = { key, rate: 1, isPlaying: false, isPaused: false, seek: 0, duration: 180, audioBuffer: { length: 1, key }, _done: null,
     play() { this.isPlaying = true; played.push(key); }, pause() { this.isPlaying = false; this.isPaused = true; }, resume() { this.isPlaying = true; this.isPaused = false; }, stop() { this.isPlaying = false; this.stopped = true; },
     destroy() { this.destroyed = true; }, setRate(r) { this.rate = r; }, once(_, fn) { this._done = fn; } }; return x; };
   Object.assign(s, { sys: { isActive: () => true }, add: any, tweens: any, cameras: any, physics: any, input: any, events: any, scene: { isActive: () => true }, scale: { width: 1024, height: 768 }, registry: { get: () => undefined }, cache: { audio: { exists: k => k !== 'missing' } },
@@ -143,6 +143,69 @@ say('── the next enemy comes in the run\'s own time ──');
   v2.at(5900).update(0, 16); const there = !star.gone; v2.at(6000).update(0, 16);
   t('a star waits six seconds of play, and through a pause', kept && there && star.gone, JSON.stringify([kept, there, star.gone]));
 }
+
+say('── a live race, as the scene plays it (the race itself: race.test.mjs) ──');
+await quiet(async () => {
+  const { default: LiveRace } = await import('../LiveRace.js'), { BUILT_IN_SONGS } = await import('../GameScene.js'), dice = Math.random;
+  const check = (...a) => { console.log = say; t(...a); console.log = () => {}; };
+  const label = (words) => { const o = { text: String(words), gone: false, setText(v) { o.text = String(v); return me; }, destroy() { o.gone = true; } }, me = new Proxy(o, { get: (_, k) => (k in o ? o[k] : () => me) }); return me; };
+  /** Two scenes, one race. over: what is different on the host's or the guest's page. */
+  const duel = async ({ host = {}, guest = {} } = {}) => {
+    const clock = { ms: 5000 }, ticks = new Set(), room = new Set(), mail = [], pages = [];
+    const page = (rules) => new LiveRace({ songs: BUILT_IN_SONGS.map(x => x.key), rules, now: () => clock.ms, every: (fn) => { ticks.add(fn); return () => ticks.delete(fn); },
+      connect: async (code, on) => { const me = { on }; room.add(me); on.onLink(true); return { send(m) { for (const o of room) if (o !== me) mail.push(() => room.has(o) && o.on.onMessage({ ...m })); return true; }, close() { room.delete(me); } }; } });
+    const pass = async (ms) => { for (let at = 0; at < ms; at += 50) { clock.ms += 50; if (clock.ms % 250 === 0) for (const fn of [...ticks]) fn(); for (const go of mail.splice(0)) go(); await wait(0); for (const s of pages) s.update(0, 50); } };
+    const a = page({ timingMode: 'strict', noFail: true }), b = page({ timingMode: 'relaxed' }); a.open(); a.seed = 20250101; await pass(250); b.join(a.code); await pass(500);
+    for (const [race, over] of [[a, host], [b, guest]]) {
+      const shown = [], log = { restarts: 0, over: 0, from: [], notes: [] };
+      const s = scene({ add: new Proxy({}, { get: (_, k) => (k === 'text' ? (x, y, w) => { const o = label(w); shown.push(o); return o; } : any) }), scene: { isActive: () => true, restart() { log.restarts++; } }, player: new Proxy({ health: 100 }, { get: (o, k) => (k in o ? o[k] : any) }), enemy: any,
+        replay: { start(ms) { log.from.push(ms); }, addPause() {} }, gameOver() { log.over++; s.title = label('GAME OVER'); s.race.showEnd(s.title); }, _spawnMarker(lane, key) { log.notes.push([s._place, lane, key].join()); }, _nextEnemy: null, _enemyRespawning: false, ...over });
+      s.init(s.data = { race }); pages.push(Object.assign(s, { log, words: () => shown.filter(o => !o.gone).map(o => o.text) })); s.setupMusicPlaylist();
+    }
+    return { a: pages[0], b: pages[1], pass, cut: () => room.clear() };
+  };
+  const beats = (s, from, to) => { for (let n = from; n < to; n++) s.onBeat({ beat: n * s.subdivide, atTime: 100 }); };
+
+  const { a, b, pass } = await duel(); beats(a, 0, 30); await pass(1000);
+  const waiting = [a.words(), b.words()].join('|'), early = a.played.length + b.played.length + a.log.notes.length; await pass(5000);
+  check('both wait until the other has the song, count down, and play the same one, once', /GET READY!|[123]/.test(waiting) && early === 0 && a.played.length === 1 && a.played[0] === b.played[0] && a.played[0] === a.race.race.song && a.words().length === 1, JSON.stringify([waiting, early, a.played, b.played, a.words()]));
+  check('the run is counted from there: the waiting is no part of it', a.log.from.length === 1 && b.log.from.length === 1);
+  check('the guest plays by the rules of the one who opened the room, and its saved run says so', b._rules().timingMode === 'strict' && b._rules().noFail === true && b._currentRules() === scene({ registry: { get: k => ({ timingMode: 'strict', noFail: true })[k] } })._currentRules());
+
+  Math.random = () => { throw new Error('a throw of its own dice'); };
+  beats(a, 0, 120); beats(b, 2, 120); const same = a.log.notes.join(' ') === b.log.notes.join(' '), first = +a.log.notes[0].split(',')[0], count = a.log.notes.length;
+  a.feverMode = true; beats(a, 120, 160); a.feverMode = false; beats(b, 120, 160); const apart = a.log.notes.join(' ') !== b.log.notes.join(' ');
+  // when a run speeds up, its page can hear a beat twice or not at all (Conductor.syncToPhaserSound): here one with a note on it is lost
+  const from = (s, n) => s.log.notes.filter(x => +x.split(',')[0] >= 4 * n); beats(b, 160, 400); const lost = from(b, 300)[0], at = +lost.split(',')[0] / 4;
+  beats(a, 160, 230); beats(a, 228, at); beats(a, at + 1, 400); Math.random = dice; const theirs = from(b, 160), ours = from(a, 160);
+  check('the same notes on both, from beat four on, although one page came in two beats late', same && first >= 16 && count > 35, JSON.stringify([count, first]));
+  check('fever brings one of them more notes; right after it both have the same again', apart && ours.slice(0, 20).join() === theirs.slice(0, 20).join() && theirs.length > 70, JSON.stringify([apart, ours.slice(0, 5), theirs.slice(0, 5)]));
+  check('a beat that one page hears twice changes nothing, and the note on one that it misses comes a beat later', ours.join() === theirs.map(x => (x === lost ? [at * 4 + 4, ...x.split(',').slice(1)].join() : x)).join(), JSON.stringify([ours.length, theirs.length, lost, ours.filter(x => !theirs.includes(x))]));
+  b.subdivide = 2; beats(b, 401, 402); const half = b._place; b.subdivide = 1; check('in double time the places in the song keep their numbers', half === 401 * 4, String(half));
+
+  const playing = a.played.length; a.toggleMusicMode(); check('nobody can change the song in a race', a.played.length === playing + 0 && a.said.includes('IN A RACE THE SONG STAYS'), a.played.join());
+  a.score = 800; a.combo = 4; b.score = 300; b.combo = 1; await pass(750);
+  const lines = [a.words()[0], b.words()[0]]; b.togglePause(); await pass(50); const paused = a.words()[0]; b.togglePause(); await pass(50);
+  check('each sees the other\'s score, combo and pause', lines[0] === 'PLAYER 2: 300  COMBO 1  (+500 AHEAD)' && lines[1] === 'PLAYER 2: 800  COMBO 4  (-500 BEHIND)' && paused.includes('PAUSED') && a.words()[0].includes('COMBO 1'), JSON.stringify([lines, paused, a.words()]));
+  a.currentTrack._done(); await pass(50); const alone = [a.log.over, a.title.text, a.words().join()]; await pass(5000); const still = a.words().join(); b.currentTrack._done(); await pass(500);
+  check('the song is over for one: the end screen waits for the other', alone[0] === 1 && alone[1] === 'FINISH!' && alone[2] === 'PLAYER 2: 300  STILL PLAYING…' && still === alone[2] && a.played.length === playing, JSON.stringify([alone, still]));
+  check('…and when both are done, both know who has won', a.title.text === 'YOU WIN!' && b.title.text === 'YOU LOSE' && b.words().join() === 'PLAYER 2: 800' && a.race.race.phase === 'over', JSON.stringify([a.title.text, b.title.text, b.words()]));
+  a.init(a.data); check('TRY AGAIN is an ordinary run: Phaser hands over the same data, and the race in it is used up', a.race === null && a._rules().timingMode === 'normal');
+
+  const l = await duel(); await pass(0); await l.pass(6000); l.b.score = 500; await l.pass(1000); l.cut(); await l.pass(13000);
+  const told = [l.a.said.includes('CONNECTION LOST'), l.a.words().join()], going = l.a.currentTrack.isPlaying && !l.a.isDying; await l.pass(10500);
+  check('the connection is lost: the player is told, and the run goes on', told[0] && told[1] === 'CONNECTION LOST. YOU PLAY ON ALONE' && going && l.a.words().length === 0, JSON.stringify([told, going, l.a.words()]));
+  l.a.toggleMusicMode(); await l.pass(50); const other = l.a.played.length === 2; l.a.currentTrack._done(); await l.pass(500); Math.random = () => 0.5; const n = l.a.log.notes.length; beats(l.a, 0, 4); Math.random = dice;
+  check('…as an ordinary one: other songs, notes by its own dice, and no end with the song', other && l.a.played.length === 3 && l.a.log.over === 0 && l.a.log.notes.length > n, JSON.stringify([l.a.played, l.a.log.over, l.a.log.notes.length - n]));
+  l.a.race.finish(); l.a.isDying = true; l.a.gameOver(); await l.pass(50); check('…with an ordinary end: GAME OVER, and nothing about a race', l.a.title.text === 'GAME OVER' && l.a.words().length === 0, JSON.stringify([l.a.title.text, l.a.words()]));
+
+  const g = await duel(); await g.pass(1000); g.b.race.leave(); await g.pass(500); const why = g.a.words().join(), soon = g.a.log.restarts; await g.pass(3500);
+  check('the other one leaves before the start: the reason is on the screen for three seconds, then a run of your own begins', why === 'THE OTHER PLAYER HAS LEFT\nYOU PLAY ALONE' && soon === 0 && g.a.log.restarts > 0 && g.a.played.length === 0, JSON.stringify([why, soon, g.a.log.restarts]));
+  const m = await duel({ guest: { cache: { audio: { exists: () => false } } } }); await m.pass(1500);
+  check('one page could not load the song: both are told, no race begins', [m.a, m.b].every(s => s.words().join().startsWith('YOUR TWO GAMES HAVE DIFFERENT SONG FILES') && !s.played.length), JSON.stringify([m.a.words(), m.b.words()]));
+  const q = await duel(); await q.pass(1000); q.a.isDying = true; q.a.race.finish(); q.a.gameOver(); await q.pass(500);
+  check('giving up before the start: an ordinary end here, and the other one is told', q.a.title.text === 'GAME OVER' && q.a.words().length === 0 && q.b.words().join().startsWith('THE OTHER PLAYER HAS LEFT'), JSON.stringify([q.a.words(), q.b.words()]));
+});
 
 say('── storage that is blocked or damaged ──');
 {

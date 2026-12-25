@@ -351,6 +351,12 @@ export class LeaderboardService {
   }
   /** Forgets the runs saved on this device. The online board is not touched. */
   async clearLocal(board = 'endless') { if (this.local) await this.local.clear(board); }
+  /** v2.5: the signed-in client, for live races (LiveRace.js). Throws with code 'local' (no online board is set up) or 'anon_disabled' (not switched on yet). */
+  async onlineClient() {
+    if (!this.remote) throw Object.assign(new Error('no online board is set up'), { code: 'local' });
+    await this.remote.ready();
+    return this.remote.client;
+  }
   /** → GhostPlayer or null. rules must match the current run's rulesHash. */
   async ghost(board = 'endless', rank = 1, { source = 'local', rules = null } = {}) {
     let g = null;

@@ -24,8 +24,18 @@ import { createOverlayInput } from './DomInput.js';
 import { store } from './SafeStorage.js';
 import TapTempo, { gridKvKey } from './TapTempo.js';
 import { ChartRecorder, ChartSpawner, chartBoard, chartKvKey, storeChart, validateChart, CHART_INDEX_KEY, CHART_LIMITS } from './Charts.js';
+import { RaceRun } from './RaceView.js';
 /** The shortest time a note is on its way down, however fast the run gets. */
 const MIN_FALL_MS = 600;
+/** The songs that come with the game. A live race is about one of these: both players have them. */
+export const BUILT_IN_SONGS = [
+  { key: 'rave-planet', title: 'Rave Planet', artist: 'Matrika' },
+  { key: 'guns-n-drive', title: 'Guns and Drive', artist: 'INPLUSMUSIC' },
+  { key: 'supercell', title: 'Supercell', artist: 'Tatami' },
+  { key: 'dont-stop-me', title: "Don't Stop Me", artist: 'Tatami' },
+  { key: 'find-home', title: 'Find Home', artist: 'Arenas' },
+  { key: 'fast-light', title: 'Fast and Light Technology', artist: 'Audio Tape' }
+];
 
 export default class GameScene extends Phaser.Scene {
   constructor() {
@@ -38,6 +48,9 @@ export default class GameScene extends Phaser.Scene {
     // this.currentStage = data.stage || 1;
     // this.checkpoint = data.checkpoint || null;
     // this.totalDeaths = data.totalDeaths || 0;
+    // v2.5: a live race comes along with one start. Phaser hands the same data over again on a restart, so it is taken out.
+    const race = data?.race; if (race) data.race = null;
+    this.race = race ? new RaceRun(this, race, BUILT_IN_SONGS) : null;
   }
 
   preload() {
@@ -126,7 +139,7 @@ export default class GameScene extends Phaser.Scene {
     // v2.3 charts — 'off': random markers (default) · 'play': a saved chart drives the markers ·
     // 'record': tap along to a song to make its chart. chartRun: null = looking for this song's
     // chart (no random markers meanwhile) · false = none, random markers · object = playing one.
-    this.chartMode = this.registry.get('chartMode') || 'off';
+    this.chartMode = this.race ? 'off' : this.registry.get('chartMode') || 'off';     // no charts in a live race: both get the same notes
     this.chartRun = null;
     this.chartRecorder = null;
     this.chartIndex = [];
@@ -140,6 +153,7 @@ export default class GameScene extends Phaser.Scene {
 
     // Ensure all sounds stop when leaving scene (fixes persistent low health alarm bug)
     this.events.once('shutdown', () => {
+        this.race?.leave();
         this._saveHighScore();
         this._trackToken = null;
         this._tapTempo?.close();
@@ -169,6 +183,7 @@ export default class GameScene extends Phaser.Scene {
     this.juice.startFloaters();
     this.powerups = new PowerupManager(this, {
       nowFn: () => this._runMs(),
+      roll: (nth) => this.race?.on ? this.race.dice(-1 - this.enemiesDefeated, nth) : Math.random(),      // a race: the same star after the same defeat
       onApply: (id, def) => {
         this.showFeedback(def.label + '!', def.color);
         if (id === 'double_down') this._recordFx('D');   // v2.3: the score check needs DOUBLE DOWN moments
@@ -176,9 +191,9 @@ export default class GameScene extends Phaser.Scene {
     });
     ThemeManager.applyToGameScene(this);
     // v2.1 accessibility + feel settings
-    const tm = this.registry.get('timingMode');
-    this.timingScale = ({ relaxed: 1.3, normal: 1, strict: 0.7 })[tm] || 1;
-    this.noFail = this.registry.get('noFail') === true;
+    const { timingMode, noFail } = this._rules();
+    this.timingScale = ({ relaxed: 1.3, normal: 1, strict: 0.7 })[timingMode] || 1;
+    this.noFail = noFail;
     this._sfx = () => ((this.registry.get('sfxVol') ?? 0.5) / 0.5);
     this.backdrop = Backdrop.create(this, this.registry.get('backdropStyle'));
     this._setupVideoLayers();
@@ -262,7 +277,7 @@ export default class GameScene extends Phaser.Scene {
     });
     
     // Keyboard shortcuts hint
-    const shortcutsHint = this.add.text(width / 2, height - 17, '[–] next song   [;] playlist   [=] pause   [`] give up', { ...outline, fontSize: '15px', color: '#cfcfe6' })
+    const shortcutsHint = this.add.text(width / 2, height - 17, (this.race ? '' : '[–] next song   [;] playlist   ') + '[=] pause   [`] give up', { ...outline, fontSize: '15px', color: '#cfcfe6' })
       .setOrigin(0.5).setAlpha(0.7).setDepth(20).setVisible(!this.isMobile);
     shortcutsHint.setInteractive({ useHandCursor: true });
     shortcutsHint.on('pointerover', () => {
@@ -275,7 +290,7 @@ export default class GameScene extends Phaser.Scene {
     
     // Keyboard shortcut for playlist (; key)
     this.input.keyboard.on('keydown-SEMICOLON', () => {
-      if (this.isDying || this._tapTempo) return; // Prevent input if dying
+      if (this.isDying || this._tapTempo || this._songIsSet()) return; // Prevent input if dying
       
       // If we are showing playlist, just hide it
       if (this.playlistDisplayVisible) {
@@ -436,7 +451,7 @@ export default class GameScene extends Phaser.Scene {
     this._gridReady = true;
     this._applyTempo();
     console.log(`🥁 ${this.currentTrackKey}: ${grid.bpm} BPM, first beat at ${grid.offset.toFixed(3)} s, confidence ${grid.confidence.toFixed(2)}${grid.tapped ? ' (tapped by the player)' : ''}`);
-    if (grid.confidence < UNSURE_BELOW) this.showFeedback('BEAT UNCLEAR: PAUSE ▸ TAP TEMPO', 0xffaa00);
+    if (grid.confidence < UNSURE_BELOW && !this.race?.on) this.showFeedback('BEAT UNCLEAR: PAUSE ▸ TAP TEMPO', 0xffaa00);
     else this.showFeedback(`${Math.round(grid.bpm)} BPM`, 0x00ffff);
   }
 
@@ -488,6 +503,7 @@ export default class GameScene extends Phaser.Scene {
     this._lastBeatAtMs = info && typeof info.atTime === 'number' ? info.atTime * 1000 : null;
     // in double time the stage still moves on the song's own beats; only the notes come in between
     if (this.subdivide === 1 || !info || info.beat % this.subdivide === 0) this._stageBeat();
+    if (this.race) this._place = Math.round(info.beat * 4 / this.subdivide);       // where in the song this is, in quarter beats: the same number on both pages
     this.beatCount++;
     this._spawnOnBeat();
   }
@@ -528,44 +544,16 @@ export default class GameScene extends Phaser.Scene {
     // Dynamic Spawn Logic: vary the gap between beats
     if (this.nextSpawnBeat === undefined) this.nextSpawnBeat = 0;
     
-    // Wait until we reach the next scheduled spawn beat
-    if (this.beatCount < this.nextSpawnBeat) return;
-    
-    // Determine gap to next beat (Randomize for variety)
-    let gap = 3; // Default comfortable gap
-    const chance = Math.random();
-    
-    // Fever Mode = Higher density / Faster pace feel
-    if (this.feverMode) {
-        if (chance < 0.4) gap = 1;       // 40% chance for rapid fire (1 beat gap)
-        else if (chance < 0.7) gap = 2;  // 30% chance for medium (2 beat gap)
+    let note;
+    if (this.race?.on) {
+      note = this.race.noteAt(this._place);            // v2.5: a live race throws its own dice, so that both players get the same notes
+      if (!note) return;
     } else {
-        // Normal Mode = mostly 3, occasionally 2 for surprise
-        if (chance < 0.05) gap = 1;      // 5% chance for rapid fire (v2.4: was tested second, so it never came up)
-        else if (chance < 0.25) gap = 2; // 20% chance for closer beats
+      // Wait until we reach the next scheduled spawn beat
+      if (this.beatCount < this.nextSpawnBeat) return;
+      note = this._rollNote(this, Math.random);
     }
-    
-    this.nextSpawnBeat = this.beatCount + gap;
-    // Create a beat marker that falls down
-    // Logic for High Repetition Streaks
-    let laneIdx;
-    let selectedKey;
-    const maxStreak = 8; // Increased streak limit significantly
-    // Try to repeat the previous key and lane (80% chance if within streak limit)
-    if (this.lastLaneIdx !== undefined && this.lastSelectedKey && this.streakCount < maxStreak && Math.random() < 0.8) {
-        laneIdx = this.lastLaneIdx;
-        selectedKey = this.lastSelectedKey;
-        this.streakCount++;
-    } else {
-        // Otherwise pick a new random lane and key
-        laneIdx = Phaser.Math.Between(0, 2);
-        const lane = this.laneConfig[laneIdx];
-        selectedKey = Phaser.Utils.Array.GetRandom(lane.keys);
-        this.streakCount = 1;
-    }
-    
-    this.lastSelectedKey = selectedKey;
-    this.lastLaneIdx = laneIdx;
+    const { laneIdx, selectedKey } = note;
     
     // Mobile devices get faster falling circles for increased difficulty (1.4x speed)
     // Desktop uses standard speed (tapping is easier than typing)
@@ -583,6 +571,48 @@ export default class GameScene extends Phaser.Scene {
     // two beats; now it starts a little later instead, and stays hidden until then.
     const targetMs = anchorMs + ConductorMath.beatsAhead(travelTime, beatMs) * beatMs;
     this._spawnMarker(laneIdx, selectedKey, targetMs, travelTime);
+  }
+  /**
+   * The dice for one note: its lane, its key, and how many beats until the next.
+   * run: what has come before it (alone that is this scene, in a live race see RaceRun.noteAt). dice(nth) → 0 to 1.
+   */
+  _rollNote(run, dice) {
+    // Determine gap to next beat (Randomize for variety)
+    let gap = 3; // Default comfortable gap
+    const chance = dice(0);
+    
+    // Fever Mode = Higher density / Faster pace feel
+    if (run.feverMode) {
+        if (chance < 0.4) gap = 1;       // 40% chance for rapid fire (1 beat gap)
+        else if (chance < 0.7) gap = 2;  // 30% chance for medium (2 beat gap)
+    } else {
+        // Normal Mode = mostly 3, occasionally 2 for surprise
+        if (chance < 0.05) gap = 1;      // 5% chance for rapid fire (v2.4: was tested second, so it never came up)
+        else if (chance < 0.25) gap = 2; // 20% chance for closer beats
+    }
+    
+    run.nextSpawnBeat = run.beatCount + gap;
+    // Create a beat marker that falls down
+    // Logic for High Repetition Streaks
+    let laneIdx;
+    let selectedKey;
+    const maxStreak = 8; // Increased streak limit significantly
+    // Try to repeat the previous key and lane (80% chance if within streak limit)
+    if (run.lastLaneIdx !== undefined && run.lastSelectedKey && run.streakCount < maxStreak && dice(1) < 0.8) {
+        laneIdx = run.lastLaneIdx;
+        selectedKey = run.lastSelectedKey;
+        run.streakCount++;
+    } else {
+        // Otherwise pick a new random lane and key
+        laneIdx = Math.floor(dice(2) * 3);
+        const { keys } = this.laneConfig[laneIdx];
+        selectedKey = keys[Math.floor(dice(3) * keys.length)];
+        run.streakCount = 1;
+    }
+    
+    run.lastSelectedKey = selectedKey;
+    run.lastLaneIdx = laneIdx;
+    return { laneIdx, selectedKey };
   }
 
   /**
@@ -1042,6 +1072,7 @@ export default class GameScene extends Phaser.Scene {
     const note = this.add.text(x, 40, '♫', { fontSize: '32px', fontFamily: 'Arial', color: '#000000', fontStyle: 'bold' }).setOrigin(0.5).setDepth(3001).setInteractive({ useHandCursor: true });
     note.on('pointerdown', () => {
       this.sound.play('menu-click', { volume: 0.2 * this._sfx() });
+      if (this._songIsSet()) return;
       if (!this.isPaused) this.togglePause();
       this.togglePlaylistDisplay();
     });
@@ -1060,8 +1091,14 @@ export default class GameScene extends Phaser.Scene {
     return button;
   }
 
+  /** → true in a live race: both play the same song, so nobody can change it. */
+  _songIsSet() {
+    if (!this.race?.on) return false;
+    if (!this.isPaused) this.showFeedback('IN A RACE THE SONG STAYS', 0xffaa00);
+    return true;
+  }
   toggleMusicMode() {
-    if (this.isDying || this._tapTempo) return;
+    if (this.isDying || this._tapTempo || this._songIsSet()) return;
     if (this.isPaused) { this.showPlaylistDisplay(); return; }   // paused: pick one, nothing starts behind the menu
     // Skip to next track
     // Pulse animation on the button
@@ -1081,6 +1118,7 @@ export default class GameScene extends Phaser.Scene {
     if (this.isDying || this._tapTempo) return;
     this.isPaused = !this.isPaused;
     this.pads?.show(!this.isPaused);
+    this.race?.tell();                                 // now, not with the next frame: a page that goes out of sight gets none
         
     if (this.isPaused) {
       // Pause the game
@@ -1143,14 +1181,7 @@ export default class GameScene extends Phaser.Scene {
     
     // Add built-in tracks only if enabled
     if (shouldUseBuiltInMusic) {
-        this.playlist = [
-            { key: 'rave-planet', title: 'Rave Planet', artist: 'Matrika' },
-            { key: 'guns-n-drive', title: 'Guns and Drive', artist: 'INPLUSMUSIC' },
-            { key: 'supercell', title: 'Supercell', artist: 'Tatami' },
-            { key: 'dont-stop-me', title: "Don't Stop Me", artist: 'Tatami' },
-            { key: 'find-home', title: 'Find Home', artist: 'Arenas' },
-            { key: 'fast-light', title: 'Fast and Light Technology', artist: 'Audio Tape' }
-        ];
+        this.playlist = [...BUILT_IN_SONGS];
     }
     
     // Check for custom tracks uploaded in Dancer Lab
@@ -1168,7 +1199,8 @@ export default class GameScene extends Phaser.Scene {
         console.log(`  - ${track.title} by ${track.artist} (${track.key}): ${exists ? 'LOADED' : 'MISSING'}`);
     });
     
-    if (this.chartMode === 'play') {
+    if (this.race) this.race.prepare();                // v2.5: its song, when both players are ready
+    else if (this.chartMode === 'play') {
       // v2.3: start on a song that has a chart (the index lives in IndexedDB)
       this._loadChartIndex().then(() => { if (this.sys && this.sys.isActive()) this.playRandomTrack(); });
     } else {
@@ -1217,7 +1249,7 @@ export default class GameScene extends Phaser.Scene {
         this.detectedBPMs.set(track.key, grid);
         if (!current()) return;
     }
-    this._useGrid(grid);
+    this._useGrid(this.race?.on ? this.race.gridFor(grid) : grid);
   }
   /** What the player tapped for this song wins over what the detector hears. */
   async _findGrid(track, audioBuffer) {
@@ -1449,9 +1481,11 @@ export default class GameScene extends Phaser.Scene {
         restartButton, restartText,
         menuButton, menuText
     ];
+    const racing = !!this.race?.on;                    // a live race can't be started over, and its beat is the same for both
+    for (const part of [restartButton, restartText]) part.setVisible(!racing);
     // v2.4: which song this is, how fast it goes, and a way to put the beat right by hand
     const song = (this.playlist || []).find(t => t.key === this.currentTrackKey), grid = this.songGrid;
-    if (song && this.currentTrack) {
+    if (song && this.currentTrack && !racing) {
         const line = `♪ ${song.title}${grid ? ` · ${Math.round(grid.bpm)} BPM${grid.tapped ? ' (yours)' : grid.confidence < UNSURE_BELOW ? ' (a guess)' : ''}` : ''}`;
         this.pauseMenuElements.push(
             this.add.text(width / 2, height * 0.8, line, { fontSize: '20px', fontFamily: 'Arial', color: '#ffffff' }).setOrigin(0.5).setDepth(1502),
@@ -1801,6 +1835,7 @@ export default class GameScene extends Phaser.Scene {
   
   playPlayerDeath() {
       this.isDying = true; this.pads?.show(false);
+      this.race?.finish();               // the score is final
       this._clearMarkers();              // they used to fall on, and count as misses, behind GAME OVER
 
       // Close playlist display if open
@@ -1933,6 +1968,7 @@ export default class GameScene extends Phaser.Scene {
       gameOverText.on('pointerout', () => {
           this.tweens.add({ targets: gameOverText, scale: 1, duration: 150, ease: 'Back.easeOut' });
       });
+      this.race?.showEnd(gameOverText);
       
       const finalScoreText = this.add.text(width / 2, height * 0.45, `FINAL SCORE: ${this.score}`, {
           fontSize: '40px',
@@ -2233,7 +2269,9 @@ celebrateHighScore() {
     if (this.score > store.int('shuffleRushHighScore')) store.set('shuffleRushHighScore', this.score);
   }
   // ── v2.2: replay recording, ghost race, leaderboard submit ──────────────────────
-  _currentRules() { return rulesHash({ timingMode: this.registry.get('timingMode') || 'normal', noFail: !!this.registry.get('noFail') }); }
+  /** TIMING and NO-FAIL for this run: from Settings, or (v2.5) in a live race those of the player who opened the room. */
+  _rules() { return this.race ? this.race.rules : { timingMode: this.registry.get('timingMode') || 'normal', noFail: this.registry.get('noFail') === true }; }
+  _currentRules() { return rulesHash(this._rules()); }
 
   _startReplayAndGhost() {
     this.replay = new ReplayRecorder({ board: 'endless', rules: this._currentRules() });
@@ -2248,7 +2286,7 @@ celebrateHighScore() {
     if (this.ghostText && this.ghostText.active) this.ghostText.destroy();
     this.ghost = null; this.ghostText = null;
     const mode = this.registry.get('ghostMode') || 'local';
-    if (mode === 'off') return;
+    if (mode === 'off' || this.race) return;           // in a live race the other player's line is there instead
     const source = mode === 'world' && board === 'endless' ? 'remote' : 'local';
     const token = (this._ghostToken = {});              // ignore a late answer after a restart
     Leaderboard.ghost(board, 1, { source, rules: this.replay.rules }).then(g => {
@@ -2303,6 +2341,7 @@ celebrateHighScore() {
     this._updateChartSpawns();
     this._renderMarkers();
     this._updateGhost();
+    this.race?.step();
     if (this.isPaused || !this.stage) return;
     this._enemyArrives();
     this.powerups?.update();
@@ -2362,8 +2401,13 @@ celebrateHighScore() {
       console.log(`charts: playing "${chart.meta.title}" — ${chart.notes.length} notes on ${this.runBoard}`);
     }).catch(() => { if (token === this._chartToken) this.chartRun = false; });
   }
-  /** → true when the scene handled it (a chart being played loops until the run ends). */
+  /** → true when the scene handled it (a chart being played loops until the run ends; a live race is over with its song). */
   _onTrackComplete(track) {
+    if (this.race?.on) {
+      this.race.finish(); this.isDying = true; this.pads?.show(false);
+      this._clearMarkers(); this.callouts?.clear();
+      this.gameOver(); return true;
+    }
     if (this.chartMode === 'record') { this._saveChartRecording(); return false; }
     if (this.chartMode === 'play' && this.chartRun && this.chartRun.key === track.key) { this.playSpecificTrack(track); return true; }
     return false;

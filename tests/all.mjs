@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SUITES = ['run.mjs', 'engine.test.mjs', 'game.test.mjs', 'rhythm.test.mjs', 'stage.test.mjs', 'uploads.test.mjs', 'function_handler.test.mjs'];
+const SUITES = ['run.mjs', 'engine.test.mjs', 'game.test.mjs', 'rhythm.test.mjs', 'stage.test.mjs', 'uploads.test.mjs', 'function_handler.test.mjs', 'race.test.mjs'];
 const one = (file) => new Promise((done) => {
   let out = ''; const p = spawn(process.execPath, [path.join(HERE, file)]);
   p.stdout.on('data', d => { out += d; }); p.stderr.on('data', d => { out += d; });

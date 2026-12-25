@@ -5,6 +5,8 @@ import MenuShow from './MenuShow.js';
 import { useStandIns } from './StandIns.js';
 import { ensureDancers } from './Uploads.js';
 import Leaderboard from './LeaderboardService.js';
+import { BUILT_IN_SONGS } from './GameScene.js';
+import { openRaceRoom, RACE_COLOUR } from './RaceView.js';
 export default class MenuScene extends Phaser.Scene {
   constructor() {
     super({ key: 'MenuScene' });
@@ -178,22 +180,7 @@ export default class MenuScene extends Phaser.Scene {
     });
     buttonBg.on('pointerdown', () => {
       this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
-      this.cameras.main.fadeOut(400, 255, 0, 102); // Fade to pink
-      
-      // Fade out music when starting game
-      const music = this.sound.get('bgm-menu');
-      if (music && music.isPlaying) {
-          this.tweens.add({
-              targets: music,
-              volume: 0,
-              duration: 400
-          });
-      }
-      
-      this.time.delayedCall(400, () => {
-        if (music) music.stop();
-        this.scene.start('GameScene');
-      });
+      this._startGame();
     });
     
     // Credits button
@@ -330,6 +317,12 @@ export default class MenuScene extends Phaser.Scene {
     // LEADERBOARD Button (Bottom Right) - Rectangle Design
     this.createLeaderboardButton(width - 100, height - 120);
     
+    // v2.5: LIVE RACE goes through the online board's connection, so it is there only when one is set up
+    if (Leaderboard.isRemoteConfigured) {
+      this.createLeaderboardButton(width - 260, height - 120, 'LIVE RACE', RACE_COLOUR, () =>
+        openRaceRoom(this, { songs: BUILT_IN_SONGS.map(s => s.key), onStart: (race) => this._startGame({ race }) }));
+    }
+
     // DONATE Button (Top Right)
     this.createDonateButton(width - 120, 40);
     
@@ -337,6 +330,26 @@ export default class MenuScene extends Phaser.Scene {
     this.cameras.main.fadeIn(500, 255, 0, 102); // Fade from pink
   }
   
+  /** Fades the menu and its music out and starts a run. data: { race } for a live race, nothing for a run alone. */
+  _startGame(data) {
+    this.cameras.main.fadeOut(400, 255, 0, 102); // Fade to pink
+
+    // Fade out music when starting game
+    const music = this.sound.get('bgm-menu');
+    if (music && music.isPlaying) {
+        this.tweens.add({
+            targets: music,
+            volume: 0,
+            duration: 400
+        });
+    }
+
+    this.time.delayedCall(400, () => {
+      if (music) music.stop();
+      this.scene.start('GameScene', data);
+    });
+  }
+
   createHexButton(x, y, label, color, callback) {
     // Hexagon dimensions
     const hexRadius = 70;
@@ -416,10 +429,10 @@ export default class MenuScene extends Phaser.Scene {
     });
   }
 
-  createLeaderboardButton(x, y) {
+  createLeaderboardButton(x, y, label = 'LEADERBOARD', color = 0xff00ff, onClick = () => this.showLeaderboard()) {
     const width = 140;
     const height = 80;
-    const color = 0xff00ff;
+    const textColor = '#' + color.toString(16).padStart(6, '0');
     
     // Glow layer
     const glow = this.add.rectangle(x, y, width + 10, height + 10, color, 0.4);
@@ -447,10 +460,10 @@ export default class MenuScene extends Phaser.Scene {
     const accent = this.add.rectangle(x, y, width - 10, height - 10, color, 0.15);
     accent.setDepth(10);
     
-    const text = this.add.text(x, y, 'LEADERBOARD', {
+    const text = this.add.text(x, y, label, {
       fontSize: '20px',
       fontFamily: 'Impact, sans-serif',
-      color: '#ff00ff',
+      color: textColor,
       fontStyle: 'bold',
       align: 'center',
       lineSpacing: -2
@@ -472,12 +485,12 @@ export default class MenuScene extends Phaser.Scene {
       this.tweens.add({ targets: glow, scaleX: 1, scaleY: 1, alpha: 0.4, duration: 200 });
       bg.setFillStyle(0x000000, 0.8);
       bg.setStrokeStyle(4, color, 1);
-      text.setColor('#ff00ff');
+      text.setColor(textColor);
     });
     
     bg.on('pointerdown', () => {
       this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
-      this.showLeaderboard();
+      onClick();
     });
   }
 

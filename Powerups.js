@@ -27,6 +27,7 @@ export default class PowerupManager {
     this.dropChance = opts.dropChance ?? 0.35;          // per enemy defeat
     this.fx = { windowScaleUntil: 0, scoreMultUntil: 0, slowUntil: 0, shield: false, comboKeeper: false };
     this.nowFn = opts.nowFn || (() => Date.now());      // ms: the run's own clock
+    this.roll = opts.roll || (() => Math.random());     // (nth) => 0..1; in a live race both players get the same throws
     this.stars = new Set();                             // on the stage: { c, until }
     this.onApply = opts.onApply || null;                // (id, def) => void  (feedback hook)
   }
@@ -62,9 +63,9 @@ export default class PowerupManager {
   /** Roll a drop at (x,y); spawns a tappable pickup that auto-applies on click
    *  or auto-expires (update). Pure-visual pickup, safe in any scene. */
   onEnemyDefeated(x, y) {
-    if (!this.scene || Math.random() > this.dropChance) return null;
+    if (!this.scene || this.roll(0) > this.dropChance) return null;
     const ids = Object.keys(POWERUP_DEFS);
-    const id = ids[Math.floor(Math.random() * ids.length)];
+    const id = ids[Math.floor(this.roll(1) * ids.length)];
     const def = POWERUP_DEFS[id];
     const c = this.scene.add.container(x, y).setDepth(940);
     const orb = this.scene.add.circle(0, 0, 26, def.color).setStrokeStyle(3, 0xffffff);

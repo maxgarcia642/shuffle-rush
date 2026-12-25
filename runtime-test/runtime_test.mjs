@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Shuffle Rush v2.4 — REAL-BROWSER runtime test (headless Chromium via Playwright).
+ * Shuffle Rush v2.5 — REAL-BROWSER runtime test (headless Chromium via Playwright).
  * Boots the actual game (vendored Phaser 3.70, local placeholder assets), then
  * drives it the way a player would and asserts the v2/v2.1 claims one by one.
  *   node runtime_test.mjs <appDir> [--out dir]
@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const require = createRequire(import.meta.url);
@@ -45,7 +46,7 @@ const url = (canvas) => base + 'index.html' + (canvas ? '?forceCanvas=1' : '');
 const results = [];
 const S = (id, name, reason) => { results.push({ id, name, ok: null, evidence: String(reason).slice(0, 240) }); console.log(`SKIP  ${id} ${name} — ${reason}`); };
 // ONLY=G,H,G10 node runtime_test.mjs app → run just those groups (B is part of A, G11 of G10). Full evidence goes to results.json.
-const GROUPS = ['A', 'C', 'D', 'E', 'F', 'G', 'G10', 'H', 'U', 'N'];
+const GROUPS = ['A', 'C', 'D', 'E', 'F', 'G', 'G10', 'H', 'L', 'U', 'N'];
 const ONLY = process.env.ONLY ? new Set(process.env.ONLY.toUpperCase().split(',').map(x => x.trim()).filter(Boolean).map(x => ({ B: 'A', G11: 'G10' })[x] || x)) : null;
 if (ONLY && (!ONLY.size || [...ONLY].some(g => !GROUPS.includes(g)))) { console.error(`ONLY=${process.env.ONLY}: the groups are ${GROUPS.join(', ')}`); process.exit(2); }   // it used to run nothing and pass
 const want = (g) => !ONLY || ONLY.has(g);
@@ -1082,6 +1083,201 @@ if (want('G10')) {
   await page.ctx.close();
 }
 
+// ═══════════════════ L. LIVE RACES (v2.5): two pages, the real supabase-js, a stand-in for Supabase Realtime ═══
+// A WebSocket server on this suite's own http server, as much of one as a client library needs: text and binary frames, ping, close.
+// (Playwright's routeWebSocket stands in for a socket inside the page: what a page sends while it closes would be lost with it.)
+const openSocket = (req, sock, heard, gone) => {
+  sock.write(['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade', 'Sec-WebSocket-Accept: ' + createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64'), '', ''].join('\r\n'));
+  const send = (data, op = typeof data === 'string' ? 1 : 2) => {
+    const body = Buffer.from(data), n = body.length, head = Buffer.alloc(n < 126 ? 2 : n < 65536 ? 4 : 10); head[0] = 128 | op; head[1] = n < 126 ? n : n < 65536 ? 126 : 127;
+    if (head.length === 4) head.writeUInt16BE(n, 2); else if (head.length === 10) head.writeUInt32BE(n, 6);
+    if (!sock.destroyed && sock.writable) sock.write(Buffer.concat([head, body]));
+  };
+  let got = Buffer.alloc(0), parts = [], kind = 0;
+  sock.on('data', (d) => {
+    got = Buffer.concat([got, d]);
+    while (got.length >= 6) {
+      let n = got[1] & 127, at = 2; if (n === 126) { n = got.readUInt16BE(2); at = 4; } else if (n === 127) { if (got.length < 14) return; n = Number(got.readBigUInt64BE(2)); at = 10; }
+      if (got.length < at + 4 + n) return;
+      const op = got[0] & 15, last = got[0] & 128, mask = got.subarray(at, at + 4), body = Buffer.from(got.subarray(at + 4, at + 4 + n)).map((b, i) => b ^ mask[i & 3]); got = got.subarray(at + 4 + n);
+      if (op === 8) { send(body, 8); sock.end(); } else if (op === 9) send(body, 10);
+      else if (op < 3) { if (op) kind = op; parts.push(body); if (last) { const all = Buffer.concat(parts); parts = []; heard(kind === 1 ? all.toString() : all); } }
+    }
+  });
+  sock.on('error', () => {}); sock.on('close', gone);
+  return { send, cut: () => sock.destroy() };
+};
+// What Realtime does with a broadcast, and nothing else: Phoenix frames over a WebSocket, as @supabase/realtime-js 2.119.2 writes and
+// reads them. A broadcast comes in as a binary frame of kind 3 and goes out to everybody else in the room as one of kind 4.
+const realtimes = new Map();
+server.on('upgrade', (req, sock) => { const [, name, who] = /^\/(rt\d+)\/(\w+)\/realtime\/v1\/websocket\?/.exec(req.url) || [], rt = realtimes.get(name); if (rt) rt.serve(who, req, sock); else sock.destroy(); });
+const makeRealtime = () => {
+  const name = 'rt' + (realtimes.size + 1), socks = new Set(), rt = { url: base + name, joins: [], broadcasts: 0, strays: 0, posts: 0, gone: new Set(), mute: new Set() };       // gone: refused · mute: the line is dead and nobody has noticed
+  realtimes.set(name, rt);
+  rt.serve = (who, req, sock) => {
+    if (rt.gone.has(who)) { sock.destroy(); return; }
+    const me = { who, rooms: new Map() }; socks.add(me);
+    me.ws = openSocket(req, sock, (raw) => {
+      if (rt.mute.has(who)) return;
+      if (typeof raw === 'string') {
+        const [join, ref, topic, event, payload] = JSON.parse(raw), ok = (response) => me.ws.send(JSON.stringify([join, ref, topic, 'phx_reply', { status: 'ok', response }]));
+        if (event === 'phx_join') { me.rooms.set(topic, join); rt.joins.push({ who, topic, config: payload.config, token: payload.access_token }); ok({ postgres_changes: [] }); }
+        else if (event === 'phx_leave') { me.rooms.delete(topic); ok({}); } else if (event === 'heartbeat') ok({});
+        return;
+      }
+      const [kind, join, ref, topic, event, meta, encoding] = raw; let at = 7; const cut = (n) => raw.subarray(at, at += n);
+      const from = cut(join).toString(); cut(ref); const room = cut(topic).toString(), word = cut(event).toString(), more = cut(meta);
+      if (kind !== 3 || me.rooms.get(room) !== from) { rt.strays++; return; }
+      rt.broadcasts++; rt.tell(room, word, raw.subarray(at), { encoding, more, from: me });
+    }, () => socks.delete(me));
+  };
+  rt.tell = (room, name, body, { encoding = 1, more = Buffer.alloc(0), from = null } = {}) => {
+    const frame = Buffer.concat([Buffer.from([4, room.length, name.length, more.length, encoding]), Buffer.from(room + name), more, Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body))]);
+    for (const o of socks) if (o !== from && o.rooms.has(room) && !rt.mute.has(o.who)) o.ws.send(frame);
+  };
+  rt.hangUp = (who) => { for (const o of [...socks]) if (o.who === who) { socks.delete(o); o.ws.cut(); } };
+  return rt;
+};
+if (want('L') && !fs.existsSync(path.join(dir, 'vendor', 'supabase-js.js'))) S('L1', 'live races', 'vendor/supabase-js.js missing (see runtime-test/README.md)');
+else if (want('L')) {
+  const until = async (ask, ms = 8000) => { const t0 = Date.now(); for (;;) { const x = await ask(); if (x || Date.now() - t0 > ms) return x; await new Promise(r => setTimeout(r, 80)); } };
+  /** Every text on the screen of a scene. */
+  const words = (page, key = 'GameScene') => page.evaluate((key) => { const out = [], walk = (list) => { for (const o of list) if (o.visible) { if (o.type === 'Text' && o.text) out.push(o.text); if (o.list) walk(o.list); } }; walk(window.__game.scene.getScene(key).children.list); return out; }, key);
+  const reads = (page, what, key, ms) => until(async () => (await words(page, key)).find(w => what.test(w)), ms);
+  const state = (page) => page.evaluate(() => {
+    const s = window.__game.scene.getScene('GameScene'), v = s.race, r = v && v.race;
+    return { race: !!v, phase: r && r.phase, why: r && r.why, started: !!v && v.started, line: v && v.line ? v.line.text : null, end: v && v.title ? [v.title.text, v.verdict.text] : null,
+      score: s.score, combo: s.combo, dying: s.isDying, paused: s.isPaused, list: !!s.playlistDisplayVisible, song: s.currentTrackKey, plays: !!s.currentTrack && s.currentTrack.isPlaying, notes: s.__notes || [], rules: s._rules() };
+  });
+  const b64u = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  // a lost connection takes 12 s to be certain of, and the placeholder songs last 14: here they go round three times (29 whole beats each)
+  const longer = (wav) => { const n = Math.round(29 * 44100 * 60 / 128) * 2, head = Buffer.from(wav.subarray(0, 44)), turn = wav.subarray(44, 44 + n); head.writeUInt32LE(36 + 3 * n, 4); head.writeUInt32LE(3 * n, 40); return Buffer.concat([head, turn, turn, turn]); };
+  const player = async (who, rt, { name = '', long = false, noFail = false, signIns = true, offline = false } = {}) => {
+    const page = await newPage(), n = who === 'host' ? 1 : 2, uid = `${n}1111111-1111-1111-1111-111111111111`, exp = Math.floor(Date.now() / 1000) + 3600, asked = page.asked = [];
+    const token = page.token = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({ sub: uid, role: 'authenticated', is_anonymous: true, exp })}.sig`;
+    const url = `${rt.url}/${who}`;                    // each page has an address of its own at the stand-in, so that it knows who is who
+    await page.ctx.route('**/LeaderboardConfig.js', r => r.fulfill({ contentType: 'text/javascript', body: `export const SUPABASE_CONFIG = { url: '${url}', publishableKey: 'sb_publishable_RT', esmUrl: '/vendor/supabase-js.js' };` }));
+    await page.ctx.route(url + '/**', (route) => {
+      const at = route.request().url().slice(url.length).split('?')[0], answer = (body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+      asked.push(at); if (at === '/realtime/v1/api/broadcast') rt.posts++;
+      if (at === '/auth/v1/settings') return answer({ external: { anonymous_users: signIns, email: true } });
+      if (at === '/auth/v1/signup') return answer({ access_token: token, token_type: 'bearer', expires_in: 3600, expires_at: exp, refresh_token: 'r', user: { id: uid, aud: 'authenticated', role: 'authenticated', is_anonymous: true, app_metadata: {}, user_metadata: {} } });
+      return answer([]);
+    });
+    // no way to Supabase from the start: 'all' = not even to the library; 'project' = only the project's address is gone, as when Supabase has paused it
+    if (offline) { rt.gone.add(who); await page.ctx.route(offline === 'project' ? /\/rt\d+\// : /\/supabase-js\.js|\/rt\d+\//, r => r.abort('namenotresolved')); }
+    if (long) await page.ctx.route(/\/assets\/.*-by-(tatami|audio-tape|arenas|inplusmusic|matrika)\.mp3/, r => r.fulfill({ contentType: 'audio/wav', body: longer(files.get(new URL(r.request().url()).pathname).body) }));
+    await boot(page, true); await waitFor(page, () => window.__game.scene.isActive('MenuScene'));
+    await page.evaluate(([name, noFail]) => { if (name) localStorage.setItem('shuffleRushPlayerName', name); window.__game.registry.set('noFail', noFail); }, [name, noFail]); await page.waitForTimeout(500);
+    return page;
+  };
+  const raceWindow = async (page) => { await clickWorld(page, 1024 - 260, 768 - 120); return reads(page, /^Two players/, 'MenuScene'); };
+  const typeCode = async (page, code) => { await page.locator('input[data-sr-search]').click(); await page.keyboard.type(code); await page.keyboard.press('Enter'); };
+  const ROOM = /^[BCDFGHJKMNPQRSTVWXYZ3479]{5}$/;
+  /** Two players find each other by real clicks and keys, up to the moment when both have the game in front of them. */
+  const meet = async (opts = {}) => {
+    const rt = makeRealtime(), [host, guest] = await Promise.all([player('host', rt, { name: 'Ann', noFail: true, ...opts }), player('guest', rt, { name: 'Bob', ...opts })]);
+    await raceWindow(host); await clickWorld(host, 512, 384 - 58); const code = await reads(host, ROOM, 'MenuScene'); if (!opts.long) await shot(host, '39-race-room');
+    await raceWindow(guest); await typeCode(guest, ` ${code.slice(0, 3)}-${code.slice(3)} `.toLowerCase());
+    for (const page of [host, guest]) {
+      page.met = await waitFor(page, () => window.__game.scene.isActive('GameScene') && !!window.__game.scene.getScene('GameScene').race, 15000); await installBot(page);
+      await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'), real = s._spawnMarker; s.__notes = []; s._spawnMarker = function (lane, key, ...rest) { this.__notes.push(`${this._place}:${lane}${key}`); return real.call(this, lane, key, ...rest); }; });
+    }
+    return { rt, host, guest, code, both: [host, guest], room: 'realtime:shuffle-rush-race:' + code, end: async () => { await host.ctx.close(); await guest.ctx.close(); } };
+  };
+  const go = (page) => waitFor(page, () => { const s = window.__game.scene.getScene('GameScene'); return !!s.race && s.race.started && !!s.currentTrack && s.currentTrack.isPlaying && s.currentTrack.seek > 0.05; }, 20000, 30);
+  const errors = (page) => page.log.errors.filter(e => !/WebSocket connection to/.test(e));
+  const hit = (page, n) => page.evaluate((n) => window.__rtBot.hit(n), n);
+
+  // ── one whole race, from the menu to the end screen ──
+  {
+    const x = await meet(), { rt, host, guest, both } = x;
+    const waiting = await reads(host, /WAITING FOR Bob|GETTING THE SONG READY|GET READY|^[123]$/); await shot(guest, '40-race-countdown');
+    const ready = (await Promise.all(both.map(go))).every(Boolean);
+    const at = await Promise.all(both.map(p => p.evaluate(() => { const s = window.__game.scene.getScene('GameScene'), r = s.race.race, now = performance.timeOrigin + performance.now(); return { agreed: performance.timeOrigin + r.startAt, song: now - s.currentTrack.seek * 1000, key: s.currentTrackKey, bpm: Math.round(s.songGrid.bpm), offset: s.songGrid.offset }; })));
+    T('L1', 'two players meet by real clicks: one opens a room, the other types its code (small letters, spaces and a dash are fine); both get into the game as signed-in players, in a room of their own', host.met && guest.met && ROOM.test(x.code) && !!waiting && rt.joins.length === 2 && rt.joins.every(j => j.topic === x.room && j.config.private !== true && j.config.broadcast.self === false && j.token === (j.who === 'host' ? host : guest).token), JSON.stringify({ code: x.code, waiting, joins: rt.joins.map(j => [j.who, j.topic]) }));
+    T('L2', 'the same song from the same start: both pages begin it within a fifth of a second of each other', ready && at[0].key === at[1].key && at[0].bpm === 128 && Math.abs(at[0].agreed - at[1].agreed) < 100 && Math.abs(at[0].song - at[1].song) < 200, JSON.stringify({ song: at.map(a => a.key), agreedApartMs: +(at[0].agreed - at[1].agreed).toFixed(1), songsApartMs: +(at[0].song - at[1].song).toFixed(1), offset: at.map(a => +a.offset.toFixed(3)) }));
+    const [played, , combo] = await Promise.all([hit(host, 4), hit(guest, 2), reads(guest, /^Ann: [1-9]\d*  COMBO [2-9]/, 'GameScene', 20000)]); await Promise.all([shot(host, '41-race-host'), shot(guest, '42-race-guest')]);
+    // what is on the screen is half a second old at most: wait until both say the same
+    let mid = []; const same = await until(async () => { mid = await Promise.all(both.map(state)); return `${mid[0].line}`.startsWith(`Bob: ${mid[1].score}  COMBO ${mid[1].combo}  (+`) && `${mid[1].line}`.startsWith(`Ann: ${mid[0].score}  COMBO ${mid[0].combo}  (-`); }, 4000);
+    // which star falls after each of thirty defeats, dropped the way the game does it (off the stage, and taken away again)
+    const stars = await Promise.all(both.map(p => p.evaluate(() => { const s = window.__game.scene.getScene('GameScene'), had = s.enemiesDefeated, seen = new Set(s.powerups.stars), out = []; for (let n = 0; n < 30; n++) { s.enemiesDefeated = n; out.push(s.powerups.onEnemyDefeated(-500, -500) || '-'); } s.enemiesDefeated = had; for (const x of s.powerups.stars) if (!seen.has(x)) { s.powerups.stars.delete(x); x.c.destroy(); } return out; })));
+    T('L3', 'while they play, each has the other\'s name, score and combo on the screen', played.filter(Boolean).length === 4 && !!combo && !!same && mid[0].score > mid[1].score && mid[1].score > 0, JSON.stringify([combo, ...mid.map(m => [m.score, m.combo, m.line])]));
+    const over = await Promise.all(both.map(p => until(async () => { const s = await state(p); return s.phase === 'over' && s.end && /^YOU /.test(s.end[0]) && s; }, 40000))); await Promise.all([shot(host, '43-race-won'), shot(guest, '44-race-lost')]);
+    // one after the other the same lanes and keys. A page that loses a beat when it speeds up brings the note of that one with the next, four quarter beats later
+    const [a, b] = over.map(o => (o ? o.notes : []).map(n => n.split(':'))), both1 = Math.min(a.length, b.length), differ = a.slice(0, both1).map((n, i) => [n, b[i]]).filter(([n, m]) => n[1] !== m[1] || Math.abs(n[0] - m[0]) > 4), late = a.slice(0, both1).filter((n, i) => n[0] !== b[i][0]).length;
+    T('L4', 'both got the same notes and the same stars, and played by the rules of the one who opened the room', both1 > 5 && Math.abs(a.length - b.length) <= 1 && differ.length === 0 && +a[0][0] >= 16 && stars[0].join() === stars[1].join() && new Set(stars[0]).size > 2 && over[1].rules.noFail === true, JSON.stringify({ host: a.length, guest: b.length, differ, aBeatLate: late, stars: stars.map(s => s.filter(x => x !== '-').length), guestRules: over[1] && over[1].rules }));
+    const fair = await Promise.all(both.map(p => p.evaluate(async (SR) => { const { checkRun } = await import(SR), s = window.__game.scene.getScene('GameScene'), replay = s.replay.toJSON(s.rhythmSystem.nowMs()), v = checkRun({ board: 'endless', rules: replay.rules, score: s.score, enemies: s.enemiesDefeated, replay }); return { ok: v.ok, reason: v.reason, events: replay.events.length }; }, '/ScoreRules.js')));
+    T('L5', 'the song ends the race, both pages say who has won, and each run passes the score check like any other', !!over[0] && !!over[1] && over[0].end[0] === 'YOU WIN!' && over[1].end[0] === 'YOU LOSE' && over[0].end[1] === `Bob: ${over[1].score}` && over[1].end[1] === `Ann: ${over[0].score}` && over[0].score > over[1].score && fair.every(f => f.ok && f.events > 4), JSON.stringify([over.map(o => o && [o.end, o.score]), fair]));
+    await clickWorld(host, 512, 768 * 0.65); await host.waitForTimeout(1500); await waitFor(host, () => { const s = window.__game.scene.getScene('GameScene'); return s.scene.isActive() && !s.race && !!s.currentTrack && s.currentTrack.isPlaying; }, 10000);
+    const again = await state(host), sent = rt.broadcasts; await host.waitForTimeout(1500);
+    T('L6', 'TRY AGAIN is an ordinary run: no race in it, its own song, and nothing goes over the line any more', !again.race && again.plays && !again.dying && again.line === null && rt.broadcasts === sent && rt.strays === 0 && rt.posts === 0 && both.every(p => errors(p).length === 0), JSON.stringify({ race: again.race, plays: again.plays, sent, after: rt.broadcasts, posts: rt.posts, errors: both.map(p => errors(p).slice(0, 2)) }));
+    await x.end();
+  }
+
+  // ── the connection: a short drop, and then for good ──
+  {
+    const x = await meet({ long: true }), { rt, host, guest, both } = x; await Promise.all(both.map(go)); await Promise.all(both.map(p => hit(p, 1)));
+    rt.gone.add('guest'); rt.hangUp('guest'); await guest.waitForTimeout(1500); rt.gone.delete('guest');
+    const back = await until(() => rt.joins.filter(j => j.who === 'guest').length === 2, 9000); await hit(guest, 2);
+    const seen = await until(async () => { const [h, g] = await Promise.all(both.map(state)); return h.phase === 'race' && g.phase === 'race' && h.line.startsWith(`Bob: ${g.score}  COMBO ${g.combo} `) && { line: h.line, guest: g.score }; }, 5000);
+    T('L7', 'a short drop: the connection comes back by itself, the race goes on and the scores with it', !!back && !!seen && seen.guest > 100, JSON.stringify({ back, seen }));
+    rt.mute.add('guest'); const t0 = Date.now(), quiet = await reads(host, /NO SIGNAL/, 'GameScene', 9000);
+    const lost = await Promise.all(both.map(p => until(async () => { const s = await state(p); return s.phase === 'closed' && / ALONE$/.test(s.line) && s; }, 16000))), secs = (Date.now() - t0) / 1000; await shot(host, '45-race-connection-lost');
+    const more = (await Promise.all(both.map(p => hit(p, 2)))).map(r => r.filter(Boolean).length), on = await Promise.all(both.map(state));
+    T('L8', 'the connection is lost: both are told after twelve seconds, and both runs go on with their song, their score and new notes', !!quiet && lost.every(s => s && s.why === 'lost' && s.line === 'CONNECTION LOST. YOU PLAY ON ALONE' && s.plays && !s.dying) && secs > 8 && secs < 15 && more.join() === '2,2' && on.every((s, i) => s.score > lost[i].score && s.song === lost[i].song && s.end === null), JSON.stringify({ quiet, secs: +secs.toFixed(1), lost: lost.map(s => s && [s.why, s.line, s.score]), after: on.map(s => s.score) }));
+    await host.keyboard.press('-'); const other = await until(async () => { const s = await state(host); return s.song !== on[0].song && s.plays && s; }, 5000);
+    await host.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); s.player.health = 0; s.playPlayerDeath(); }); const end = await until(async () => { const w = await words(host); return w.includes('GAME OVER') && w; }, 9000); await shot(host, '46-race-lost-end');
+    T('L9', '…as ordinary runs: another song can be chosen again, and the end is GAME OVER without a winner', !!other && !!end && !end.some(w => /WIN|LOSE|Bob/.test(w)) && both.every(p => errors(p).length === 0), JSON.stringify({ songs: [on[0].song, other && other.song], end: end && end.filter(w => /OVER|SCORE/.test(w)), errors: both.map(p => errors(p).slice(0, 2)) }));
+    await x.end();
+  }
+
+  // ── a stranger in the room, and a page that is closed ──
+  {
+    const x = await meet({ long: true }), { rt, host, guest, both } = x; await Promise.all(both.map(go)); await Promise.all(both.map(p => hit(p, 1))); await host.waitForTimeout(800);
+    const before = await state(host), id = await guest.evaluate(() => window.__game.scene.getScene('GameScene').race.race.id), m = { v: 1, id, n: 9000000 };
+    const nasty = [null, 7, 'x', [], {}, { ...m, t: 'state', s: 1e99, k: 1, p: 0, d: 0, h: 0 }, { ...m, t: 'state', s: '900', k: 1, p: 0, d: 0, h: 0 }, { ...m, t: 'state', s: -5, k: 0, p: 0, d: 0, h: 0 }, { ...m, t: 'state', s: { valueOf: 1 }, k: [], p: 'no', d: 2, h: null }, { ...m, t: '__proto__' }, { ...m, t: 'constructor' }, { ...m, t: 'go', in: 1e9, c: 0, held: 0, bpm: 1, off: 9 }, { ...m, id: '<script>', t: 'bye' },
+      { v: 1, id: 'aaaaaaaaaaaa', n: 1, t: 'bye' }, { v: 1, id: 'aaaaaaaaaaaa', n: 2, t: 'state', s: 99999, k: 9, p: 0, d: 1, h: 0 }, { v: 1, id: 'aaaaaaaaaaaa', n: 3, t: 'hello', name: '<img src=x onerror=alert(1)>' }, { v: 1, id: 'aaaaaaaaaaaa', n: 4, t: 'no', to: id, why: 'full' }, { v: 99, id: 'aaaaaaaaaaaa', n: 5, t: 'hello', name: 'x'.repeat(200000) }];
+    for (const body of nasty) rt.tell(x.room, 'race', body); rt.tell(x.room, 'race', Buffer.from('{"v":1,"t":"state"'), { encoding: 0 }); rt.tell(x.room, 'other', { v: 1, id, n: 9000001, t: 'bye' }); await host.waitForTimeout(1200);
+    const after = await Promise.all(both.map(state)); await hit(guest, 1); const still = await until(async () => { const [h, g] = await Promise.all(both.map(state)); return h.line && h.line.startsWith(`Bob: ${g.score} `) && g.score > 100 && h.line; }, 4000);
+    T('L10', 'a stranger who knows the code sends rubbish: nothing of it reaches the race, and the two play on', after.every(s => s.phase === 'race' && !s.dying) && after[0].line.split('  ')[0] === before.line.split('  ')[0] && !!still && both.every(p => errors(p).length === 0), JSON.stringify({ before: before.line, after: after.map(s => [s.phase, s.line]), still, errors: both.map(p => errors(p).slice(0, 2)) }));
+    // the pause menu of a race still holds RESTART, unseen: a real click on its place, then the keys for another song and for the playlist
+    await guest.keyboard.press('='); const told = await reads(host, /^Bob: \d+  PAUSED/), menu = (await words(guest)).filter(w => /^(PAUSED|RESUME|RESTART|MAIN MENU|TAP TEMPO)$/.test(w));
+    await clickWorld(guest, 512, 768 * 0.575); await guest.keyboard.press('-'); await guest.keyboard.press(';'); await guest.waitForTimeout(800); const held = await Promise.all(both.map(state));
+    await clickWorld(guest, 512, 768 * 0.45); const goes = await reads(host, /^Bob: \d+  COMBO/), next = await hit(guest, 1), on = await state(guest);
+    T('L16', 'a pause in a race: the other player sees it, the menu offers neither RESTART nor TAP TEMPO, a click where RESTART is in a run alone does nothing, nor do the keys for another song; RESUME, and the race goes on', !!told && menu.join() === 'PAUSED,RESUME,MAIN MENU' && held.every(s => s.phase === 'race' && s.song === after[1].song && !s.list) && held[0].plays && held[1].paused && !held[1].plays && !!goes && !!next[0] && on.phase === 'race' && on.plays && on.song === after[1].song && errors(guest).length === 0, JSON.stringify({ told, menu, held: held.map(s => [s.phase, s.song, s.paused, s.plays, s.list]), goes, next, on: [on.phase, on.song, on.plays], errors: errors(guest).slice(0, 2) }));
+    const t0 = Date.now(); await guest.goto('about:blank'); const left = await until(async () => { const s = await state(host); return s.phase === 'closed' && s; }, 16000), secs = (Date.now() - t0) / 1000;
+    T('L11', 'the other player closes the page: it still says goodbye, so this one knows at once and plays on', !!left && left.why === 'left' && left.plays && !left.dying && secs < 4, JSON.stringify({ why: left && left.why, secs: +secs.toFixed(1), plays: left && left.plays }));
+    await x.end();
+  }
+
+  // ── the window in the menu, when there is nobody to race ──
+  {
+    const rt = makeRealtime(), page = await player('host', rt, { signIns: false }); await raceWindow(page); await shot(page, '47-race-window');
+    await typeCode(page, 'hello!'); const typo = await reads(page, /^A code has 5/, 'MenuScene'), calm = rt.joins.length;
+    await page.locator('input[data-sr-search]').fill(''); await typeCode(page, 'BCDFG'); const off = await reads(page, /NOT SWITCHED ON YET/, 'MenuScene'); await clickWorld(page, 512 + 95, 384 + 200); await page.waitForTimeout(300);
+    const closed = (await words(page, 'MenuScene')).filter(w => /RACE/.test(w)), field = await page.locator('input[data-sr-search]').count();
+    T('L12', 'sign-ins not switched on in Supabase: the window says so, nobody is signed in and no connection is opened; a code that can\'t be one is refused on the spot', !!typo && calm === 0 && !!off && closed.join() === 'LIVE RACE' && field === 0 && rt.joins.length === 0 && !page.asked.includes('/auth/v1/signup') && errors(page).length === 0, JSON.stringify({ typo, off, closed, field, asked: page.asked, errors: errors(page).slice(0, 2) }));
+    await page.ctx.close();
+    const lone = makeRealtime(), one = await player('host', lone); await raceWindow(one); await typeCode(one, 'BCDFG'); const looking = await reads(one, /^LOOKING FOR THIS ROOM/, 'MenuScene'); await clickWorld(one, 512, 384 + 200); await one.waitForTimeout(400); const sent = lone.broadcasts; await one.waitForTimeout(2200);
+    await clickWorld(one, 512, 768 * 0.65); await waitFor(one, () => { const s = window.__game.scene.getScene('GameScene'); return s.scene.isActive() && !!s.currentTrack && s.currentTrack.isPlaying; }, 12000); const alone = await state(one);
+    T('L13', 'a room that does not exist: the window looks for it until it is closed; START is an ordinary run after that', !!looking && lone.broadcasts === sent && !alone.race && alone.plays && errors(one).length === 0, JSON.stringify({ looking, sent, after: lone.broadcasts, race: alone.race, plays: alone.plays }));
+    await one.ctx.close();
+    const off2 = await newPage(); let sockets = 0; await off2.ctx.routeWebSocket(/.*/, (ws) => { sockets++; ws.close(); }); const calls = []; off2.on('request', r => { if (!r.url().startsWith(base) && !/^(data|blob):/.test(r.url())) calls.push(r.url()); });
+    await boot(off2, true); await waitFor(off2, () => window.__game.scene.isActive('MenuScene')); await off2.waitForTimeout(600); const menu = await words(off2, 'MenuScene'); await clickWorld(off2, 1024 - 260, 768 - 120); await off2.waitForTimeout(400); const same = (await words(off2, 'MenuScene')).length === menu.length;
+    await clickWorld(off2, 512, 768 * 0.65); await waitFor(off2, () => { const s = window.__game.scene.getScene('GameScene'); return s.scene.isActive() && !!s.currentTrack && s.currentTrack.isPlaying; }, 12000); await installBot(off2); const hits = await hit(off2, 2), run = await state(off2);
+    T('L14', 'SUPABASE_CONFIG = null: no LIVE RACE button, nothing leaves the page, and START plays as before', menu.includes('LEADERBOARD') && !menu.includes('LIVE RACE') && same && sockets === 0 && calls.length === 0 && !run.race && run.plays && hits.filter(Boolean).length === 2 && errors(off2).length === 0, JSON.stringify({ button: menu.includes('LIVE RACE'), sockets, calls: calls.slice(0, 3), race: run.race, hits, score: run.score }));
+    await off2.ctx.close();
+    const told = [];
+    for (const offline of ['all', 'project']) {
+      const dark = await player('host', makeRealtime(), { offline }); await raceWindow(dark); await clickWorld(dark, 512, 384 - 58); const none = await reads(dark, /^NO CONNECTION$/, 'MenuScene', 20000); await clickWorld(dark, 512 + 95, 384 + 200); await dark.waitForTimeout(300);
+      await clickWorld(dark, 512, 768 * 0.65); await waitFor(dark, () => { const s = window.__game.scene.getScene('GameScene'); return s.scene.isActive() && !!s.currentTrack && s.currentTrack.isPlaying; }, 12000); await installBot(dark); const struck = await hit(dark, 2), solo = await state(dark), wrong = errors(dark).filter(e => !/Failed to load resource/.test(e));
+      told.push({ gone: offline, ok: !!none && !solo.race && solo.plays && struck.filter(Boolean).length === 2 && wrong.length === 0, none, race: solo.race, plays: solo.plays, struck, score: solo.score, errors: wrong.slice(0, 2) }); await dark.ctx.close();
+    }
+    T('L15', 'no way to Supabase, whether the player is offline or the project is paused: the window says NO CONNECTION, and START plays as before', told.length === 2 && told.every(t => t.ok), JSON.stringify(told));
+  }
+}
+
 // ═══════════════════ U. UPLOADS (v2.4): real files through the Dancer Lab ═══
 // A GIF by hand, 40 × 30: a red picture, then two patches with see-through pixels (LZW codes without compression).
 const tinyGif = () => {
@@ -1279,7 +1475,7 @@ if (want('N')) {
 
 await browser.close(); await browserGL.close(); server.close();
 const passed = results.filter(r => r.ok === true).length, skipped = results.filter(r => r.ok === null).length, total = results.length - skipped;
-const md = [`# Shuffle Rush v2.4 — real-browser runtime test (headless Chromium, Phaser 3.70 vendored, placeholder assets)`, '', `**${passed}/${total} PASS** (${skipped} skipped for environment reasons — listed below)`, '', 'Groups A/B ran on WebGL (SwiftShader, the real look, slow); groups C–G ran on Phaser\'s Canvas renderer (`?forceCanvas=1`, test shim only — the game ships with `Phaser.AUTO`). Group G = the v2.2 additions; group H = v2.3 (score check on real play, kill guard, calibration, charts). G10 runs the real supabase-js client against the REAL submit-score handler, with the Supabase gateway, Auth and PostgREST faked by request interception.', '', '| id | check | result | evidence |', '|---|---|---|---|', ...results.map(r => `| ${r.id} | ${r.name} | ${r.ok === null ? 'SKIP' : r.ok ? 'PASS' : 'FAIL'} | ${r.evidence.slice(0, 300).replace(/\|/g, '/')} |`), '', `Screenshots: ${fs.readdirSync(OUT).filter(f => f.endsWith('.png')).join(', ')}`];
+const md = [`# Shuffle Rush v2.5 — real-browser runtime test (headless Chromium, Phaser 3.70 vendored, placeholder assets)`, '', `**${passed}/${total} PASS** (${skipped} skipped for environment reasons — listed below)`, '', 'Groups A/B ran on WebGL (SwiftShader, the real look, slow); groups C–G ran on Phaser\'s Canvas renderer (`?forceCanvas=1`, test shim only — the game ships with `Phaser.AUTO`). Group G = the v2.2 additions; group H = v2.3 (score check on real play, kill guard, calibration, charts). G10 runs the real supabase-js client against the REAL submit-score handler, with the Supabase gateway, Auth and PostgREST faked by request interception. Group L (v2.5) races two pages against each other: the real supabase-js client, and a small WebSocket server in place of Supabase Realtime.', '', '| id | check | result | evidence |', '|---|---|---|---|', ...results.map(r => `| ${r.id} | ${r.name} | ${r.ok === null ? 'SKIP' : r.ok ? 'PASS' : 'FAIL'} | ${r.evidence.slice(0, 300).replace(/\|/g, '/')} |`), '', `Screenshots: ${fs.readdirSync(OUT).filter(f => f.endsWith('.png')).join(', ')}`];
 fs.writeFileSync(path.join(OUT, 'RUNTIME_REPORT.md'), md.join('\n'));
 fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify(results, null, 2));
 console.log(`\n${passed}/${total} PASS, ${skipped} skipped → ${OUT}/RUNTIME_REPORT.md`);

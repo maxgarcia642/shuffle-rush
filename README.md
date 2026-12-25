@@ -41,6 +41,7 @@ The beat never stops. Battle through a curated playlist of high-energy rave and 
 - **The song speeds up with you**: notes, music and stage share one tempo, and it climbs as you defeat rivals and build combos
 - **Persistent Universe**: Your dancers, animations, videos and songs stay in your browser, also after a refresh ([details](PERSISTENCE_README.md))
 - **Nine themes and six moving backdrops**, six power-ups, ghost races against your best run, and charts you record yourself
+- **Live races**: open a room, give a friend its code, and play the same song with the same notes, each with the other's score on the screen. (Built and tested, but not switched on yet: see [going live](SHUFFLE_RUSH_V2_NOTES.md#v25--going-live))
 - **For everybody**: shapes as well as colours for the lanes, reduced motion, never more than three flashes a second, no-fail and relaxed timing, touch pads on phones, and a run that pauses itself when you leave the page
 - **Endless High-Score Chasing**: Compete for the top spot on the Hall of Fame leaderboard
 - **Y2K Aesthetic**: Experience a visually polished world of vibrant gradients, liquid waves, and Frutiger Metro energy
@@ -77,6 +78,7 @@ The beat never stops. Battle through a curated playlist of high-energy rave and 
 | Themes, settings, calibration | `ThemeManager.js`, `SettingsScene.js`, `Calibration.js`, `SafetyFX.js` |
 | Saving | `main.js`, `MediaLibrary.js`, `SafeStorage.js` |
 | Leaderboard, ghosts, charts | `LeaderboardService.js`, `ScoreRules.js`, `Charts.js`, `supabase/` |
+| Live races: what the two pages say to each other, and what it looks like | `LiveRace.js`, `RaceView.js` |
 | Stand-ins for missing files | `StandIns.js`, `DrawnDancer.js`, `Synth.js`, `Zzfx.js` |
 
 No build step: the browser loads these files as they are. Phaser comes from a CDN (see the import map in `index.html`).
@@ -106,7 +108,7 @@ Open `http://localhost:8000`. Opening `index.html` directly doesn't work: browse
 ### Tests
 
 ```bash
-node tests/all.mjs              # game rules, timing, uploads, stage, score check: needs only Node
+node tests/all.mjs              # game rules, timing, uploads, stage, score check, live races: needs only Node
 ```
 
 The browser suite plays the real game in headless Chromium: see [`runtime-test/README.md`](runtime-test/README.md).

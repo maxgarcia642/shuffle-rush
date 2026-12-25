@@ -503,7 +503,7 @@ export default class GameScene extends Phaser.Scene {
     this._lastBeatAtMs = info && typeof info.atTime === 'number' ? info.atTime * 1000 : null;
     // in double time the stage still moves on the song's own beats; only the notes come in between
     if (this.subdivide === 1 || !info || info.beat % this.subdivide === 0) this._stageBeat();
-    if (this.race) this._place = Math.round(info.beat * 4 / this.subdivide);       // where in the song this is, in quarter beats: the same number on both pages
+    if (this.race && info) this._place = Math.round(info.beat * 4 / this.subdivide);       // where in the song this is, in quarter beats: the same number on both pages
     this.beatCount++;
     this._spawnOnBeat();
   }

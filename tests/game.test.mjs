@@ -181,7 +181,11 @@ await quiet(async () => {
   check('the same notes on both, from beat four on, although one page came in two beats late', same && first >= 16 && count > 35, JSON.stringify([count, first]));
   check('fever brings one of them more notes; right after it both have the same again', apart && ours.slice(0, 20).join() === theirs.slice(0, 20).join() && theirs.length > 70, JSON.stringify([apart, ours.slice(0, 5), theirs.slice(0, 5)]));
   check('a beat that one page hears twice changes nothing, and the note on one that it misses comes a beat later', ours.join() === theirs.map(x => (x === lost ? [at * 4 + 4, ...x.split(',').slice(1)].join() : x)).join(), JSON.stringify([ours.length, theirs.length, lost, ours.filter(x => !theirs.includes(x))]));
-  b.subdivide = 2; beats(b, 401, 402); const half = b._place; b.subdivide = 1; check('in double time the places in the song keep their numbers', half === 401 * 4, String(half));
+  // notes on two beats in a row, and the first of these beats is lost
+  beats(b, 400, 900); const row = from(b, 400), place = (x) => +x.split(',')[0], key = (x) => x.slice(x.indexOf(',')), i = row.findIndex((x, n) => row[n + 2] && place(row[n + 1]) === place(x) + 4 && place(row[n + 2]) > place(x) + 8), gone = place(row[i] || '0') / 4;
+  beats(a, 400, gone); beats(a, gone + 1, 900); const got = from(a, 400);
+  check('…also when that beat has a note of its own: this one comes a beat later too, and neither player gets fewer', i >= 0 && got.map(key).join() === row.map(key).join() && got.every((x, n) => place(x) - place(row[n]) === (n === i || n === i + 1 ? 4 : 0)), JSON.stringify([row.length, got.length, row.slice(i, i + 3), got.slice(i, i + 3)]));
+  b.subdivide = 2; beats(b, 901, 902); const half = b._place; b.subdivide = 1; check('in double time the places in the song keep their numbers', half === 901 * 4, String(half));
 
   const playing = a.played.length; a.toggleMusicMode(); check('nobody can change the song in a race', a.played.length === playing + 0 && a.said.includes('IN A RACE THE SONG STAYS'), a.played.join());
   a.score = 800; a.combo = 4; b.score = 300; b.combo = 1; await pass(750);
@@ -196,13 +200,15 @@ await quiet(async () => {
   const told = [l.a.said.includes('CONNECTION LOST'), l.a.words().join()], going = l.a.currentTrack.isPlaying && !l.a.isDying; await l.pass(10500);
   check('the connection is lost: the player is told, and the run goes on', told[0] && told[1] === 'CONNECTION LOST. YOU PLAY ON ALONE' && going && l.a.words().length === 0, JSON.stringify([told, going, l.a.words()]));
   l.a.toggleMusicMode(); await l.pass(50); const other = l.a.played.length === 2; l.a.currentTrack._done(); await l.pass(500); Math.random = () => 0.5; const n = l.a.log.notes.length; beats(l.a, 0, 4); Math.random = dice;
-  check('…as an ordinary one: other songs, notes by its own dice, and no end with the song', other && l.a.played.length === 3 && l.a.log.over === 0 && l.a.log.notes.length > n, JSON.stringify([l.a.played, l.a.log.over, l.a.log.notes.length - n]));
+  check('…as an ordinary one: other songs, notes by its own dice, and no end with the song. Only its rules stay what they were, since a saved run has one set of them', other && l.a.played.length === 3 && l.a.log.over === 0 && l.a.log.notes.length > n && l.b.race.race.phase === 'closed' && l.b._rules().timingMode === 'strict', JSON.stringify([l.a.played, l.a.log.over, l.a.log.notes.length - n, l.b._rules()]));
   l.a.race.finish(); l.a.isDying = true; l.a.gameOver(); await l.pass(50); check('…with an ordinary end: GAME OVER, and nothing about a race', l.a.title.text === 'GAME OVER' && l.a.words().length === 0, JSON.stringify([l.a.title.text, l.a.words()]));
 
   const g = await duel(); await g.pass(1000); g.b.race.leave(); await g.pass(500); const why = g.a.words().join(), soon = g.a.log.restarts; await g.pass(3500);
   check('the other one leaves before the start: the reason is on the screen for three seconds, then a run of your own begins', why === 'THE OTHER PLAYER HAS LEFT\nYOU PLAY ALONE' && soon === 0 && g.a.log.restarts > 0 && g.a.played.length === 0, JSON.stringify([why, soon, g.a.log.restarts]));
-  const m = await duel({ guest: { cache: { audio: { exists: () => false } } } }); await m.pass(1500);
-  check('one page could not load the song: both are told, no race begins', [m.a, m.b].every(s => s.words().join().startsWith('YOUR TWO GAMES HAVE DIFFERENT SONG FILES') && !s.played.length), JSON.stringify([m.a.words(), m.b.words()]));
+  const unable = []; for (const guest of [{ cache: { audio: { exists: () => false } } }, { sound: { add() { throw new Error('no sound here'); }, play() {} } }]) { const m = await duel({ guest }); await m.pass(1500); unable.push(m.a, m.b); }
+  check('one page could not load the song, or can not open it: both are told, no race begins', unable.length === 4 && unable.every(s => s.words().join().startsWith('YOUR TWO GAMES HAVE DIFFERENT SONG FILES') && !s.played.length), JSON.stringify(unable.map(s => s.words())));
+  const h = await duel(); await h.pass(1000); h.b.togglePause(); await h.pass(6000); const ahead = [h.a.played.length, h.b.played.length, h.a.words().join()]; h.b.togglePause(); await h.pass(100); beats(h.a, 0, 60); beats(h.b, 0, 60);
+  check('a pause during the countdown: the other one starts on time and sees it, and the one who paused begins with RESUME and gets every note', ahead[0] === 1 && ahead[1] === 0 && ahead[2] === 'PLAYER 2: 0  PAUSED  (TIED)' && h.b.played.join() === h.a.played.join() && h.b.log.from.length === 1 && h.b.log.notes.length > 10 && h.b.log.notes.join(' ') === h.a.log.notes.join(' '), JSON.stringify([ahead, h.a.played, h.b.played, h.a.log.notes.length, h.b.log.notes.length]));
   const q = await duel(); await q.pass(1000); q.a.isDying = true; q.a.race.finish(); q.a.gameOver(); await q.pass(500);
   check('giving up before the start: an ordinary end here, and the other one is told', q.a.title.text === 'GAME OVER' && q.a.words().length === 0 && q.b.words().join().startsWith('THE OTHER PLAYER HAS LEFT'), JSON.stringify([q.a.words(), q.b.words()]));
 });

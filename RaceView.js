@@ -84,7 +84,7 @@ export class RaceRun {
     this.started = false;                              // the song plays
     this.ended = false;                                // this player is done, and the race was still on then
     this.goneAt = null;                                // since when the player knows that the race is off
-    this.runs = {}; this.heard = 0;                    // see noteAt
+    this.runs = {}; this.heard = 0; this.owed = [];    // see noteAt
     this.words = this.line = this.title = this.verdict = null;
   }
   /** While this is true both play by the rules, the song and the dice of the race. */
@@ -95,20 +95,21 @@ export class RaceRun {
   /**
    * The note for this beat, or null. place: where in the song it is, in quarter beats. The dice are thrown for the whole song from its
    * start, whatever this page has heard or shown of it, because the two players do not speed up together. A page that speeds up can also
-   * lose a beat (about one time in four); the note on that one comes with the next beat, so that nobody gets fewer than the other.
+   * lose a beat (about one time in four). The note on that one comes with the next beat, and if that has one too, it moves on by a beat
+   * as well: one note per beat, and nobody gets fewer than the other.
    * Fever and double time bring more notes, so they have a row of their own. Whoever is back from there is back in the row of the other.
    */
   noteAt(place) {
+    if (place <= this.heard) return null;              // a beat this page hears twice
     const s = this.scene, step = 4 / s.subdivide;
     const run = this.runs[step + (s.feverMode ? ' fever' : '')] ??= { place: FIRST_NOTE - step, beatCount: 0, nextSpawnBeat: 0, streakCount: 0, feverMode: s.feverMode };
-    let note = null;
     while (run.place < place) {
       run.place += step; run.beatCount++;
       const due = run.beatCount < run.nextSpawnBeat ? null : s._rollNote(run, (nth) => this.dice(run.place, nth));
-      if (due && run.place > this.heard) note = due;
+      if (due && run.place > this.heard) this.owed.push(due);
     }
     this.heard = place;
-    return note;
+    return this.owed.shift() || null;
   }
   leave() { this.race.leave(); }
 
@@ -116,11 +117,13 @@ export class RaceRun {
   async prepare() {
     const s = this.scene, { key } = this.song; let lengthMs = 0, grid = null;
     s._gridReady = false;                              // no notes before the start
-    if (s.cache.audio.exists(key)) {
-      const sound = s.sound.add(key); lengthMs = sound.duration * 1000;
-      grid = s.detectedBPMs.get(key) || await s._findGrid(this.song, sound.audioBuffer);
-      s.detectedBPMs.set(key, grid); sound.destroy();
-    }
+    try {
+      if (s.cache.audio.exists(key)) {
+        const sound = s.sound.add(key);
+        grid = s.detectedBPMs.get(key) || await s._findGrid(this.song, sound.audioBuffer);
+        s.detectedBPMs.set(key, grid); lengthMs = sound.duration * 1000; sound.destroy();
+      }
+    } catch (e) { console.warn('race: this page can not play the song (' + (e && e.message || e) + ')'); }      // the length stays 0: both are told, and nobody waits
     this.race.ready({ lengthMs, grid: grid || {} });
   }
   /** Every frame, in a pause too. */

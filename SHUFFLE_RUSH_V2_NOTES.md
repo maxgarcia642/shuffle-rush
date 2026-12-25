@@ -9,7 +9,7 @@ Two players can race each other live: the same song from the same start, the sam
 | The same race for both | The room picks one of the six songs that come with the game. Both start it at the same moment, get the same notes and the same power-up stars, and play by the TIMING and NO-FAIL of the player who opened the room. | `LiveRace.js`, `RaceView.js`, `GameScene.js`, `Powerups.js` | L2, L4, `game.test.mjs`, `race.test.mjs` |
 | While you play | The line under your score, where the ghost's is in a run alone, shows the other player's name, score and combo, and how far ahead or behind you are. It also says PAUSED, NO SIGNAL or FINISHED. | `RaceView.js` | L3, L16, `game.test.mjs` |
 | The end | A race is over with the song, or with a player's health. Whoever is done first waits for the other's final score; then both see YOU WIN!, YOU LOSE or A DRAW! TRY AGAIN is a run alone. A new race needs a new room. | `RaceView.js`, `GameScene.js` | L5, L6, `game.test.mjs`, `race.test.mjs` |
-| A lost connection | A short drop mends itself, and the race goes on. After 12 seconds without a sign from the other page the race is off (30 before the start, and while the other player has paused): both players are told, and both runs go on as ordinary ones, with their song, their score and new notes. A page that gets closed still says goodbye, so the other player knows at once. | `LiveRace.js`, `RaceView.js`, `GameScene.js` | L7, L8, L9, L11, `game.test.mjs`, `race.test.mjs` |
+| A lost connection | A short drop mends itself, and the race goes on. After 12 seconds without a sign from the other page the race is off (30 before the start, and while the other player has paused): both players are told, and both runs go on as ordinary ones, with their song, their score, the rules they began with and new notes. A page that gets closed still says goodbye, so the other player knows at once. | `LiveRace.js`, `RaceView.js`, `GameScene.js` | L7, L8, L9, L11, `game.test.mjs`, `race.test.mjs` |
 | The other player is a stranger | Of what comes in, the game takes only the fields it knows, of the right type and within limits. A flood of messages ends the race, not the run. Names are cleaned like those on the board. The other player's score is shown and never saved. | `LiveRace.js` | L10, `race.test.mjs` |
 | Playing alone | As before, also offline or with the project paused: then the window says NO CONNECTION, and START plays. With `SUPABASE_CONFIG = null` there is no button, and nothing leaves the page. | `MenuScene.js` | L14, L15, and every check of v2.4 |
 
@@ -30,9 +30,11 @@ v2.5.0 has 50 scripts.
 - **Keep** `index.html`, `LeaderboardConfig.js` and the whole `assets/` folder.
 
 ## v2.5 — found, fixed
-Both were faults of the new races, found by the browser suite:
+All were faults of the new races, found by the browser suite (1, 2) and by a review bot on the pull request (3, 4):
 1. **The players got different notes once one of them sped up.** At a change of tempo a page can lose a beat, and every note depended on the one before. In a race the dice are now thrown for the whole song from its start, and the note of a lost beat comes with the next one.
 2. **A page that was closed did not get its goodbye out,** so the other player waited 12 seconds. supabase-js hangs up on the same browser event, and a browser calls whoever has listened longest first. The game now listens from the start.
+3. **A note could still get lost.** If a lost beat and the next one both had a note, only one of the two came. Now the second one moves on by a beat.
+4. **If a page failed to get the song ready, both players waited for good.** Now both are told that there is no race.
 
 ## v2.5 — decisions, and why
 - **Each game counts its own score, and the other one believes it.** A referee would have to be a server that knows every note, and there is none. So a race is for two people who trust each other. What you can save after a race is your own run, and it passes the same score check as any other (L5).
@@ -42,7 +44,7 @@ Both were faults of the new races, found by the browser suite:
 - **The song and its beat are set.** No next song, playlist, RESTART or TAP TEMPO during a race, and no charts. Pausing is allowed, and the other player sees it (L16).
 
 ## v2.5 — how it was tested
-- `node tests/all.mjs` → **410 of 410** in eight suites (v2.4.0: 339). `race.test.mjs` is new: whole races in Node over a made-up network that is slow, loses three messages in ten, goes silent or closes, and 40,000 damaged messages. In `game.test.mjs` two game scenes race each other.
+- `node tests/all.mjs` → **412 of 412** in eight suites (v2.4.0: 339). `race.test.mjs` is new: whole races in Node over a made-up network that is slow, loses three messages in ten, goes silent or closes, and 40,000 damaged messages. In `game.test.mjs` two game scenes race each other.
 - `runtime-test/` → all **106** checks passed in headless Chromium (v2.4.0: 90), group by group (`ONLY=…`), each group at its first try. The whole suite in one go had stopped before that, with ten failures at 2 frames a second: other programs kept the computer at its limit.
 - In group L two pages race each other through the real supabase-js client. A small WebSocket server stands in for Supabase Realtime, and Auth is imitated as well. The two songs began 0 to 23 ms apart, and 73 ms once when the computer was overloaded.
 - `tests/supabase_adapter.test.mjs` → **23 of 23**.
@@ -54,7 +56,7 @@ Both were faults of the new races, found by the browser suite:
 - **No race has been run over the real Supabase,** because the project is paused and its anonymous sign-ins are off. The stand-in speaks the protocol the way the client library writes it. What the real service does beyond that is not tested.
 - **Not tried** between two networks, on a phone, in Safari or Firefox, on Rosebud or itch.io, or with the real songs.
 - **Whoever knows a code can listen in, send nonsense or end the race.** Every room has a new code, one of 8 million, and there is nothing to see but names and scores. A changed game can claim any score.
-- **The same start, but not the same finish.** The song speeds up with each player's own run, so one is done before the other. Fever and double time bring more notes to the one who has them.
+- **The same start, but not the same finish.** The song speeds up with each player's own run, so one is done before the other. A pause holds up only the player who takes it; during the countdown that means a later start. Fever and double time bring more notes to the one who has them.
 - **A browser that crashes or a phone without network** is noticed after 12 seconds. Before the start, and when that player had paused, it takes 30.
 - **Supabase's free plan** allows 100 messages a second and 2 million a month, and a race message counts twice (sent and received). While both play, a race takes at most 8 a second, and 2 more each time somebody pauses or goes on. So about a dozen can run at once, and three minutes are about 1,400 messages at most.
 - **A run can lose a beat when it speeds up,** about one time in four. That is not new: v2.4.0 does the same. Alone, the next note just comes a beat later, so it was left as it is.

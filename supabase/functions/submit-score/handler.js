@@ -114,7 +114,8 @@ export function makeHandler({ env, fetchImpl = globalThis.fetch, log = console }
     if (!user || typeof user.id !== 'string') return json(401, { error: 'sign in first', reason: 'session not valid' });
 
     const slowDown = () => json(429, { error: 'slow down', reason: `at most ${LIMITS.perMinute} runs a minute` }, { 'Retry-After': '60' });
-    // Every refusal from here on is an attempt too: nobody can try out forged runs without end.
+    // Every refusal from here on is an attempt too: nobody can try out forged runs without end. That is
+    // why the one too many gets 429 and not the reason, which would tell a forger what to change next.
     const refuse = async (status, answer) => {
       try {
         if ((await attempt(user.id, { p_refused: true })).status === 'slow_down') return slowDown();

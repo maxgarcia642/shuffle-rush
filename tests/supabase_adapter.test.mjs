@@ -167,6 +167,11 @@ await quiet(async () => { tab.init({ kv, config: { url: URL0, publishableKey: KE
 offline = true; await quiet(() => svc.submitScore(entry('Tabs', run(81)))); offline = false; clock += 61000;
 await quiet(() => Promise.all([svc.flushPending(), tab.flushPending()]));
 ok('two open tabs send the same waiting run at the same moment → the board has it once', sentIds('Tabs').length === 3 && called('Tabs').length === 1 && (await svc.pendingCount()) === 0, JSON.stringify({ sent: sentIds('Tabs'), rows: called('Tabs').length }));
+// what v2.3 left waiting has no id yet, and here both tabs have read the list before either of them writes one into it
+await kv.setKV('scores:pending', [svc._normalize(entry('Left', run(82)))]); clock += 61000;
+tab.kv = { ...kv, setKV: async (k, v) => { await new Promise(r => setTimeout(r, 50)); return kv.setKV(k, v); } };
+await quiet(() => Promise.all([svc.flushPending(), tab.flushPending()]));
+ok('…also a run that v2.3 left there without an id', sentIds('Left').length === 2 && called('Left').length === 1 && RUN_ID.test(called('Left')[0].run_id) && (await svc.pendingCount()) === 0, JSON.stringify({ sent: sentIds('Left'), rows: called('Left').length }));
 
 const off = new LB.LeaderboardService();
 const callsBefore = calls.length;

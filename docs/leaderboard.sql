@@ -70,7 +70,8 @@ create index if not exists scores_user_recent_idx on public.scores (user_id, cre
 alter table public.scores add column if not exists run_id text check (char_length(run_id) between 8 and 64);
 create unique index if not exists scores_user_run_idx on public.scores (user_id, run_id);
 
--- When the Edge Function refused an attempt. A player's old rows go with the next attempt.
+-- When the Edge Function refused an attempt. A player never has more rows here than the limit
+-- allows attempts: the old ones go with the next attempt, and all of them with the account.
 create table if not exists public.score_refusals (
   id         bigint generated always as identity primary key,
   user_id    uuid not null references auth.users (id) on delete cascade,
@@ -109,7 +110,8 @@ security invoker
 set search_path = ''
 as $$
 declare
-  since  constant timestamptz := now() - interval '1 minute';
+  moment timestamptz;
+  since  timestamptz;
   answer jsonb;
   place  bigint;
   new_id bigint;
@@ -118,6 +120,8 @@ begin
   -- A player's attempts go one at a time: the next one waits here until this transaction is over.
   -- A statement of its own, because only the ones after it see what the attempt before has written.
   perform pg_advisory_xact_lock(hashtextextended('submit_score ' || p_user_id::text, 0));
+  moment := clock_timestamp();   -- the attempt counts from its turn; now() is when it began to wait
+  since := moment - interval '1 minute';
 
   loop
     -- The same run again, because its answer got lost: the row that is there is the answer.
@@ -140,15 +144,15 @@ begin
     end if;
 
     if p_refused then
-      insert into public.score_refusals (user_id) values (p_user_id);
+      insert into public.score_refusals (user_id, refused_at) values (p_user_id, moment);
       return jsonb_build_object('status', 'refused');
     end if;
 
     -- Ghosts race the top, so only the best runs keep their replay (the free database stays small).
     select 1 + count(*) into place from public.scores where board = p_board and score > p_score;
-    insert into public.scores (user_id, run_id, board, display_name, score, enemies, rules, replay)
+    insert into public.scores (user_id, run_id, board, display_name, score, enemies, rules, replay, created_at)
     values (p_user_id, p_run_id, p_board, p_display_name, p_score, p_enemies, p_rules,
-            case when place <= p_keep_replay_top then p_replay end)
+            case when place <= p_keep_replay_top then p_replay end, moment)
     on conflict (user_id, run_id) do nothing
     returning id, replay is not null into new_id, kept;
     if found then

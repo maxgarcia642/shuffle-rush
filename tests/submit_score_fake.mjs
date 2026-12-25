@@ -25,7 +25,8 @@ export function fakeScoreDb({ rows = [], now = () => Date.now() } = {}) {
     const mine = rows.filter(r => r.user_id === p.p_user_id);
     const before = p.p_run_id !== null && mine.find(r => r.run_id === p.p_run_id);
     if (before) return { status: 'duplicate', id: before.id, rank: rankOf(before.board, before.score), replay_kept: before.replay !== null };
-    const used = mine.filter(r => lastMinute(r.created_at)).length + refusals.filter(r => r.user_id === p.p_user_id && lastMinute(r.refused_at)).length;
+    refusals.filter(r => r.user_id === p.p_user_id && !lastMinute(r.refused_at)).forEach(r => refusals.splice(refusals.indexOf(r), 1));
+    const used = mine.filter(r => lastMinute(r.created_at)).length + refusals.filter(r => r.user_id === p.p_user_id).length;
     if (used >= p.p_per_minute) return { status: 'slow_down' };
     if (p.p_refused) { refusals.push({ user_id: p.p_user_id, refused_at: stamp() }); return { status: 'refused' }; }
     const rank = rankOf(p.p_board, p.p_score);

@@ -394,7 +394,8 @@ export class LeaderboardService {
     let sent = 0, dropped = 0, trouble = null;
     if (this.status === 'offline') this._setStatus('connecting');
     try { await this.remote.ready?.(); } catch (e) { this._trouble(e); return 0; }
-    await this._changePending(q => q.map(e => (e.id ? e : { ...e, id: newId() })));      // runs that an older version left have no id
+    // Runs that v2.3 left have no id. Theirs follows from the run itself, so that two open tabs give it the same one.
+    await this._changePending(q => q.map(e => (e.id ? e : { ...e, id: 'old-' + fnv1a(JSON.stringify(e)) })));
     for (const e of await this._pending()) {
       if (!this._onlineVerdict(e).ok) dropped++;
       else {

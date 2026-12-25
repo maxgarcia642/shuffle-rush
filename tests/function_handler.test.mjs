@@ -108,7 +108,7 @@ let be = backend(), got = await sendAtOnce(be, ids(8));
 ok('8 runs at the same instant → 5 are stored, 3 get 429', count(got, 201) === 5 && count(got, 429) === 3 && be.rows.length === 5, got.join());
 got = await send(be, [{ body: body({ run_id: 'run-next' }), headers: session(TOKEN2) }]);
 ok('…another player is not held up by it', got[0] === 201 && be.rows.length === 6, got.join());
-be.clock.ms = 59000; got = await send(be, ids(8).slice(-1)); be.clock.ms = 61000; got.push(...await send(be, [{ body: body({ run_id: 'run-late' }) }]));
+be.clock.ms = 45000; got = await send(be, ids(8).slice(-1)); be.clock.ms = 61000; got.push(...await send(be, [{ body: body({ run_id: 'run-late' }) }]));
 ok('…a minute later there is room again; the ones that got 429 did not push it back', got.join() === '429,201', got.join());
 
 be = backend(); const same = { body: body({ run_id: 'mfx3k2a1-7d' }) };

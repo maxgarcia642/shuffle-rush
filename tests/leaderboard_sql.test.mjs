@@ -54,9 +54,13 @@ function roleRunner(db) {
   const tryq = async (q, params) => { try { const r = await db.query(q, params); return { ok: true, rows: r.rows }; } catch (e) { return { ok: false, err: String(e.message || e) }; } };
   return { as, tryq };
 }
-/** submit_score called the way Supabase's API does it: one transaction, in the role of the key, the parameters by name. */
-const submit = (db, args, role = 'service_role') => db.transaction(async (tx) => {
-  await tx.exec(`set local role ${role}`);
+/**
+ * submit_score called the way Supabase's API does it: one transaction, in the role of the key, the parameters by name.
+ * waitMs: so much time between the beginning of the transaction and the player's turn.
+ */
+const submit = (db, args, waitMs = 0) => db.transaction(async (tx) => {
+  await tx.exec('set local role service_role');
+  if (waitMs) await new Promise(r => setTimeout(r, waitMs));
   const names = Object.keys(args);
   return (await tx.query(`select public.submit_score(${names.map((n, i) => `${n} := $${i + 1}`).join(', ')}) as answer`, Object.values(args))).rows[0].answer;
 });
@@ -138,8 +142,9 @@ console.log('── v2.4.1: submit_score answers as it should, and as its stand-
     [aRefusal(A), 'refused'], [aRun(A, 'run-0002', 400), 'stored', 5],                                   // the 4th and 5th attempt of this minute
     [aRun(A, 'run-0003', 900), 'slow_down'], [aRefusal(A), 'slow_down'],
     [aRun(A, 'run-0002', 400), 'duplicate', 5],                                                          // stored already, so not one too many
-    [aRun(B, 'run-0002', 600), 'stored', 2], 59, [aRun(A, 'run-0003', 900), 'slow_down'], 2, [aRun(A, 'run-0003', 900), 'stored', 1],
-    [aRun(A, 'run-0004', 1000, { p_board: 'other' }), 'stored', 1], [aRun(A, 'run-0005', 5, { p_replay: null }), 'stored', 8], [aRun(A, 'run-0005', 5), 'duplicate', 8]
+    [aRun(B, 'run-0002', 600), 'stored', 2], 45, [aRun(A, 'run-0003', 900), 'slow_down'], 16, [aRun(A, 'run-0003', 900), 'stored', 1],
+    [aRun(A, 'run-0004', 1000, { p_board: 'other' }), 'stored', 1], [aRun(A, 'run-0005', 5, { p_replay: null }), 'stored', 8], [aRun(A, 'run-0005', 5), 'duplicate', 8],
+    [aRefusal(B), 'refused']                                                                             // stays; the one of A is more than a minute old and gone
   ];
   const wrong = [], different = [];
   for (const step of script) {
@@ -152,7 +157,8 @@ console.log('── v2.4.1: submit_score answers as it should, and as its stand-
   ok('the stand-in gives the same answers, down to id, rank and replay_kept', different.length === 0, different.join(' · '));
   const cols = 'user_id, run_id, board, display_name, score, enemies, rules, replay', table = (await db.query(`select id::int, ${cols} from public.scores order by id`)).rows;
   const without = table.filter(r => !r.replay).map(r => r.score).join();                                 // 400 came in as #5, the 5 had none
-  ok('…and has the same rows; a run keeps its replay only if it comes in among the best 3 (3 in here)', isDeepStrictEqual(table, fake.rows.map(({ created_at, ...r }) => r)) && without === '400,5', without + JSON.stringify(table));
+  const refused = (await db.query(`select user_id from public.score_refusals order by id`)).rows.map(r => r.user_id);
+  ok('…and has the same rows in both tables; a run keeps its replay only if it comes in among the best 3 (3 in here)', isDeepStrictEqual(table, fake.rows.map(({ created_at, ...r }) => r)) && isDeepStrictEqual(refused, fake.refusals.map(r => r.user_id)) && refused.join() === B && without === '400,5', without + JSON.stringify([table, refused, fake.refusals]));
   const names = (await db.query(`select proargnames as n from pg_proc where proname = 'submit_score'`)).rows;
   ok('…and knows the same parameters', names.length === 1 && isDeepStrictEqual([...names[0].n], PARAMS), JSON.stringify([names, PARAMS]));
   const twice = await db.query(`insert into public.scores (user_id, run_id, display_name, score) values ('${A}', 'run-0001', 'Max', 1)`).then(() => 'stored', e => e.code);
@@ -162,6 +168,9 @@ console.log('── v2.4.1: submit_score answers as it should, and as its stand-
   await db.exec('begin'); for (const who of [A, A, B]) { await db.query(`select public.submit_score('${who}', 99, true)`); held.push(await locks()); }
   await db.exec('commit'); held.push(await locks());
   ok('a player\'s attempt holds a lock of their own until its transaction is over', held.join() === '1,1,2,0', held.join());
+  const start = Date.now(); for (const what of [aRefusal(A), aRun(A, 'run-0006', 1)]) await submit(db, { ...what, p_per_minute: 99 }, 300);
+  const at = (await db.query(`select (select extract(epoch from max(refused_at)) * 1000 from public.score_refusals)::float as refused, (select extract(epoch from max(created_at)) * 1000 from public.scores)::float as stored`)).rows[0];
+  ok('an attempt that had to wait counts from its turn, not from when it began to wait', at.refused - start > 290 && at.stored - at.refused > 290, JSON.stringify([at.refused - start, at.stored - at.refused]));
   await db.exec(`delete from auth.users where id = '${A}'`);
   const left = (await db.query(`select (select count(*)::int from public.scores where user_id = '${A}') as runs, (select count(*)::int from public.score_refusals where user_id = '${A}') as refusals, (select count(*)::int from public.scores) as others`)).rows[0];
   ok('a deleted player\'s runs and refused attempts go with the account', left.runs === 0 && left.refusals === 0 && left.others === 2, JSON.stringify(left));

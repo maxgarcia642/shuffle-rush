@@ -74,4 +74,4 @@ try {
   child.kill('SIGTERM'); backend.close();
 }
 console.log(`\nRESULT: ${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+process.exitCode = fail ? 1 : 0;      // not process.exit(): on Windows Node sometimes crashes when it is ended right after a request

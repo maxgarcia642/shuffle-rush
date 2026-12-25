@@ -6,9 +6,9 @@ v2.4.1 closes the two findings on the online board that v2.4.0 left open, becaus
 | Area | What it does now | Files | Proof |
 |---|---|---|---|
 | The limit holds | Looking at a player's last minute and storing the run are one step in the database, and a player's attempts go through it one by one. Of eight runs sent at the same instant, five get in and three are told to wait. Until now all eight got in. | `docs/leaderboard.sql` (`submit_score`), `handler.js` | `function_handler.test.mjs`, `leaderboard_sql.test.mjs`, `live_check.mjs` |
-| No run twice | The game gives a run its id before it sends it for the first time, and the database takes an id once per player. When the answer to a stored run is lost on the way, the game sends the run again and gets the place it already has. The same goes for two open tabs that send the same waiting run. | `LeaderboardService.js`, `docs/leaderboard.sql`, `handler.js` | `supabase_adapter.test.mjs`, `leaderboard_sql.test.mjs`, `run.mjs`, G10 |
+| No run twice | The game gives a run its id before it sends it for the first time, and the database takes an id once per player. When the answer to a stored run is lost on the way, the game sends the run again and gets the place it already has. The same goes for two open tabs that send the same waiting run, also one that v2.3 left there without an id. | `LeaderboardService.js`, `docs/leaderboard.sql`, `handler.js` | `supabase_adapter.test.mjs`, `leaderboard_sql.test.mjs`, `run.mjs`, G10 |
 | Refused attempts count | A forged or broken run uses up one of the five attempts a minute. Until now nothing counted them, so forged runs could be tried out without end. | `docs/leaderboard.sql` (`score_refusals`), `handler.js` | `function_handler.test.mjs`, `leaderboard_sql.test.mjs` |
-| Older games | A game that sends no id gets its runs in as before. The limit holds for it too, but a run it sends again counts as a new one. | `handler.js` | `function_handler.test.mjs`, `leaderboard_sql.test.mjs` |
+| Older games | A game that sends no id gets its runs in as before. The limit holds for it too, but a run it sends again counts as a new one. So does a run that an older game had stored and still had waiting when it was updated. | `handler.js` | `function_handler.test.mjs`, `leaderboard_sql.test.mjs` |
 
 ## v2.4.1 — going live
 Three steps, in this order. The board works after each of them, so there is no hurry between two.
@@ -28,7 +28,7 @@ Three steps, in this order. The board works after each of them, so there is no h
    From here on the limit holds for every version of the game, and names are cut by the rule of v2.4.
 3. **Game.** Publish `LeaderboardService.js` and this file. From here on no run is stored twice. (If v2.4.0 isn't published yet, its install list below covers both.)
 
-**Then the live check,** as soon as anonymous sign-ins are on (see v2.3, honest limits) and before you tell anybody about the board: `tests/live_check.mjs` should say **12 passed, 0 failed**. Its first lines say how to run it, and how to delete the four rows it leaves on the board. If only "the same run once more" and "eight more runs" fail, the old function is still deployed. If the honest run gets a 502, step 1 is missing.
+**Then the live check,** as soon as anonymous sign-ins are on (see v2.3, honest limits) and before you tell anybody about the board: `tests/live_check.mjs` should say **12 passed, 0 failed**. Its first lines say how to run it, and how to delete the four rows it leaves on the board. If "the same run once more" fails with a 201, the old function is still deployed ("eight more runs" mostly fails along with it). If the honest run gets a 502, step 1 is missing.
 
 **In the wrong order** no run is lost. Function before database: the function answers 502, and the runs wait in the game (the newest 20) until step 1 is done. Game before function: the board works as in v2.4.0.
 
@@ -38,13 +38,14 @@ Three steps, in this order. The board works after each of them, so there is no h
 - **The score check stays in the Edge Function.** Only counting and storing moved into the database, because only there can they be one step. The rules still exist once, in `ScoreRules.js`.
 - **A run that comes again is answered before the limit is looked at,** so it never uses up an attempt.
 - **The attempt that is one too many is not counted itself.** Otherwise a game that keeps asking would never get in again.
+- **It gets a 429 and not the reason, also when the run is a bad one.** The reason would tell a forger what to change next, and then the limit would be no use against trying things out.
 - **What counts as refused:** everything that is turned down once the session has been checked. That is a body that is too large or broken, a board that isn't online, a run that breaks the rules, and a row the database refuses. A missing session, or a database that can't be reached, doesn't count.
 
 ## v2.4.1 — how it was tested
 - `node tests/all.mjs` → **356 of 356** in seven suites (339 in v2.4.0). These suites have no database. They use a stand-in for `submit_score`, and `leaderboard_sql.test.mjs` plays the same calls on both and compares every answer.
-- `tests/supabase_adapter.test.mjs` → **28 of 28**. `tests/leaderboard_sql.test.mjs` → **38 of 38** in PostgreSQL 19.0 (PGlite), with the real function code on the real SQL, and with the upgrade from v2.3's schema, which is the one the live project has.
+- `tests/supabase_adapter.test.mjs` → **29 of 29**. `tests/leaderboard_sql.test.mjs` → **39 of 39** in PostgreSQL 19.0 (PGlite), with the real function code on the real SQL, and with the upgrade from v2.3's schema, which is the one the live project has.
 - The same suites on the code of v2.4.0, to see whether they notice: all eight runs of one instant got in, the run that was sent again was there twice, and forged runs were never told to wait.
-- `tests/live_check.mjs` → **12 of 12** against an imitation of the project on one computer: the real supabase-js, the real function code and the real SQL, over HTTP. With the function of v2.4.0 the repeated run was on the board twice, and all eight runs got in.
+- `tests/live_check.mjs` → **12 of 12** against an imitation of the project on one computer: the real supabase-js, the real function code and the real SQL, over HTTP. With the function of v2.4.0 the repeated run was on the board twice, and all eight runs got in, except once when they happened to arrive one after the other.
 - Every step of going live and both wrong orders, on the same imitation, with the game of v2.4.0 and of v2.4.1.
 - `runtime-test/` → all **90** checks passed in headless Chromium, group by group (`ONLY=…`), N2 at the second try. G10 now also checks the id. Other programs kept the computer busy, and a run of the whole suite had 87 of 90: C12 got only 3 frames a second, and U12 and U7 ran into the bug below.
 

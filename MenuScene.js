@@ -1,122 +1,17 @@
 import Phaser from 'phaser';
 import ThemeManager from './ThemeManager.js';
+import { store } from './SafeStorage.js';
+import MenuShow from './MenuShow.js';
+import { useStandIns } from './StandIns.js';
+import { ensureDancers } from './Uploads.js';
+import Leaderboard from './LeaderboardService.js';
 export default class MenuScene extends Phaser.Scene {
   constructor() {
     super({ key: 'MenuScene' });
   }
   
-  upscaleBuiltInDancers() {
-    // List of all built-in dancer keys
-    const builtInDancers = [
-      'dancer-1', 'dancer-3', 'dancer-8', 'dancer-9', 'dancer-11', 'dancer-12',
-      'dancer-13', 'dancer-14', 'dancer-16', 'dancer-17', 'dancer-18', 'dancer-19',
-      'dancer-20', 'dancer-22', 'dancer-25', 'dancer-29', 'dancer-30', 'dancer-32',
-      'dancer-33', 'dancer-34', 'dancer-35', 'dancer-36', 'dancer-37', 'dancer-38',
-      'dancer-39', 'dancer-40'
-    ];
-    
-    const minHeight = 1000;
-    
-    builtInDancers.forEach(key => {
-      if (!this.textures.exists(key)) return;
-      
-      const texture = this.textures.get(key);
-      const source = texture.getSourceImage();
-      
-      // Check if upscaling is needed
-      if (source.height >= minHeight) return;
-      
-      const scaleFactor = minHeight / source.height;
-      const targetWidth = Math.round(source.width * scaleFactor);
-      const targetHeight = minHeight;
-      
-      console.log(`📏 Upscaling ${key}: ${source.height}px → ${targetHeight}px`);
-      
-      // Create canvas for upscaling
-      const canvas = document.createElement('canvas');
-      canvas.width = targetWidth;
-      canvas.height = targetHeight;
-      const ctx = canvas.getContext('2d');
-      
-      // High-quality upscaling
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
-      
-      // Replace texture with upscaled version
-      this.textures.remove(key);
-      this.textures.addCanvas(key, canvas);
-    });
-  }
   
-  restoreCustomImages() {
-    // Restore custom static images from registry
-    const customImageData = this.registry.get('customImageData') || {};
-    const customDancers = this.registry.get('customDancers') || [];
-    
-    let restoredCount = 0;
-    
-    customDancers.forEach(key => {
-      // Check if this is NOT a GIF (GIFs are handled by restoreGIFAnimations)
-      const customAnims = this.registry.get('customAnimations') || {};
-      const isGif = customAnims[key] && customAnims[key].frameData;
-      
-      if (!isGif && customImageData[key]) {
-        // This is a static image - restore it if texture doesn't exist
-        if (!this.textures.exists(key)) {
-          try {
-            this.textures.addBase64(key, customImageData[key]);
-            restoredCount++;
-          } catch (e) {
-            console.warn(`Failed to restore custom image ${key}:`, e);
-          }
-        }
-      }
-    });
-    
-    if (restoredCount > 0) {
-      console.log(`✓ MenuScene: Restored ${restoredCount} custom images`);
-    }
-  }
   
-  restoreGIFAnimations() {
-    // Recreate GIF animations for this scene based on customAnimations metadata
-    const customAnims = this.registry.get('customAnimations') || {};
-    
-    Object.keys(customAnims).forEach(key => {
-      const animData = customAnims[key];
-      const animKey = `${key}-anim`;
-      
-      // Only create if it doesn't already exist in this scene
-      if (!this.anims.exists(animKey) && animData.frameKeys && animData.frameKeys.length > 0) {
-        // CRITICAL: Recreate frame textures from base64 data if they don't exist
-        if (animData.frameData && animData.frameData.length > 0) {
-          animData.frameData.forEach(frameInfo => {
-            if (!this.textures.exists(frameInfo.key)) {
-              this.textures.addBase64(frameInfo.key, frameInfo.base64);
-            }
-          });
-          console.log(`✓ MenuScene: Recreated ${animData.frameData.length} frame textures for ${key}`);
-        }
-        
-        // Now check if all frame textures exist
-        const allFramesExist = animData.frameKeys.every(fk => this.textures.exists(fk));
-        
-        if (allFramesExist) {
-          this.anims.create({
-            key: animKey,
-            frames: animData.frameKeys.map(fk => ({ key: fk })),
-            frameRate: animData.frameRate || 10,
-            repeat: -1
-          });
-          console.log(`✓ MenuScene: Restored animation ${animKey} with ${animData.frameKeys.length} frames`);
-        } else {
-          console.warn(`⚠️ MenuScene: Cannot restore animation ${animKey} - frame textures still missing`);
-          console.log(`Missing frames for ${key}:`, animData.frameKeys.filter(fk => !this.textures.exists(fk)));
-        }
-      }
-    });
-  }
   
   preload() {
     // Load multiple silhouette variations for dynamic swapping
@@ -158,17 +53,9 @@ export default class MenuScene extends Phaser.Scene {
     this.load.image('dancer-40', 'assets/openart-image_qm4ezqai_1766803187306_raw.png');
     this.load.audio('bgm-menu', 'assets/back-2-back-by-one-wave.mp3');
     this.load.audio('menu-click', 'assets/menu-click-by-leszek_szary-of-freesound_community.mp3');
+    useStandIns(this);
   }
   create() {
-    // Upscale built-in dancer assets if needed
-    this.upscaleBuiltInDancers();
-    
-    // Restore custom images from registry
-    this.restoreCustomImages();
-    
-    // Restore GIF animations for this scene
-    this.restoreGIFAnimations();
-    
     // Seamless Music Logic
     let music = this.sound.get('bgm-menu');
     if (!music) {
@@ -178,69 +65,14 @@ export default class MenuScene extends Phaser.Scene {
         music.play();
         music.volume = 0.5; // Reset volume in case it was faded out previously
     }
-    this.activeDancerImages = []; // Track used images for duplicate prevention
     const { width, height } = this.scale;
-    
-    // Dynamic color-changing background (iPod commercial style)
-    // Block 4: palette comes from the active theme (neonRush.menuColors is the
-    // shipped Hot Pink/Green/Orange/Blue/Magenta set — default look unchanged).
     ThemeManager.init(this.registry);
-    this.colors = ThemeManager.current.menuColors.map(c => ({ ...c }));
-    this.currentColorIndex = 0;
-    
-    // Vibrant gradient background (iPod style with energy)
-    this.bgGraphics = this.add.graphics();
-    this.updateBackground();
-    
-    // Add center glow
-    this.centerGlow = this.add.rectangle(width / 2, height / 2, width * 0.8, height * 0.8, 0xff0066, 0.3);
-    this.centerGlow.setBlendMode(Phaser.BlendModes.ADD);
-    
-    // Add animated color pulses
-    this.colorPulse = this.add.rectangle(width / 2, height / 2, width, height, 0xff0066, 0.15);
-    this.tweens.add({
-      targets: this.colorPulse,
-      alpha: { from: 0.1, to: 0.25 },
-      duration: 2000,
-      yoyo: true,
-      repeat: -1,
-      ease: 'Sine.easeInOut'
-    });
-    
-    // Pulse the center glow too
-    this.tweens.add({
-      targets: this.centerGlow,
-      alpha: { from: 0.2, to: 0.4 },
-      scale: { from: 0.95, to: 1.05 },
-      duration: 2500,
-      yoyo: true,
-      repeat: -1,
-      ease: 'Sine.easeInOut'
-    });
-    
-    // Change background color every 1.5 seconds (faster!)
-    this.time.addEvent({
-      delay: 1500,
-      callback: () => this.changeBackgroundColor(),
-      loop: true
-    });
-    
-    // Add radial gradient overlay
-    this.createRadialGradient();
-    
-    // Add rotating light beams
-    this.createLightBeams();
-    
-    // Add pulsing vignette
-    this.createVignette();
-    
-    // Add floating particle effects
-    this.createParticleEffects();
-    
-    // Add animated screen border glow
-    this.createScreenBorderGlow();
-    // Create dancing silhouettes (iPod commercial style with real images)
-    this.createDancingSilhouettes();
+    this.colors = ThemeManager.menuPalette();
+    // the sky, the lights and the dancers, on the beat of the menu song
+    this.show = new MenuShow(this, { dancers: true });
+    // your own pictures and GIFs join in as soon as they are ready
+    ensureDancers(this.game);
+
     // Big bold title - SHUFFLE RUSH
     const titleStyle = {
       fontSize: '120px',
@@ -253,12 +85,13 @@ export default class MenuScene extends Phaser.Scene {
     this.title.setOrigin(0.5);
     this.title.setAlign('center');
     this.title.setLineSpacing(10);
+    this.title.setPadding(24, 24, 24, 24).setShadow(0, 7, 'rgba(0,0,0,0.35)', 16, false, true);
     this.title.setInteractive({ useHandCursor: true });
     
     // Title hover effect
     this.title.on('pointerover', () => {
         this.tweens.add({ targets: this.title, scale: 1.15, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     this.title.on('pointerout', () => {
         this.tweens.add({ targets: this.title, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -283,13 +116,13 @@ export default class MenuScene extends Phaser.Scene {
     
     this.tagline = this.add.text(width / 2, height * 0.45, 'Dodge to the Beat. Rush the Rhythm.', taglineStyle);
     this.tagline.setOrigin(0.5);
-    this.tagline.setAlpha(0.95);
+    this.tagline.setPadding(10, 8, 10, 8).setShadow(0, 2, 'rgba(0,0,0,0.45)', 6, false, true);
     
     // Interactive hover pop for Tagline
     this.tagline.setInteractive();
     this.tagline.on('pointerover', () => {
         this.tweens.add({ targets: this.tagline, scale: 1.15, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     this.tagline.on('pointerout', () => {
         this.tweens.add({ targets: this.tagline, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -297,7 +130,7 @@ export default class MenuScene extends Phaser.Scene {
     // Add smooth 3D levitation to tagline
     this.tweens.add({
       targets: this.tagline,
-      y: this.tagline.y - 8,
+      y: this.tagline.y - 5,
       duration: 3500,
       yoyo: true,
       repeat: -1,
@@ -314,10 +147,10 @@ export default class MenuScene extends Phaser.Scene {
       delay: 500
     });
     // Glossy white button with pink text (iPod style)
-    const buttonBg = this.add.ellipse(width / 2, height * 0.65, 280, 75, 0xffffff);
+    const buttonBg = this.add.ellipse(width / 2, height * 0.65, 280, 75, 0xffffff).setSmoothness(96);
     buttonBg.setInteractive({ useHandCursor: true });
     // Glossy highlight on button
-    const buttonHighlight = this.add.ellipse(width / 2, height * 0.65 - 8, 240, 30, 0xffffff, 0.4);
+    const buttonHighlight = this.add.ellipse(width / 2, height * 0.65 - 8, 240, 30, 0xffffff, 0.4).setSmoothness(96);
     const buttonText = this.add.text(width / 2, height * 0.65, 'START', {
       fontSize: '42px',
       fontFamily: 'Impact, sans-serif',
@@ -334,7 +167,7 @@ export default class MenuScene extends Phaser.Scene {
         duration: 150,
         ease: 'Back.easeOut'
       });
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     buttonBg.on('pointerout', () => {
       this.tweens.add({
@@ -344,7 +177,7 @@ export default class MenuScene extends Phaser.Scene {
       });
     });
     buttonBg.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
       this.cameras.main.fadeOut(400, 255, 0, 102); // Fade to pink
       
       // Fade out music when starting game
@@ -393,7 +226,7 @@ export default class MenuScene extends Phaser.Scene {
     });
     
     creditsButton.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
       this.cameras.main.fadeOut(400, 255, 0, 102);
       this.time.delayedCall(400, () => {
         this.scene.start('CreditsScene');
@@ -402,8 +235,8 @@ export default class MenuScene extends Phaser.Scene {
     
     // Instructions at bottom
     // Stats display
-    const highScore = parseInt(localStorage.getItem('shuffleRushHighScore') || '0');
-    const totalEnemies = parseInt(localStorage.getItem('shuffleRushTotalEnemies') || '0');
+    const highScore = store.int('shuffleRushHighScore');
+    const totalEnemies = store.int('shuffleRushTotalEnemies');
     
     const statsStyle = {
       fontSize: '24px',
@@ -439,7 +272,7 @@ export default class MenuScene extends Phaser.Scene {
     this.statsText.on('pointerover', () => {
         if (this.statsPulse) this.statsPulse.pause();
         this.tweens.add({ targets: this.statsText, scale: 1.2, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     this.statsText.on('pointerout', () => {
         this.tweens.add({ 
@@ -471,13 +304,15 @@ export default class MenuScene extends Phaser.Scene {
     this.instructions.setInteractive();
     this.instructions.on('pointerover', () => {
         this.tweens.add({ targets: this.instructions, scale: 1.15, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     this.instructions.on('pointerout', () => {
         this.tweens.add({ targets: this.instructions, scale: 1, duration: 150, ease: 'Back.easeOut' });
     });
     // DANCER LAB Button (Bottom Left) - Redesigned Hexagon
-    this.createHexButton(150, height - 70, 'DANCER\nLAB', 0x00ffff, () => {
+    // Positions are where v1 VISIBLY drew these hexes (its polygon maths rendered them
+    // 60×70 px up-left of the nominal point — see createHexButton). Layout unchanged.
+    this.createHexButton(90, height - 140, 'DANCER\nLAB', 0x00ffff, () => {
       this.cameras.main.fadeOut(400, 0, 255, 255);
       this.time.delayedCall(400, () => {
         this.scene.start('ImageUploadScene');
@@ -485,7 +320,7 @@ export default class MenuScene extends Phaser.Scene {
     });
     
     // SETTINGS Button (next to Dancer Lab) — v2
-    this.createHexButton(300, height - 70, 'SET\nTINGS', 0xb967ff, () => {
+    this.createHexButton(240, height - 140, 'SETTINGS', 0xb967ff, () => {
       this.cameras.main.fadeOut(400, 185, 103, 255);
       this.time.delayedCall(400, () => {
         this.scene.start('SettingsScene');
@@ -506,11 +341,16 @@ export default class MenuScene extends Phaser.Scene {
     // Hexagon dimensions
     const hexRadius = 70;
     const hexPoints = [];
+    // v2.1 fix: Phaser Polygon points are relative to the shape's TOP-LEFT, not its centre.
+    // v1 passed centred points, so every hex rendered 60×70 px up-left of (x, y) while its
+    // bounds/label/hit-area maths assumed (x, y). Points now span 0..width/0..height, so the
+    // hexagon is drawn centred on (x, y) and the same points serve as the hit area.
+    const hexHalfW = Math.cos(Math.PI / 6) * hexRadius;   // 60.62
     for (let i = 0; i < 6; i++) {
       const angle = (Math.PI / 3) * i - Math.PI / 2;
       hexPoints.push({
-        x: Math.cos(angle) * hexRadius,
-        y: Math.sin(angle) * hexRadius
+        x: Math.cos(angle) * hexRadius + hexHalfW,
+        y: Math.sin(angle) * hexRadius + hexRadius
       });
     }
     
@@ -532,6 +372,7 @@ export default class MenuScene extends Phaser.Scene {
     const bg = this.add.polygon(x, y, hexPoints, 0x000000, 0.8);
     bg.setStrokeStyle(4, color, 1);
     bg.setDepth(10);
+    // Hit area = the same top-left-relative points (Phaser tests hit areas in local space).
     bg.setInteractive(new Phaser.Geom.Polygon(hexPoints), Phaser.Geom.Polygon.Contains);
     bg.input.cursor = 'pointer';
     
@@ -539,11 +380,9 @@ export default class MenuScene extends Phaser.Scene {
     accent.setScale(0.85);
     accent.setDepth(10);
     
-    // Offset for Dancer Lab specifically
-    const offsetX = (label === 'DANCER\nLAB') ? -55 : 0;
-    const offsetY = (label === 'DANCER\nLAB') ? -70 : 0;
-    
-    const text = this.add.text(x + offsetX, y + offsetY, label, {
+    // (v1 offset the DANCER LAB label by -55/-70 to chase the mis-rendered hex; with the
+    // polygon now drawn at (x, y) every label is simply centred on its hexagon.)
+    const text = this.add.text(x, y, label, {
       fontSize: (label === 'DANCER\nLAB') ? '28px' : '20px',
       fontFamily: 'Impact, sans-serif',
       color: '#' + color.toString(16).padStart(6, '0'),
@@ -560,7 +399,7 @@ export default class MenuScene extends Phaser.Scene {
       bg.setFillStyle(color, 0.3);
       bg.setStrokeStyle(5, 0xffffff, 1);
       text.setColor('#ffffff');
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     
     bg.on('pointerout', () => {
@@ -572,7 +411,7 @@ export default class MenuScene extends Phaser.Scene {
     });
     
     bg.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
       callback();
     });
   }
@@ -608,8 +447,7 @@ export default class MenuScene extends Phaser.Scene {
     const accent = this.add.rectangle(x, y, width - 10, height - 10, color, 0.15);
     accent.setDepth(10);
     
-    // Text positioned more to the left and up
-    const text = this.add.text(x + 5, y - 5, 'LEADERBOARD', {
+    const text = this.add.text(x, y, 'LEADERBOARD', {
       fontSize: '20px',
       fontFamily: 'Impact, sans-serif',
       color: '#ff00ff',
@@ -626,7 +464,7 @@ export default class MenuScene extends Phaser.Scene {
       bg.setFillStyle(color, 0.3);
       bg.setStrokeStyle(5, 0xffffff, 1);
       text.setColor('#ffffff');
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     
     bg.on('pointerout', () => {
@@ -638,7 +476,7 @@ export default class MenuScene extends Phaser.Scene {
     });
     
     bg.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
       this.showLeaderboard();
     });
   }
@@ -664,7 +502,7 @@ export default class MenuScene extends Phaser.Scene {
     
     title.on('pointerover', () => {
         this.tweens.add({ targets: title, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.3 });
+        this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     title.on('pointerout', () => {
         this.tweens.add({ targets: title, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -687,7 +525,12 @@ export default class MenuScene extends Phaser.Scene {
 
     const refreshList = () => {
         listContainer.removeAll(true);
-        const leaderboard = JSON.parse(localStorage.getItem('shuffleRushLeaderboard') || '[]');
+        const saved = store.json('shuffleRushLeaderboard', []), known = new Set(saved.map(e => `${e && e.name}|${e && e.score}`));
+        // the runs of this device: the old list, and what Settings shows (they can differ)
+        const leaderboard = [...saved, ...recent.filter(e => !known.has(`${e.name}|${e.score}`))]
+            .filter(e => e && Number.isFinite(Number(e.score)))
+            .map(e => ({ ...e, name: String(e.name || 'PLAYER'), score: Number(e.score) }))
+            .sort((x, y) => y.score - x.score).slice(0, 20);
         
         if (leaderboard.length === 0) {
             const noData = this.add.text(width/2, height/2, 'NO RECORDS YET', {
@@ -709,7 +552,9 @@ export default class MenuScene extends Phaser.Scene {
         }
     };
 
-    let totalListHeight = refreshList();
+    let recent = [], totalListHeight = 0, cleared = false;     // cleared: CLEAR was tapped before the list had been read
+    totalListHeight = refreshList();
+    Leaderboard.top10('endless').then(rows => { if (!container.scene || !rows.length || cleared) return; recent = rows; totalListHeight = refreshList(); }).catch(() => {});
     
     // Scrolling Logic
     let isDragging = false;
@@ -763,11 +608,11 @@ export default class MenuScene extends Phaser.Scene {
     
     closeBtn.on('pointerover', () => {
         closeBtn.setScale(1.1);
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     closeBtn.on('pointerout', () => closeBtn.setScale(1));
     closeBtn.on('pointerdown', () => {
-        this.sound.play('menu-click', { volume: 0.3 });
+        this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
         // Clean up all listeners
         this.input.off('wheel', onWheel);
         this.input.off('pointermove', onPointerMove);
@@ -786,11 +631,11 @@ export default class MenuScene extends Phaser.Scene {
 
     clearBtn.on('pointerover', () => {
         clearBtn.setScale(1.1);
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     clearBtn.on('pointerout', () => clearBtn.setScale(1));
     clearBtn.on('pointerdown', () => {
-        this.sound.play('menu-click', { volume: 0.3 });
+        this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
         
         if (!confirmClear) {
             confirmClear = true;
@@ -808,7 +653,8 @@ export default class MenuScene extends Phaser.Scene {
             });
         } else {
             // Actually clear
-            localStorage.removeItem('shuffleRushLeaderboard');
+            store.remove('shuffleRushLeaderboard'); recent = []; cleared = true;
+            Leaderboard.clearLocal('endless');
             totalListHeight = refreshList();
             listContainer.y = 0;
             confirmClear = false;
@@ -830,648 +676,14 @@ export default class MenuScene extends Phaser.Scene {
     container.add([closeBtn, clearBtn]);
   }
   
-  updateBackground() {
-    const { width, height } = this.scale;
-    const currentColor = this.colors[this.currentColorIndex];
-    
-    this.bgGraphics.clear();
-    this.bgGraphics.fillGradientStyle(
-      currentColor.main, currentColor.main,
-      currentColor.dark, currentColor.dark,
-      1, 1, 1, 1
-    );
-    this.bgGraphics.fillRect(0, 0, width, height);
-  }
   
-  changeBackgroundColor() {
-    this.currentColorIndex = (this.currentColorIndex + 1) % this.colors.length;
-    const newColor = this.colors[this.currentColorIndex];
-    
-    // Smooth color transition on overlay elements
-    this.tweens.add({
-      targets: this.centerGlow,
-      fillColor: { from: this.centerGlow.fillColor, to: newColor.main },
-      duration: 1000,
-      ease: 'Sine.easeInOut'
-    });
-    
-    this.tweens.add({
-      targets: this.colorPulse,
-      fillColor: { from: this.colorPulse.fillColor, to: newColor.main },
-      duration: 1000,
-      ease: 'Sine.easeInOut'
-    });
-    
-    // Update background
-    this.updateBackground();
-  }
   
-  createParticleEffects() {
-    const { width, height } = this.scale;
-    
-    // Create MORE star/sparkle particles (increased from 20 to 40)
-    for (let i = 0; i < 40; i++) {
-      const particle = this.add.circle(
-        Phaser.Math.Between(0, width),
-        Phaser.Math.Between(0, height),
-        Phaser.Math.Between(2, 6),
-        0xffffff,
-        Phaser.Math.FloatBetween(0.4, 0.9)
-      );
-      particle.setBlendMode(Phaser.BlendModes.ADD);
-      
-      // Twinkle animation
-      this.tweens.add({
-        targets: particle,
-        alpha: { from: 0.3, to: 1 },
-        scale: { from: 0.5, to: 1.4 },
-        duration: Phaser.Math.Between(800, 1800),
-        yoyo: true,
-        repeat: -1,
-        delay: Phaser.Math.Between(0, 1000)
-      });
-      
-      // More pronounced floating motion
-      this.tweens.add({
-        targets: particle,
-        y: particle.y + Phaser.Math.Between(-80, 80),
-        x: particle.x + Phaser.Math.Between(-50, 50),
-        duration: Phaser.Math.Between(2500, 4500),
-        yoyo: true,
-        repeat: -1,
-        ease: 'Sine.easeInOut'
-      });
-    }
-    
-    // Add rotating beat circle effects
-    for (let i = 0; i < 8; i++) {
-      const beatCircle = this.add.image(
-        Phaser.Math.Between(50, width - 50),
-        Phaser.Math.Between(50, height - 50),
-        'beat-circle'
-      );
-      beatCircle.setScale(Phaser.Math.FloatBetween(0.03, 0.06));
-      beatCircle.setAlpha(Phaser.Math.FloatBetween(0.15, 0.35));
-      beatCircle.setTint(Phaser.Math.Between(0, 1) ? 0xff0066 : 0x00ffff);
-      beatCircle.setBlendMode(Phaser.BlendModes.ADD);
-      
-      // Rotation
-      this.tweens.add({
-        targets: beatCircle,
-        rotation: Math.PI * 2,
-        duration: Phaser.Math.Between(8000, 15000),
-        repeat: -1,
-        ease: 'Linear'
-      });
-      
-      // Floating
-      this.tweens.add({
-        targets: beatCircle,
-        y: beatCircle.y + Phaser.Math.Between(-100, 100),
-        x: beatCircle.x + Phaser.Math.Between(-60, 60),
-        duration: Phaser.Math.Between(4000, 7000),
-        yoyo: true,
-        repeat: -1,
-        ease: 'Sine.easeInOut'
-      });
-      
-      // Pulse
-      this.tweens.add({
-        targets: beatCircle,
-        scale: beatCircle.scaleX * 1.3,
-        alpha: { from: beatCircle.alpha, to: beatCircle.alpha * 0.5 },
-        duration: Phaser.Math.Between(2000, 3500),
-        yoyo: true,
-        repeat: -1
-      });
-    }
-    
-    // Add MORE shooting star particles
-    for (let i = 0; i < 15; i++) {
-      this.time.delayedCall(Phaser.Math.Between(0, 5000), () => {
-        this.createShootingStar();
-      });
-    }
-  }
   
-  createShootingStar() {
-    const { width, height } = this.scale;
-    const startX = Phaser.Math.Between(-100, width + 100);
-    const startY = Phaser.Math.Between(-50, height / 2);
-    
-    const star = this.add.circle(startX, startY, 4, 0xffffff);
-    star.setBlendMode(Phaser.BlendModes.ADD);
-    
-    // Trail effect
-    const trail = this.add.graphics();
-    trail.lineStyle(3, 0xffffff, 0.6);
-    trail.setBlendMode(Phaser.BlendModes.ADD);
-    
-    this.tweens.add({
-      targets: star,
-      x: startX + Phaser.Math.Between(-400, 400),
-      y: startY + Phaser.Math.Between(300, 600),
-      alpha: 0,
-      duration: Phaser.Math.Between(1000, 2000),
-      ease: 'Cubic.easeIn',
-      onUpdate: () => {
-        trail.clear();
-        trail.lineStyle(3, 0xffffff, star.alpha * 0.6);
-        trail.lineBetween(startX, startY, star.x, star.y);
-      },
-      onComplete: () => {
-        star.destroy();
-        trail.destroy();
-        // Create another one
-        this.time.delayedCall(Phaser.Math.Between(2000, 6000), () => {
-          this.createShootingStar();
-        });
-      }
-    });
-  }
   
-  createRadialGradient() {
-    const { width, height } = this.scale;
-    const radialGlow = this.add.graphics();
-    radialGlow.setDepth(-2);
-    
-    // Create multiple radial circles
-    for (let i = 3; i > 0; i--) {
-      radialGlow.fillStyle(0xffffff, 0.03 * i);
-      radialGlow.fillCircle(width / 2, height / 2, (width * 0.8) * i / 3);
-    }
-    
-    this.tweens.add({
-      targets: radialGlow,
-      alpha: { from: 0.5, to: 1 },
-      duration: 3000,
-      yoyo: true,
-      repeat: -1,
-      ease: 'Sine.easeInOut'
-    });
-  }
   
-  createLightBeams() {
-    const { width, height } = this.scale;
-    
-    for (let i = 0; i < 8; i++) {
-      const beam = this.add.graphics();
-      beam.setDepth(-1);
-      
-      const angle = (Math.PI * 2 / 8) * i;
-      const length = Math.max(width, height);
-      
-      beam.fillStyle(0xffffff, 0.06);
-      beam.beginPath();
-      beam.moveTo(width / 2, height / 2);
-      beam.lineTo(
-        width / 2 + Math.cos(angle) * length,
-        height / 2 + Math.sin(angle) * length
-      );
-      beam.lineTo(
-        width / 2 + Math.cos(angle + 0.3) * length,
-        height / 2 + Math.sin(angle + 0.3) * length
-      );
-      beam.closePath();
-      beam.fillPath();
-      beam.setBlendMode(Phaser.BlendModes.ADD);
-      
-      // Rotate beams
-      this.tweens.add({
-        targets: beam,
-        angle: 360,
-        duration: 30000 + (i * 2000),
-        repeat: -1,
-        ease: 'Linear'
-      });
-      
-      // Pulse alpha
-      this.tweens.add({
-        targets: beam,
-        alpha: { from: 0.3, to: 0.7 },
-        duration: 2000 + (i * 300),
-        yoyo: true,
-        repeat: -1,
-        ease: 'Sine.easeInOut'
-      });
-    }
-  }
   
-  createVignette() {
-    const { width, height } = this.scale;
-    const vignette = this.add.graphics();
-    vignette.setDepth(999);
-    
-    // Edge darkening gradient
-    vignette.fillGradientStyle(0x000000, 0x000000, 0x000000, 0x000000, 0.4, 0, 0, 0.4);
-    vignette.fillRect(0, 0, width, height);
-    
-    this.tweens.add({
-      targets: vignette,
-      alpha: { from: 0.6, to: 0.8 },
-      duration: 2500,
-      yoyo: true,
-      repeat: -1,
-      ease: 'Sine.easeInOut'
-    });
-  }
   
-  createScreenBorderGlow() {
-    const { width, height } = this.scale;
-    
-    // Top glow
-    const topGlow = this.add.rectangle(width / 2, 0, width, 8, 0xffffff, 0.4);
-    topGlow.setBlendMode(Phaser.BlendModes.ADD);
-    
-    // Bottom glow
-    const bottomGlow = this.add.rectangle(width / 2, height, width, 8, 0xffffff, 0.4);
-    bottomGlow.setBlendMode(Phaser.BlendModes.ADD);
-    
-    // Left glow
-    const leftGlow = this.add.rectangle(0, height / 2, 8, height, 0xffffff, 0.4);
-    leftGlow.setBlendMode(Phaser.BlendModes.ADD);
-    
-    // Right glow
-    const rightGlow = this.add.rectangle(width, height / 2, 8, height, 0xffffff, 0.4);
-    rightGlow.setBlendMode(Phaser.BlendModes.ADD);
-    
-    [topGlow, bottomGlow, leftGlow, rightGlow].forEach((glow, i) => {
-      this.tweens.add({
-        targets: glow,
-        alpha: { from: 0.2, to: 0.6 },
-        scaleY: glow.scaleY * 1.5,
-        scaleX: glow.scaleX * 1.5,
-        duration: 1500 + (i * 200),
-        yoyo: true,
-        repeat: -1,
-        ease: 'Sine.easeInOut'
-      });
-    });
-  }
-  createDancingSilhouettes() {
-    const { width, height } = this.scale;
-    
-    // Create 5 dancing silhouettes using real images (authentic iPod style)
-    const positions = [
-      { x: width * 0.15, y: height * 0.65, scale: 0.18, flip: false },
-      { x: width * 0.30, y: height * 0.62, scale: 0.16, flip: true },
-      { x: width * 0.50, y: height * 0.58, scale: 0.20, flip: false },
-      { x: width * 0.70, y: height * 0.64, scale: 0.17, flip: true },
-      { x: width * 0.85, y: height * 0.60, scale: 0.19, flip: false }
-    ];
-    this.dancers = [];
-    positions.forEach((pos, i) => {
-      // Assign initial unique images
-      const initialImageKey = this.getUniqueDancerImage();
-      
-      // Skip if no dancers available
-      if (initialImageKey === null) return;
-      
-      const dancer = this.createSilhouetteDancer(pos.x, pos.y, pos.scale, pos.flip, initialImageKey, i);
-      
-      // Only add if dancer was created successfully
-      if (dancer !== null) {
-        this.dancers.push(dancer);
-      }
-    });
-  }
-  getUniqueDancerImage() {
-    // Full roster of dancers
-    const allDancers = [];
-    
-    // Check if built-in assets are enabled
-    const builtInEnabled = this.registry.get('builtInAssetsEnabled');
-    const shouldUseBuiltIn = builtInEnabled !== false; // Default to true if not set
-    
-    if (shouldUseBuiltIn) {
-        const excluded = [2, 4, 5, 6, 7, 10, 15, 21, 23, 24, 26, 27, 28, 31];
-        for (let i = 1; i <= 40; i++) {
-            if (!excluded.includes(i)) allDancers.push(`dancer-${i}`);
-        }
-    }
-    
-    // Add custom dancers from Dancer Lab
-    const customDancers = this.registry.get('customDancers') || [];
-    const allDancersWithCustom = [...allDancers, ...customDancers];
-    
-    // If no dancers available at all, return null
-    if (allDancersWithCustom.length === 0) {
-      console.warn('⚠️ No dancers available (built-in disabled and no custom dancers)');
-      return null;
-    }
-    
-    // Filter out currently active images
-    const available = allDancersWithCustom.filter(key => !this.activeDancerImages.includes(key));
-    
-    // Pick random or fallback
-    const key = available.length > 0 
-      ? Phaser.Utils.Array.GetRandom(available)
-      : Phaser.Utils.Array.GetRandom(allDancersWithCustom);
-      
-    this.activeDancerImages.push(key);
-    return key;
-  }
-  createSilhouetteDancer(x, y, scale, flip, initialImageKey, index) {
-    const allDancers = [];
-    
-    // Check if built-in assets are enabled
-    const builtInEnabled = this.registry.get('builtInAssetsEnabled');
-    const shouldUseBuiltIn = builtInEnabled !== false; // Default to true if not set
-    
-    if (shouldUseBuiltIn) {
-        const excluded = [2, 4, 5, 6, 7, 10, 15, 21, 23, 24, 26, 27, 28, 31];
-        for (let i = 1; i <= 40; i++) {
-            if (!excluded.includes(i)) allDancers.push(`dancer-${i}`);
-        }
-    }
-    let currentImageKey = initialImageKey;
-    
-    // Map of scale adjustments to normalize sizes
-    const scaleMultipliers = {
-      'dancer-1': 0.6, 'dancer-3': 0.65,
-      'dancer-6': 0.58, 'dancer-7': 0.62, 'dancer-8': 0.68, 'dancer-9': 0.52,
-      'dancer-11': 0.6, 'dancer-12': 0.6, 'dancer-13': 0.6, 'dancer-14': 0.6, 'dancer-15': 0.6,
-      'dancer-16': 0.6, 'dancer-17': 0.6, 'dancer-18': 0.6, 'dancer-19': 0.6, 'dancer-20': 0.6,
-      'dancer-22': 0.6, 'dancer-24': 0.6, 'dancer-25': 0.6,
-      'dancer-26': 0.6, 'dancer-27': 0.6, 'dancer-29': 0.6, 'dancer-30': 0.6,
-      'dancer-32': 0.6, 'dancer-33': 0.6, 'dancer-34': 0.6, 'dancer-35': 0.6,
-      'dancer-36': 0.6, 'dancer-37': 0.6,
-      'dancer-38': 0.6, 'dancer-39': 0.6, 'dancer-40': 0.6
-    };
-    const getMultiplier = (key) => scaleMultipliers[key] || 0.6;
-    
-    // Initial Setup
-    const dancerImage = currentImageKey;
-    
-    // Validate texture exists before creating sprite
-    if (!this.textures.exists(dancerImage)) {
-      console.warn(`⚠️ Texture ${dancerImage} doesn't exist, skipping dancer creation`);
-      return null; // Return null if texture missing
-    }
-    
-    const initialMultiplier = getMultiplier(dancerImage);
-    const dancer = this.add.sprite(x, y, dancerImage);
-    
-    // Check for GIF animation
-    const customAnims = this.registry.get('customAnimations') || {};
-    console.log(`🎭 MenuScene checking animation for: ${dancerImage}`);
-    if (customAnims[dancerImage]) {
-        const animKey = `${dancerImage}-anim`;
-        
-        // Safety check: only play if animation exists AND has valid frames
-        const animation = this.anims.get(animKey);
-        if (animation && animation.frames && animation.frames.length > 0) {
-            try {
-                dancer.play(animKey);
-                console.log(`✓ MenuScene dancer playing animation: ${animKey}`);
-            } catch (e) {
-                console.warn(`⚠️ Error playing animation ${animKey}:`, e);
-            }
-        } else {
-            console.warn(`⚠️ Animation ${animKey} not ready or invalid in MenuScene!`);
-        }
-    }
-    
-    // Determine base scales (Flip handled by negative X scale for consistency with Pulse)
-    // Note: We avoid setFlipX here to rely purely on scale tweening logic
-    const baseScaleX = scale * initialMultiplier * (flip ? -1 : 1);
-    const baseScaleY = scale * initialMultiplier;
-    
-    dancer.setScale(baseScaleX, baseScaleY);
-    
-    // Check if this is a custom uploaded dancer
-    const customDancers = this.registry.get('customDancers') || [];
-    const isCustomDancer = customDancers.includes(dancerImage);
-    
-    if (isCustomDancer) {
-      // Custom dancers show with their original colors (no tint)
-      dancer.setTint(0xffffff);
-    } else {
-      // Built-in dancers are black silhouettes
-      dancer.setTint(0x000000);
-    }
-    dancer.setDepth(0);
-    
-    // Add colorful glow behind silhouette
-    const glow = this.add.sprite(x, y, dancerImage);
-    glow.setScale(scale * 1.15 * initialMultiplier * (flip ? -1 : 1), scale * 1.15 * initialMultiplier);
-    
-    if (customAnims[dancerImage]) {
-        const animKey = `${dancerImage}-anim`;
-        const animation = this.anims.get(animKey);
-        if (animation && animation.frames && animation.frames.length > 0) {
-            glow.play(animKey);
-        }
-    }
-    
-    glow.setTint(0xffffff);
-    glow.setAlpha(0.4);
-    glow.setBlendMode(Phaser.BlendModes.ADD);
-    glow.setDepth(-1);
-    const baseDelay = index * 180;
-    // Pulse Helper Function
-    const startPulse = (target, bX, bY) => {
-        if (target.scaleTween) target.scaleTween.stop();
-        target.scaleTween = this.tweens.add({
-          targets: target,
-          scaleX: bX * 1.05,
-          scaleY: bY * 1.05,
-          duration: 700 + index * 60,
-          yoyo: true,
-          repeat: -1,
-          ease: 'Sine.easeInOut'
-        });
-    };
-    // Initial Pulse
-    dancer.scaleTween = this.tweens.add({
-        targets: dancer,
-        scaleX: baseScaleX * 1.05,
-        scaleY: baseScaleY * 1.05,
-        duration: 700 + index * 60,
-        yoyo: true,
-        repeat: -1,
-        delay: baseDelay + 100,
-        ease: 'Sine.easeInOut'
-    });
-    // Swap Timer
-    this.time.addEvent({
-      delay: 2000 + index * 300,
-      callback: () => {
-        // Remove old image from active list
-        const oldIndex = this.activeDancerImages.indexOf(currentImageKey);
-        if (oldIndex > -1) this.activeDancerImages.splice(oldIndex, 1);
-        // Get new unique image
-        const newImage = this.getUniqueDancerImage();
-        currentImageKey = newImage;
-        
-        const multiplier = getMultiplier(newImage);
-        
-        dancer.setTexture(newImage);
-        glow.setTexture(newImage);
-        
-        // Check for GIF animation on the new image
-        const animsRegistry = this.registry.get('customAnimations') || {};
-        if (animsRegistry[newImage]) {
-            const animKey = `${newImage}-anim`;
-            const animation = this.anims.get(animKey);
-            if (animation && animation.frames && animation.frames.length > 0) {
-                dancer.play(animKey);
-                glow.play(animKey);
-            }
-        } else {
-            if (dancer.anims) dancer.anims.stop();
-            if (glow.anims) glow.anims.stop();
-        }
-        
-        // Apply correct tint for custom vs built-in dancers
-        const customDancersCheck = this.registry.get('customDancers') || [];
-        if (customDancersCheck.includes(newImage)) {
-          dancer.setTint(0xffffff);
-        } else {
-          dancer.setTint(0x000000);
-        }
-        
-        // Calculate new base scales
-        const newBaseScaleX = scale * multiplier * (flip ? -1 : 1);
-        const newBaseScaleY = scale * multiplier;
-        
-        dancer.setScale(newBaseScaleX, newBaseScaleY);
-        glow.setScale(scale * 1.15 * multiplier * (flip ? -1 : 1), scale * 1.15 * multiplier);
-        
-        // Restart pulse with new dimensions
-        startPulse(dancer, newBaseScaleX, newBaseScaleY);
-      },
-      loop: true
-    });
-    
-    // Dynamic dancing motion (Sway)
-    this.tweens.add({
-      targets: [dancer, glow],
-      rotation: { from: -0.15, to: 0.15 },
-      duration: 800 + index * 80,
-      yoyo: true,
-      repeat: -1,
-      delay: baseDelay,
-      ease: 'Sine.easeInOut'
-    });
-    
-    // Energetic bounce
-    this.tweens.add({
-      targets: [dancer, glow],
-      y: y - 30,
-      duration: 600 + index * 50,
-      yoyo: true,
-      repeat: -1,
-      delay: baseDelay,
-      ease: 'Cubic.easeOut'
-    });
-    
-    // Glow pulse
-    this.tweens.add({
-      targets: glow,
-      alpha: { from: 0.3, to: 0.6 },
-      duration: 500 + index * 40,
-      yoyo: true,
-      repeat: -1,
-      delay: baseDelay + 200,
-      ease: 'Sine.easeInOut'
-    });
-    
-    // Random Special Effects (Spins, Jumps, Turns)
-    const triggerSpecialEffect = () => {
-        if (!dancer.scene) return; // Safety check
-        
-        const type = Phaser.Math.Between(0, 3);
-        
-        if (type === 0) {
-            // SPIN (2D Cartwheel style)
-            // This interrupts the sway tween, so we recreate it after
-            this.tweens.add({
-                targets: [dancer, glow],
-                rotation: dancer.rotation + Math.PI * 2,
-                duration: 700,
-                ease: 'Back.easeOut',
-                onComplete: () => {
-                    // Resume sway
-                    this.tweens.add({
-                      targets: [dancer, glow],
-                      rotation: { from: -0.15, to: 0.15 },
-                      duration: 800 + index * 80,
-                      yoyo: true,
-                      repeat: -1,
-                      ease: 'Sine.easeInOut'
-                    });
-                }
-            });
-        } else if (type === 1) {
-            // JUMP (High bounce)
-            // Interrupts the normal bounce
-            this.tweens.add({
-                targets: [dancer, glow],
-                y: y - 100,
-                duration: 500,
-                yoyo: true,
-                ease: 'Cubic.easeOut',
-                onComplete: () => {
-                    // Resume normal bounce
-                    this.tweens.add({
-                      targets: [dancer, glow],
-                      y: y - 30,
-                      duration: 600 + index * 50,
-                      yoyo: true,
-                      repeat: -1,
-                      delay: baseDelay,
-                      ease: 'Cubic.easeOut'
-                    });
-                }
-            });
-        } else if (type === 2) {
-            // DOUBLE SPIN (Rapid energy release)
-            this.tweens.add({
-                targets: [dancer, glow],
-                rotation: dancer.rotation - Math.PI * 4,
-                duration: 1000,
-                ease: 'Cubic.easeInOut',
-                onComplete: () => {
-                    // Resume sway
-                    this.tweens.add({
-                      targets: [dancer, glow],
-                      rotation: { from: -0.15, to: 0.15 },
-                      duration: 800 + index * 80,
-                      yoyo: true,
-                      repeat: -1,
-                      ease: 'Sine.easeInOut'
-                    });
-                }
-            });
-        } else {
-            // 3D PIROUETTE (Turn around Y axis)
-            // Need to pause the scale pulse tween to avoid conflict
-            if (dancer.scaleTween) dancer.scaleTween.pause();
-            
-            const currentSX = dancer.scaleX;
-            this.tweens.add({
-                targets: [dancer, glow],
-                scaleX: -currentSX, // Flip horizontally (simulate turning back)
-                duration: 600,
-                yoyo: true,
-                ease: 'Sine.easeInOut',
-                onComplete: () => {
-                    if (dancer.scaleTween) dancer.scaleTween.resume();
-                }
-            });
-        }
-        
-        // Schedule next random move (LESS OFTEN now)
-        this.time.delayedCall(Phaser.Math.Between(10000, 25000), triggerSpecialEffect);
-    };
-    // Start random effects loop with offset
-    this.time.delayedCall(Phaser.Math.Between(5000, 15000), triggerSpecialEffect);
-    return { dancer, glow };
-  }
-  update() {
-    // Dancers are animated via tweens
-  }
+  update(time, delta) { this.show?.update(delta); }
 
   createDonateButton(x, y) {
     const color = 0xffff00; // Yellow
@@ -1518,7 +730,7 @@ export default class MenuScene extends Phaser.Scene {
       bg.setFillStyle(color, 0.2);
       bg.setStrokeStyle(4, 0xffffff, 1);
       text.setColor('#ffffff');
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     
     bg.on('pointerout', () => {
@@ -1531,7 +743,7 @@ export default class MenuScene extends Phaser.Scene {
     
     bg.on('pointerdown', (pointer) => {
       pointer.event.stopPropagation();
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     
     // Use pointerup for better mobile compatibility

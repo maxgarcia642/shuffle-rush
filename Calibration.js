@@ -1,3 +1,5 @@
+import { inputAge } from './Conductor.js';
+
 /**
  * Calibration — audio/input latency offset measurement (v2).
  * Plays 8 clicks scheduled ON the audio clock; the player taps along; the
@@ -32,7 +34,7 @@ export default class Calibration {
       osc.connect(gain); gain.connect(ctx.destination);
       osc.start(at); osc.stop(at + 0.09);
     }
-    this._handler = () => this.tap(ctx.currentTime * 1000);
+    this._handler = (e) => this.tap(ctx.currentTime * 1000 - inputAge(e));
     this.scene.input.on('pointerdown', this._handler);
     this.scene.input.keyboard?.on('keydown-SPACE', this._handler);
     this.scene.time.delayedCall((0.6 + clicks * interval + 0.8) * 1000, () => this.finish(onDone));

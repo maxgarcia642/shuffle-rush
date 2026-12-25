@@ -28,7 +28,7 @@ export default class VideoActor {
     this._texH = 0;
     this.ready = false;
     this.onReady = null;
-    this.onError = null;                                // called with (this) if the video fails to load
+    this.onError = null;                                 // (actor) => void: fall back to another look
     this._build();
   }
 
@@ -56,12 +56,7 @@ export default class VideoActor {
       this.ready = true;
       if (this.onReady) this.onReady(this);
     };
-    v.onerror = () => {
-      console.error('VideoActor: video failed to load', this.key);
-      // Surface the failure — a caller waiting on onReady would otherwise
-      // hang forever with no way to detect it.
-      if (this.onError) this.onError(this);
-    };
+    v.onerror = () => { console.error('VideoActor: video failed to load', this.key); if (this.onError) this.onError(this); };
   }
 
   _startTimer() {
@@ -91,14 +86,13 @@ export default class VideoActor {
     }
   }
 
+  /** Pausing also stops the frame copy, so a paused game does no video work. */
   pause() {
-    this._video && this._video.pause();
-    // Suspend the redraw loop too — it would keep repainting the frozen frame
-    // at full fps while paused.
+    if (this._video) this._video.pause();
     if (this._timer) { clearInterval(this._timer); this._timer = null; }
   }
   resume() {
-    this._video && this._video.play().catch(() => {});
+    if (this._video) this._video.play().catch(() => {});
     this._startTimer();
   }
 

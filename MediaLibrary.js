@@ -92,7 +92,11 @@ const MediaLibrary = {
   // ---- big binary payloads (audio, images, gif sheets, video) ----
   async putBlob(key, blob, meta = {}) {
     const db = await this.open(); if (!db) return false;
-    try { await tx(db, 'blobs', 'readwrite', s => s.put({ blob, meta, type: blob.type, size: blob.size, savedAt: Date.now() }, key)); return true; }
+    try {
+      await tx(db, 'blobs', 'readwrite', s => s.put({ blob, meta, type: blob.type, size: blob.size, savedAt: Date.now() }, key));
+      this._askPersistOnce();                          // v2.2: first stored upload → ask the browser to keep data
+      return true;
+    }
     catch (e) { console.error('MediaLibrary.putBlob failed:', key, e); return false; }
   },
   async getBlob(key) {
@@ -141,6 +145,36 @@ const MediaLibrary = {
     return { usage: 0, quota: 0 };
   },
 
+  // ---- v2.2: storage durability ----
+  // Browsers keep site data "best-effort" unless the origin is granted persistent storage.
+  // Safari can also delete script-writable storage (IndexedDB included) after 7 days without
+  // a visit; Home Screen web apps are exempt but get their OWN storage, separate from Safari.
+  _persistAsked: false,
+  _askPersistOnce() {
+    if (this._persistAsked) return;
+    this._persistAsked = true;
+    this.requestPersist().then(ok => { if (ok !== null) console.log('storage: persistent =', ok); });
+  },
+  /** true/false = browser's answer; null = API unavailable. Chrome/Safari decide silently; Firefox may prompt. */
+  async requestPersist() {
+    try {
+      const st = typeof navigator !== 'undefined' ? navigator.storage : null;
+      if (!st || !st.persist) return null;
+      if (st.persisted && await st.persisted()) return true;
+      return !!(await st.persist());
+    } catch (e) { return null; }
+  },
+  async storageStatus() {
+    const out = { supported: false, persisted: null, usage: 0, quota: 0, ios: isIOS(), standalone: isStandalone() };
+    try {
+      const st = typeof navigator !== 'undefined' ? navigator.storage : null;
+      out.supported = !!(st && st.persist);
+      if (st && st.persisted) out.persisted = !!(await st.persisted());
+    } catch (e) { /* ignore */ }
+    const u = await this.estimateUsage(); out.usage = u.usage; out.quota = u.quota;
+    return out;
+  },
+
   /**
    * One-time migration from the legacy localStorage layer (ShuffleRushStorage,
    * plain + '_lz' LZString keys). Non-destructive until each piece lands in
@@ -152,10 +186,8 @@ const MediaLibrary = {
     const done = await this.getKV('migration-v1-done', false);
     if (done) return { migrated: false, already: true };
     const report = { tracks: 0, images: 0, anims: 0, failures: 0 };
-    // Per-item fault isolation: one corrupt base64 payload (atob throws) or
-    // one failed putBlob must not abort the rest of the migration — and a
-    // legacy payload key may only be purged once EVERY item in it landed in
-    // IDB, or a partial failure would permanently drop that media.
+    // One corrupt payload or one failed write must not stop the rest, and an old payload key may be
+    // deleted only once EVERYTHING in it is in IndexedDB; otherwise that upload would be lost for good.
     const migrateMap = async (storageKey, prefix, mime, onOk) => {
       const map = (Storage && Storage.get(storageKey)) || {};
       let failed = 0;
@@ -180,26 +212,18 @@ const MediaLibrary = {
         const v = Storage && Storage.get(meta);
         if (v) await this.setKV(meta, v);
       }
-      // Free the quota hogs (payloads only — metadata cache stays), but ONLY
-      // the keys whose contents fully migrated.
-      const clearable = [
-        [audioFailed, 'shuffleRushCustomAudioData'],
-        [imageFailed, 'shuffleRushCustomImageData'],
-        [animsFailed, 'shuffleRushCustomAnimations']
-      ];
-      for (const [failed, big] of clearable) {
-        if (failed === 0) {
-          try { localStorage.removeItem(big); localStorage.removeItem(big + '_lz'); } catch (e) { /* ignore */ }
-        }
+      // Free the quota hogs (payloads only — the metadata cache stays), fully migrated ones only.
+      for (const [failed, big] of [[audioFailed, 'shuffleRushCustomAudioData'], [imageFailed, 'shuffleRushCustomImageData'], [animsFailed, 'shuffleRushCustomAnimations']]) {
+        if (failed) continue;
+        try { localStorage.removeItem(big); localStorage.removeItem(big + '_lz'); } catch (e) { /* ignore */ }
       }
       report.failures = audioFailed + imageFailed + animsFailed;
       if (report.failures === 0) {
         await this.setKV('migration-v1-done', true);
         console.log('✅ MediaLibrary migration complete:', report);
       } else {
-        // Not marked done: failed items stay in localStorage and are retried
-        // next boot (already-migrated blobs just overwrite themselves).
-        console.warn('⚠ MediaLibrary migration partial — will retry failed items next boot:', report);
+        // not marked done: what failed is still in localStorage and is tried again on the next start
+        console.warn('⚠ MediaLibrary migration incomplete — the rest is tried again next time:', report);
       }
       return { migrated: true, ...report };
     } catch (e) {
@@ -208,5 +232,17 @@ const MediaLibrary = {
     }
   }
 };
+
+export function isIOS() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1);   // iPadOS reports as Mac
+}
+export function isStandalone() {
+  try {
+    if (typeof window === 'undefined') return false;
+    return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+  } catch (e) { return false; }
+}
 
 export default MediaLibrary;

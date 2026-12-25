@@ -7,7 +7,10 @@ import SettingsScene from './SettingsScene.js';
 import LZString from 'https://cdn.jsdelivr.net/npm/lz-string@1.5.0/+esm';
 import MediaLibrary, { base64ToBlob } from './MediaLibrary.js';
 import ThemeManager from './ThemeManager.js';
-import { installSfxRouting } from './Sfx.js';
+import Leaderboard from './LeaderboardService.js';
+import { SUPABASE_CONFIG } from './LeaderboardConfig.js';
+import { adoptOldBoards, chartKvKey, storeChart, validateChart, CHART_INDEX_KEY } from './Charts.js';
+import { prefersReducedMotion } from './SafetyFX.js';
 
 /**
  * SHUFFLE RUSH v2 boot.
@@ -72,6 +75,9 @@ const Storage = window.ShuffleRushStorage;
 console.log('=== SHUFFLE RUSH v2: Opening MediaLibrary (IndexedDB) ===');
 await MediaLibrary.open();
 await MediaLibrary.migrateFromLocalStorage(Storage);
+// v2.2: local-first leaderboard; the online adapter connects in the background only if configured.
+Leaderboard.init({ kv: MediaLibrary, config: SUPABASE_CONFIG });
+adoptOldBoards(MediaLibrary).catch(e => console.warn('charts: the runs of v2.3 were not taken over', e));
 
 async function hydrate() {
     const boot = {};
@@ -82,7 +88,7 @@ async function hydrate() {
         || Storage.get('shuffleRushCustomDancers') || [];
     boot.customAnimations = (await MediaLibrary.getKV('customAnimations'))
         || Storage.get('shuffleRushCustomAnimations') || {};
-    boot.customVideos = (await MediaLibrary.getKV('customVideos')) || [];
+    boot.customVideos = ((await MediaLibrary.getKV('customVideos')) || []).filter(v => v && !v.onlyHere);   // those are gone
     // Big payloads: rebuild the base64 maps scenes expect, from stored blobs.
     const blobKeys = await MediaLibrary.listBlobKeys();
     const audioKeys = blobKeys.filter(k => String(k).startsWith('audio:')).map(k => String(k).slice(6));
@@ -112,7 +118,15 @@ console.log(`✓ Hydrated: ${BOOT.customTracks.length} tracks, ${BOOT.customDanc
 const SETTINGS_DEFAULTS = {
     themeId: 'neonRush', juiceOn: true, particleDensity: 1, latencyOffsetMs: 0,
     musicVol: 0.4, sfxVol: 0.5, videoBgEnabled: false, videoBgSound: false, videoOpponentEnabled: false,
-    selectedVideoKey: null // Block 3: Dancer Lab video gallery selection
+    timingMode: 'normal', noFail: false, backdropStyle: 'aurora',
+    // v2.2 — reducedMotion follows the OS setting until the player changes it; ghostMode:
+    // 'off' | 'local' (race your best run) | 'world' (race the online #1); selectedVideoKey:
+    // the video the game uses (null = the latest upload).
+    reducedMotion: prefersReducedMotion(), ghostMode: 'local', selectedVideoKey: null,
+    // v2.3 — chartMode: 'off' (random markers) | 'play' (saved charts) | 'record' (tap along to make one)
+    chartMode: 'off',
+    // v2.4 — who dances: a picture's key, 'video:<key>', or null = everybody takes turns
+    playAs: null, playAgainst: null
 };
 
 const config = {
@@ -145,45 +159,45 @@ const config = {
       }
       ThemeManager.init(game.registry);
       console.log('=== Registry ready (theme:', ThemeManager.currentId + ') ===');
-    },
-    postBoot: (game) => {
-      // Block 6: every scene's this.sound.play(key, {volume}) SFX call is
-      // scaled by the sfxVol setting (music uses sound.add — unaffected).
-      installSfxRouting(game);
     }
   }
 };
 
-const game = new Phaser.Game(config);
+/**
+ * Phaser's loop ends for good when a single frame throws: one broken picture and the game stood still
+ * until the page was reloaded. Now the error is reported once, whatever can not be drawn is taken off
+ * the screen, and the next frame comes as usual.
+ */
+class Game extends Phaser.Game {
+  step(time, delta) {
+    try { super.step(time, delta); } catch (e) {
+      const what = String((e && e.stack) || e);
+      this._reported = this._reported || new Set();
+      if (!this._reported.has(what) && this._reported.size < 50) { this._reported.add(what); console.error('A frame failed, the game goes on:', e); }
+      const gone = (list) => { for (const o of list) { if (o.list) gone(o.list); const f = o.frame; if (f && (!f.source || !f.texture || !f.texture.manager)) o.setVisible(false); } };
+      for (const scene of this.scene.getScenes(true)) gone(scene.children.list);
+    }
+  }
+}
+const game = new Game(config);
 
 // ── Write-through persistence: registry → IndexedDB (+ small localStorage cache)
-const persistedBlobs = new Set((await MediaLibrary.listBlobKeys()).map(String));
-
-// Per-prefix serialization: registry.set fires once per uploaded file, and an
-// earlier (smaller) sync overlapping a later one could delete blobs the later
-// invocation just added. Each queued run reads the registry FRESH so it always
-// syncs against the latest map.
-const blobSyncChains = new Map();
-function queueBlobSync(prefix, registryKey, mimeFallback) {
-    const prev = blobSyncChains.get(prefix) || Promise.resolve();
-    const next = prev.then(
-        () => syncBlobMap(prefix, game.registry.get(registryKey), mimeFallback)
-    ).catch(e => console.error('blob sync failed for', prefix, e));
-    blobSyncChains.set(prefix, next);
-}
+/** What IndexedDB holds: 'audio:<key>' or 'image:<key>' → the data URL stored there. */
+const persistedBlobs = new Map((await MediaLibrary.listBlobKeys()).map(String).map(k => [k, (k.startsWith('audio:') ? BOOT.customAudioData : BOOT.customImageData)[k.slice(6)]]));
 
 async function syncBlobMap(prefix, map, mimeFallback) {
     const wanted = new Set(Object.keys(map || {}).map(k => prefix + k));
     for (const k of Object.keys(map || {})) {
         const full = prefix + k;
-        if (!persistedBlobs.has(full)) {
+        // a song uploaded again under the same name keeps its key: looked up by key alone, the old file came back after a reload
+        if (persistedBlobs.get(full) !== map[k]) {
             try {
-                const ok = await MediaLibrary.putBlob(full, base64ToBlob(map[k], mimeFallback));
-                if (ok) { persistedBlobs.add(full); console.log('✓ IDB stored', full); }
+                const data = map[k], ok = await MediaLibrary.putBlob(full, base64ToBlob(data, mimeFallback));
+                if (ok) { persistedBlobs.set(full, data); console.log('✓ IDB stored', full); }
             } catch (e) { console.error('IDB store failed', full, e); }
         }
     }
-    for (const full of [...persistedBlobs]) {
+    for (const full of [...persistedBlobs.keys()]) {
         if (full.startsWith(prefix) && !wanted.has(full)) {
             await MediaLibrary.deleteBlob(full);
             persistedBlobs.delete(full);
@@ -192,22 +206,47 @@ async function syncBlobMap(prefix, map, mimeFallback) {
     }
 }
 
+// Syncs of one kind run one after another, each reading the registry as it is when its turn comes.
+// Side by side, an older snapshot could delete a blob that a newer one had just stored.
+const blobSyncChains = new Map();
+function queueBlobSync(prefix, registryKey, mimeFallback) {
+    const next = (blobSyncChains.get(prefix) || Promise.resolve())
+        .then(() => syncBlobMap(prefix, game.registry.get(registryKey), mimeFallback))
+        .catch(e => console.error('blob sync failed for', prefix, e));
+    blobSyncChains.set(prefix, next);
+}
+
+// Nobody waits for these writes. What became of the latest one (a promise of true: stored) is kept for the
+// lists of uploads, so the Lab can ask before it says that something is saved.
+const lastWrite = new Map();
+/**
+ * → true when this dancer is in IndexedDB as the registry has it: its picture or its GIF frames, and the list.
+ * All GIFs are one record. That one may have found no room, and a small picture after it is stored all the same.
+ */
+game.dancerStored = async (key) => {
+    await blobSyncChains.get('image:');                    // every picture write that has begun or is waiting
+    const has = (list) => key in (game.registry.get(list) || {});
+    if ((await lastWrite.get('customDancers')) === false || (has('customAnimations') && (await lastWrite.get('customAnimations')) === false)) return false;
+    return !has('customImageData') || persistedBlobs.has('image:' + key);
+};
+/** → true when this song is: its file, and the list. */
+game.trackStored = async (key) => {
+    await blobSyncChains.get('audio:');
+    return (await lastWrite.get('customTracks')) !== false && persistedBlobs.has('audio:' + key)
+        && persistedBlobs.get('audio:' + key) === (game.registry.get('customAudioData') || {})[key];
+};
 game.registry.events.on('changedata-customDancers', (p, value) => {
-    MediaLibrary.setKV('shuffleRushCustomDancers', value);
+    lastWrite.set('customDancers', MediaLibrary.setKV('shuffleRushCustomDancers', value));
     Storage.set('shuffleRushCustomDancers', value);
 });
 game.registry.events.on('changedata-customTracks', (p, value) => {
-    MediaLibrary.setKV('shuffleRushCustomTracks', value);
+    lastWrite.set('customTracks', MediaLibrary.setKV('shuffleRushCustomTracks', value));
     Storage.set('shuffleRushCustomTracks', value);
 });
-game.registry.events.on('changedata-customImageData', () => {
-    queueBlobSync('image:', 'customImageData', 'image/png');
-});
-game.registry.events.on('changedata-customAudioData', () => {
-    queueBlobSync('audio:', 'customAudioData', 'audio/mpeg');
-});
+game.registry.events.on('changedata-customImageData', () => queueBlobSync('image:', 'customImageData', 'image/png'));
+game.registry.events.on('changedata-customAudioData', () => queueBlobSync('audio:', 'customAudioData', 'audio/mpeg'));
 game.registry.events.on('changedata-customAnimations', (p, value) => {
-    MediaLibrary.setKV('customAnimations', value);
+    lastWrite.set('customAnimations', MediaLibrary.setKV('customAnimations', value));
 });
 game.registry.events.on('changedata-customVideos', (p, value) => {
     MediaLibrary.setKV('customVideos', value);
@@ -220,15 +259,40 @@ game.registry.events.on('changedata-builtInMusicEnabled', (p, value) => {
     MediaLibrary.setKV('builtInMusicEnabled', value);
     Storage.set('shuffleRushBuiltInMusicEnabled', value);
 });
+// reducedMotion follows the system until the player changes it, so it is saved only from then on. Saved along
+// with any other setting, the value of that day stayed for good and a later change in the system did nothing.
+let motionChosen = BOOT.settings.reducedMotion !== undefined;
+game.registry.events.on('changedata-reducedMotion', () => { motionChosen = true; });   // before the writer below: listeners run in this order
 // Settings bundle — one kv record, updated on any settings key change.
 for (const key of Object.keys(SETTINGS_DEFAULTS)) {
     game.registry.events.on('changedata-' + key, async () => {
         const bundle = {};
         for (const k of Object.keys(SETTINGS_DEFAULTS)) bundle[k] = game.registry.get(k);
+        if (!motionChosen) delete bundle.reducedMotion;
         await MediaLibrary.setKV('settings', bundle);
     });
 }
-// Dev/test convenience: lets the browser console (and automated checks)
-// inspect the registry and scenes. No gameplay code reads this.
-window.ShuffleRushGame = game;
+// v2.3 — chart import/export from the browser console (dev tool; see Charts.js for the format):
+//   await ShuffleRushCharts.list() · .get(songKey) · .download(songKey) · .import(songKey, chartJson) · .remove(songKey)
+window.ShuffleRushCharts = {
+    async list() { return (await MediaLibrary.getKV(CHART_INDEX_KEY, [])) || []; },
+    async get(songKey) { return MediaLibrary.getKV(chartKvKey(songKey), null); },
+    // import and remove → false when the browser did not store the change (they used to answer true whatever happened)
+    async import(songKey, chart) {
+        const v = validateChart(chart);
+        if (!v.ok) throw new Error('chart rejected: ' + v.reason);
+        return storeChart(MediaLibrary, songKey, chart);
+    },
+    async remove(songKey) { return storeChart(MediaLibrary, songKey, null); },
+    async download(songKey) {
+        const chart = await this.get(songKey);
+        if (!chart) return false;
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([JSON.stringify(chart)], { type: 'application/json' }));
+        a.download = 'chart-' + songKey + '.json';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+        return true;
+    }
+};
 console.log('=== SHUFFLE RUSH v2 boot complete ===');

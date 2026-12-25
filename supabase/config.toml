@@ -1,0 +1,7 @@
+# Shuffle Rush — Supabase CLI settings for the one Edge Function this project uses.
+# Deploy:  supabase functions deploy submit-score --project-ref <your-project-ref>
+# Keep verify_jwt = true: only signed-in players (the game signs them in anonymously) may call it,
+# and the platform rejects anything else before the function runs.
+
+[functions.submit-score]
+verify_jwt = true

@@ -7,6 +7,7 @@
  *   consumeShield() → absorbs one miss (GROOVE SHIELD)
  *   consumeComboKeeper() → next miss keeps combo
  * SECOND WIND heals immediately; SLOW GROOVE eases marker travel speed.
+ * v2.4: all of it is timed on the run's own clock (GameScene._runMs), so a pause costs no power-up any time.
  */
 export const POWERUP_DEFS = {
   time_dilator: { label: 'TIME DILATOR', color: 0x01cdfe, desc: 'Wider timing windows · 10s', durationMs: 10000 },
@@ -17,12 +18,16 @@ export const POWERUP_DEFS = {
   slow_groove:  { label: 'SLOW GROOVE', color: 0xff71ce, desc: 'Markers fall 25% slower · 8s', durationMs: 8000 }
 };
 
+/** A star that nobody takes is gone after this much play. */
+const STAR_MS = 6000;
+
 export default class PowerupManager {
   constructor(scene, opts = {}) {
     this.scene = scene;
     this.dropChance = opts.dropChance ?? 0.35;          // per enemy defeat
     this.fx = { windowScaleUntil: 0, scoreMultUntil: 0, slowUntil: 0, shield: false, comboKeeper: false };
-    this.nowFn = opts.nowFn || (() => Date.now());      // injectable for tests
+    this.nowFn = opts.nowFn || (() => Date.now());      // ms: the run's own clock
+    this.stars = new Set();                             // on the stage: { c, until }
     this.onApply = opts.onApply || null;                // (id, def) => void  (feedback hook)
   }
 
@@ -51,8 +56,11 @@ export default class PowerupManager {
     return true;
   }
 
+  /** Every frame: takes away the stars that nobody took in time. */
+  update() { for (const star of this.stars) if (this.nowFn() >= star.until) { this.stars.delete(star); star.c.destroy(); } }
+
   /** Roll a drop at (x,y); spawns a tappable pickup that auto-applies on click
-   *  or auto-expires. Pure-visual pickup, safe in any scene. */
+   *  or auto-expires (update). Pure-visual pickup, safe in any scene. */
   onEnemyDefeated(x, y) {
     if (!this.scene || Math.random() > this.dropChance) return null;
     const ids = Object.keys(POWERUP_DEFS);
@@ -64,9 +72,9 @@ export default class PowerupManager {
     c.add([orb, glyph]);
     c.setSize(60, 60).setInteractive({ useHandCursor: true });
     this.scene.tweens.add({ targets: c, y: y - 14, yoyo: true, repeat: -1, duration: 600, ease: 'Sine.easeInOut' });
-    const grab = () => { this.apply(id); c.destroy(); };
-    c.once('pointerdown', grab);
-    this.scene.time.delayedCall(6000, () => { if (c.active) c.destroy(); });
+    const star = { c, until: this.nowFn() + STAR_MS };
+    this.stars.add(star);
+    c.once('pointerdown', () => { this.stars.delete(star); this.apply(id); c.destroy(); });
     return id;
   }
 }

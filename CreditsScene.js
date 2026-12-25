@@ -2,6 +2,8 @@
 
 import Phaser from 'phaser';
 import ThemeManager from './ThemeManager.js';
+import MenuShow from './MenuShow.js';
+import { useStandIns } from './StandIns.js';
 
 export default class CreditsScene extends Phaser.Scene {
   constructor() {
@@ -10,22 +12,14 @@ export default class CreditsScene extends Phaser.Scene {
 
   preload() {
     this.load.audio('menu-click', 'assets/menu-click-by-leszek_szary-of-freesound_community.mp3');
+    useStandIns(this);
   }
   create() {
     const { width, height } = this.scale;
     // Dynamic color-changing background (Vibrant like Menu!)
-    // Block 4: themed palette (neonRush.menuColors = the shipped set).
     ThemeManager.init(this.registry);
-    this.colors = ThemeManager.current.menuColors.map(c => ({ ...c }));
-    this.currentColorIndex = 0;
-    this.bgGraphics = this.add.graphics();
-    this.updateBackground();
-    // Pulse the background colors
-    this.time.addEvent({
-      delay: 2000,
-      callback: () => this.changeBackgroundColor(),
-      loop: true
-    });
+    this.colors = ThemeManager.menuPalette();
+    this.show = new MenuShow(this);
     // Title
     const titleStyle = {
       fontSize: '80px',
@@ -88,14 +82,14 @@ export default class CreditsScene extends Phaser.Scene {
     // Button interactions
     linkedInIcon.on('pointerover', () => {
         this.tweens.add({ targets: linkedInIcon, scale: 1.1, duration: 100 });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     linkedInIcon.on('pointerout', () => {
         this.tweens.add({ targets: linkedInIcon, scale: 1, duration: 100 });
     });
     linkedInIcon.on('pointerdown', (pointer) => {
         pointer.event.stopPropagation();
-        this.sound.play('menu-click', { volume: 0.3 });
+        this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     
     // Use pointerup for better mobile compatibility
@@ -181,7 +175,8 @@ export default class CreditsScene extends Phaser.Scene {
     );
     musicCreditsText.setOrigin(0.5);
     musicCreditsText.setLineSpacing(6);
-    const disclaimerText = 'The assets generated for this project were done so in good faith and inspiration from the frutiger metro era.';
+    // Second line: whose open-source code is in the game (the licences are in THIRD_PARTY_NOTICES.md and in the files).
+    const disclaimerText = 'The assets generated for this project were done so in good faith and inspiration from the frutiger metro era.\nOpen-source code: Phaser, ZzFX (Frank Force), phaser3-lightning-plugin (R. Davey, P. Sletvold).';
     const additionalCredits = this.add.text(
       width / 2,
       height * 0.83,
@@ -191,9 +186,9 @@ export default class CreditsScene extends Phaser.Scene {
     additionalCredits.setOrigin(0.5);
     additionalCredits.setLineSpacing(8);
     // Back button
-    const backButton = this.add.ellipse(width / 2, height * 0.92, 200, 60, 0xffffff);
+    const backButton = this.add.ellipse(width / 2, height * 0.92, 200, 60, 0xffffff).setSmoothness(96);
     backButton.setInteractive({ useHandCursor: true });
-    const backHighlight = this.add.ellipse(width / 2, height * 0.92 - 6, 170, 25, 0xffffff, 0.4);
+    const backHighlight = this.add.ellipse(width / 2, height * 0.92 - 6, 170, 25, 0xffffff, 0.4).setSmoothness(96);
     const backText = this.add.text(width / 2, height * 0.92, 'BACK', {
       fontSize: '32px',
       fontFamily: 'Impact, sans-serif',
@@ -210,7 +205,7 @@ export default class CreditsScene extends Phaser.Scene {
         duration: 150,
         ease: 'Back.easeOut'
       });
-      this.sound.play('menu-click', { volume: 0.2 });
+      this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
 
     backButton.on('pointerout', () => {
@@ -222,83 +217,12 @@ export default class CreditsScene extends Phaser.Scene {
     });
 
     backButton.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.3 });
+      this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
       this.cameras.main.fadeOut(400, 255, 0, 102);
       this.time.delayedCall(400, () => {
         this.scene.start('MenuScene');
       });
     });
-    
-    // Add radial gradient overlay
-    this.createRadialGradient();
-    
-    // Add rotating light beams
-    this.createLightBeams();
-    
-    // Add pulsing vignette
-    this.createVignette();
-    
-    // Add screen border glow
-    this.createScreenBorderGlow();
-    // MORE Floating particles for visual interest (Increased from 50 to 100)
-    for (let i = 0; i < 100; i++) {
-      const particle = this.add.circle(
-        Phaser.Math.Between(0, width),
-        Phaser.Math.Between(0, height),
-        Phaser.Math.Between(2, 6), // Slightly larger variation
-        0xffffff,
-        Phaser.Math.FloatBetween(0.3, 0.8)
-      );
-      particle.setBlendMode(Phaser.BlendModes.ADD);
-      
-      // Random tint for some particles
-      if (Phaser.Math.Between(0, 10) > 7) {
-        particle.setFillStyle(0xffff00);
-      }
-      
-      this.tweens.add({
-        targets: particle,
-        alpha: { from: 0.2, to: 0.9 },
-        scale: { from: 0.8, to: 1.5 }, // Adding scale pulse
-        duration: Phaser.Math.Between(1000, 3000),
-        yoyo: true,
-        repeat: -1
-      });
-      
-      this.tweens.add({
-        targets: particle,
-        y: particle.y + Phaser.Math.Between(-100, 100), // More movement
-        x: particle.x + Phaser.Math.Between(-50, 50),
-        duration: Phaser.Math.Between(2500, 6000),
-        yoyo: true,
-        repeat: -1,
-        ease: 'Sine.easeInOut'
-      });
-    }
-    
-    // Add light orbs floating around
-    for (let i = 0; i < 10; i++) {
-      const orb = this.add.circle(
-        Phaser.Math.Between(0, width),
-        Phaser.Math.Between(0, height),
-        Phaser.Math.Between(15, 35),
-        0xffffff,
-        0.3
-      );
-      orb.setBlendMode(Phaser.BlendModes.ADD);
-      
-      this.tweens.add({
-        targets: orb,
-        x: Phaser.Math.Between(0, width),
-        y: Phaser.Math.Between(0, height),
-        alpha: { from: 0.2, to: 0.6 },
-        scale: { from: 0.8, to: 1.4 },
-        duration: Phaser.Math.Between(4000, 8000),
-        yoyo: true,
-        repeat: -1,
-        ease: 'Sine.easeInOut'
-      });
-    }
     
     // Add 3D Levitation Effect to text elements
     const floatingElements = [
@@ -345,7 +269,7 @@ export default class CreditsScene extends Phaser.Scene {
         text.setInteractive();
         text.on('pointerover', () => {
             this.tweens.add({ targets: text, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-            this.sound.play('menu-click', { volume: 0.2 });
+            this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
         });
         text.on('pointerout', () => {
             this.tweens.add({ targets: text, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -354,112 +278,5 @@ export default class CreditsScene extends Phaser.Scene {
     // Fade in
     this.cameras.main.fadeIn(500, 255, 0, 102);
   }
-  updateBackground() {
-    const { width, height } = this.scale;
-    const currentColor = this.colors[this.currentColorIndex];
-    
-    this.bgGraphics.clear();
-    this.bgGraphics.fillGradientStyle(
-      currentColor.main, currentColor.main,
-      currentColor.dark, currentColor.dark,
-      1, 1, 1, 1
-    );
-    this.bgGraphics.fillRect(0, 0, width, height);
-  }
-  
-  changeBackgroundColor() {
-    this.currentColorIndex = (this.currentColorIndex + 1) % this.colors.length;
-    this.updateBackground();
-  }
-  
-  createRadialGradient() {
-    const { width, height } = this.scale;
-    const radialGlow = this.add.graphics();
-    radialGlow.setDepth(-2);
-    
-    for (let i = 3; i > 0; i--) {
-      radialGlow.fillStyle(0xffffff, 0.05 * i);
-      radialGlow.fillCircle(width / 2, height / 2, (width * 0.6) * i / 3);
-    }
-    
-    this.tweens.add({
-      targets: radialGlow,
-      alpha: { from: 0.6, to: 1 },
-      duration: 3500,
-      yoyo: true,
-      repeat: -1,
-      ease: 'Sine.easeInOut'
-    });
-  }
-  
-  createLightBeams() {
-    const { width, height } = this.scale;
-    
-    for (let i = 0; i < 12; i++) {
-      const beam = this.add.graphics();
-      beam.setDepth(-1);
-      
-      const angle = (Math.PI * 2 / 12) * i;
-      const length = Math.max(width, height) * 1.2;
-      
-      beam.fillStyle(0xffffff, 0.04);
-      beam.beginPath();
-      beam.moveTo(width / 2, height / 2);
-      beam.lineTo(
-        width / 2 + Math.cos(angle) * length,
-        height / 2 + Math.sin(angle) * length
-      );
-      beam.lineTo(
-        width / 2 + Math.cos(angle + 0.2) * length,
-        height / 2 + Math.sin(angle + 0.2) * length
-      );
-      beam.closePath();
-      beam.fillPath();
-      beam.setBlendMode(Phaser.BlendModes.ADD);
-      
-      this.tweens.add({
-        targets: beam,
-        angle: i % 2 === 0 ? 360 : -360,
-        duration: 40000 + (i * 2000),
-        repeat: -1,
-        ease: 'Linear'
-      });
-    }
-  }
-  
-  createVignette() {
-    const { width, height } = this.scale;
-    const vignette = this.add.graphics();
-    vignette.setDepth(998);
-    
-    vignette.fillGradientStyle(0x000000, 0x000000, 0x000000, 0x000000, 0.4, 0, 0, 0.4);
-    vignette.fillRect(0, 0, width, height);
-  }
-  
-  createScreenBorderGlow() {
-    const { width, height } = this.scale;
-    
-    const topGlow = this.add.rectangle(width / 2, 0, width, 6, 0xffffff, 0.4);
-    topGlow.setBlendMode(Phaser.BlendModes.ADD);
-    
-    const bottomGlow = this.add.rectangle(width / 2, height, width, 6, 0xffffff, 0.4);
-    bottomGlow.setBlendMode(Phaser.BlendModes.ADD);
-    
-    const leftGlow = this.add.rectangle(0, height / 2, 6, height, 0xffffff, 0.4);
-    leftGlow.setBlendMode(Phaser.BlendModes.ADD);
-    
-    const rightGlow = this.add.rectangle(width, height / 2, 6, height, 0xffffff, 0.4);
-    rightGlow.setBlendMode(Phaser.BlendModes.ADD);
-    
-    [topGlow, bottomGlow, leftGlow, rightGlow].forEach((glow, i) => {
-      this.tweens.add({
-        targets: glow,
-        alpha: { from: 0.2, to: 0.7 },
-        duration: 1800 + (i * 250),
-        yoyo: true,
-        repeat: -1,
-        ease: 'Sine.easeInOut'
-      });
-    });
-  }
+  update(time, delta) { this.show?.update(delta); }
 }

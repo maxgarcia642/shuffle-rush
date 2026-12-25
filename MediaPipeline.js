@@ -22,15 +22,16 @@ const IMAGE_EXT = ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.avif'];
 export function classifyFile(file) {
   const name = (file.name || '').toLowerCase();
   const type = file.type || '';
-  if (type === 'image/gif' || name.endsWith('.gif')) return 'gif';
-  if (type.startsWith('image/') || IMAGE_EXT.some(e => name.endsWith(e))) return 'image';
-  // MIME first — it disambiguates .webm (audio/webm vs video/webm).
-  if (type.startsWith('audio/')) return 'audio';
+  // v2.1 fix: an explicit MIME type wins. A .webm can be audio OR video — the browser's
+  // type says which; the old extension-first order sent every .webm VIDEO to the audio path.
+  if (type === 'image/gif') return 'gif';
+  if (type.startsWith('image/')) return 'image';
   if (type.startsWith('video/')) return 'video';
-  // Extension-only fallback: video before audio so a bare .webm classifies as
-  // video (the common case for uploads) instead of being rejected by the
-  // video flow.
-  if (VIDEO_EXT.some(e => name.endsWith(e))) return 'video';
+  if (type.startsWith('audio/')) return 'audio';
+  // Extension fallback for pickers that report an empty/odd MIME (some Android/iOS cases).
+  if (name.endsWith('.gif')) return 'gif';
+  if (IMAGE_EXT.some(e => name.endsWith(e))) return 'image';
+  if (VIDEO_EXT.some(e => name.endsWith(e))) return 'video';   // .webm with no MIME → video (the common upload case)
   if (AUDIO_EXT.some(e => name.endsWith(e))) return 'audio';
   return 'unknown';
 }

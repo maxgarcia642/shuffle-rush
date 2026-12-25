@@ -1,11 +1,15 @@
 
 
 import Phaser from 'phaser';
+import { search } from './SearchIndex.js';
+import { createOverlayInput } from './DomInput.js';
+import { LIMITS, validateFile } from './MediaPipeline.js';
+import { ensureStageArt } from './StageArt.js';
+import PixelEditor, { pixelPictures } from './PixelEditor.js';
+import { makePack, readPack, addPack } from './DancerPack.js';
+import { ensureDancer, ensureDancers, forgetDancer, dropDancerArt, shrinkPicture, gifPictures, saveVideo, deleteVideo, videoThumb, videoRole, clearRoles, clock, ONLY_HERE, CANT_PLAY, decodeSong, ensureSong } from './Uploads.js';
 import { parseGIF, decompressFrames } from 'https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm';
 import LZString from 'https://cdn.jsdelivr.net/npm/lz-string@1.5.0/+esm';
-import MediaLibrary from './MediaLibrary.js';
-import { search } from './SearchIndex.js';
-import { LIMITS } from './MediaPipeline.js';
 
 export default class ImageUploadScene extends Phaser.Scene {
   constructor() {
@@ -15,32 +19,18 @@ export default class ImageUploadScene extends Phaser.Scene {
   create() {
     const { width, height } = this.scale;
 
-    // Initialize drop cooldown and batch processing flag
-    this.dropCooldown = 0;
-    this.dropCooldownDuration = 500; // 500ms cooldown between drops
     this.isProcessingBatch = false; // Prevent overlapping batch uploads
-    
-    // Block 9: honest per-file caps from MediaPipeline (the old 1GB numbers
-    // were fiction — base64 in a browser dies long before that). GIFs get the
-    // gif cap; plain images the image cap; audio the audio cap.
-    this.MAX_IMAGE_SIZE = LIMITS.image; // 10MB
-    this.MAX_GIF_SIZE = LIMITS.gif;     // 15MB
-    this.MAX_AUDIO_SIZE = LIMITS.audio; // 40MB
-    this.MAX_TOTAL_UPLOAD = Number.MAX_SAFE_INTEGER; // No batch limit - rely on per-file limit instead
-    
+    ensureStageArt(this);    
+    // Per-file limits come from MediaPipeline.LIMITS, the one place that sets them. This screen used
+    // to accept 1 GB: files that size are held in memory as base64 and crash the tab.    
     // Debounced gallery refresh to prevent excessive rebuilding during batch uploads
     this.galleryRefreshTimer = null;
     
     // Track if storage warning has been shown to avoid spam
     this.storageWarningShown = false;
-
-    // Block 9: Phaser 3 does NOT call a scene's shutdown() method by itself —
-    // it only emits the event. Without this hook every DOM overlay (upload
-    // inputs + search box) leaked on scene exit.
-    this.events.once('shutdown', () => this.shutdown());
     
-    // Restore custom assets from localStorage
-    this.restoreCustomAssets();
+    // Restore custom assets; cards appear as soon as their pictures have loaded
+    this.restoreCustomAssets().then(() => { if (this.sys.isActive()) this.refreshGallery(); });
 
     // --- 1. Vibrant Background (Soda Theme) ---
     this.colors = [
@@ -70,7 +60,7 @@ export default class ImageUploadScene extends Phaser.Scene {
     // Add Fizz (Bubbles)
     this.createFizzBubbles();
     // --- 2. Title & UI ---
-    const title = this.add.text(width / 2, 60, 'DANCER LAB', {
+    const title = this.add.text(width / 2, 50, 'DANCER LAB', {
       fontSize: '64px',
       fontFamily: 'Impact, Arial',
       color: '#ffffff',
@@ -92,7 +82,7 @@ export default class ImageUploadScene extends Phaser.Scene {
     title.on('pointerover', () => {
         if (this.titlePulse) this.titlePulse.pause();
         this.tweens.add({ targets: title, scale: 1.2, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     title.on('pointerout', () => {
         this.tweens.add({ 
@@ -104,18 +94,16 @@ export default class ImageUploadScene extends Phaser.Scene {
         });
     });
 
-    // Check for mobile/iOS for special instructions
-    const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
     const isMobile = !this.sys.game.device.os.desktop;
     
     const subTextContent = isMobile 
-      ? 'Upload your own images and audio to see them dance and play in-game!\n(Tip: Modern mobile phone limitations may be around 45 images and 5 mp3 files.)'
-      : 'Upload your own images and audio to see them dance and play in-game!';
+      ? 'Upload pictures, GIFs, videos and songs, then tap YOU or RIVAL to choose who dances.\n(Tip: phones manage about 45 pictures and 5 songs.)'
+      : 'Upload pictures, GIFs, videos and songs, then click YOU or RIVAL to choose who dances.';
     
-    const subText = this.add.text(width / 2, 110, subTextContent, {
+    const subText = this.add.text(width / 2, isMobile ? 100 : 104, subTextContent, {
       fontSize: isMobile ? '18px' : '20px',
       fontFamily: 'Arial',
-      color: isMobile ? '#ffff00' : '#00ffff', // Yellow for mobile tip, Cyan for desktop
+      color: isMobile ? '#ffff00' : '#ffffff',
       stroke: '#000000',
       strokeThickness: 3,
       align: 'center',
@@ -125,7 +113,7 @@ export default class ImageUploadScene extends Phaser.Scene {
     subText.setInteractive();
     subText.on('pointerover', () => {
         this.tweens.add({ targets: subText, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     subText.on('pointerout', () => {
         this.tweens.add({ targets: subText, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -134,8 +122,11 @@ export default class ImageUploadScene extends Phaser.Scene {
     // --- 3. Interaction Buttons (Moved Above Gallery) ---
     const buttonY = 210;
     
-    // CREATE IMAGE BUTTON (Small, above Back to Menu)
-    const createImageBtn = this.add.text(width / 2, buttonY - 50, 'CREATE IMAGE', {
+    // Packs: everything you made in one file (left: take one in, right: save yours)
+    this._smallButton(width / 2 - 170, buttonY - 63, 'OPEN A PACK', '#0077aa', () => this.importDancerPack());
+    this._smallButton(width / 2 + 170, buttonY - 63, 'SAVE AS PACK', '#0077aa', () => this.exportDancerPack());
+    // CREATE button (small, above Back to Menu)
+    const createImageBtn = this.add.text(width / 2, buttonY - 63, 'DRAW A DANCER', {
         fontSize: '18px',
         fontFamily: 'Impact',
         color: '#ffffff',
@@ -146,20 +137,20 @@ export default class ImageUploadScene extends Phaser.Scene {
     }).setOrigin(0.5).setInteractive({ useHandCursor: true });
     
     // Add black outline to button background
-    const btnOutline = this.add.rectangle(width / 2, buttonY - 50, 
+    const btnOutline = this.add.rectangle(width / 2, buttonY - 63,  
       createImageBtn.width, createImageBtn.height, 0x000000, 0);
     btnOutline.setStrokeStyle(3, 0x000000);
     btnOutline.setDepth(createImageBtn.depth - 1);
     
     createImageBtn.on('pointerover', () => {
         this.tweens.add({ targets: createImageBtn, scale: 1.1, duration: 100 });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     createImageBtn.on('pointerout', () => {
         this.tweens.add({ targets: createImageBtn, scale: 1.0, duration: 100 });
     });
     createImageBtn.on('pointerdown', () => {
-        this.sound.play('menu-click', { volume: 0.5 });
+        this.sound.play('menu-click', { volume: 0.5 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
         this.openPixelArtEditor();
     });
     
@@ -236,15 +227,6 @@ export default class ImageUploadScene extends Phaser.Scene {
       !hasCustomMusic // disabled if no custom music
     );
 
-    // COOLDOWN TIMER TEXT (Moved below toggle button)
-    this.cooldownText = this.add.text(width / 2, toggleY + 35, '', {
-        fontSize: '18px',
-        fontFamily: 'Impact, Arial',
-        color: '#ff6600',
-        stroke: '#000000',
-        strokeThickness: 3
-    }).setOrigin(0.5);
-    this.cooldownText.setVisible(false);
     
     // CLEAR BUTTON (Top Right) - Black background with red text, centered
     const clearBtnBg = this.add.rectangle(width - 30, 30, 280, 40, 0x000000, 1).setOrigin(1, 0);
@@ -262,20 +244,17 @@ export default class ImageUploadScene extends Phaser.Scene {
     
     // Hover effects
     clearBtnBg.on('pointerover', () => {
-        console.log('🔴 HOVER OVER CLEAR BUTTON');
         this.tweens.add({ targets: [clearBtnBg, clearBtn], scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     
     clearBtnBg.on('pointerout', () => {
-        console.log('🔴 HOVER OUT CLEAR BUTTON');
         this.tweens.add({ targets: [clearBtnBg, clearBtn], scale: 1, duration: 150, ease: 'Back.easeOut' });
     });
 
     clearBtnBg.on('pointerdown', (pointer) => {
-        console.log('🔴🔴🔴 CLEAR BUTTON POINTERDOWN EVENT FIRED! 🔴🔴🔴');
         pointer.event.stopPropagation();
-        this.sound.play('menu-click', { volume: 0.5 });
+        this.sound.play('menu-click', { volume: 0.5 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
         
         // Flash the button
         this.tweens.add({
@@ -362,14 +341,16 @@ export default class ImageUploadScene extends Phaser.Scene {
         this.dragSide = null;
     });
     
-    // --- 4.5 Search bar (Block 5) — DOM input over the canvas, same overlay
-    // pattern as setupMobileFileUpload/updateDOMButtonPosition.
-    this.searchQuery = '';
-    this._createSearchInput();
-    
     // --- 5. Drag and Drop Setup ---
     this.setupDragAndDrop();
     
+    this.events.once('shutdown', () => this.shutdown());   // v2.2: remove the DOM upload overlays on exit
+    // v2.2 Block 5: Dancer Lab search (top-left, clear of the title and buttons)
+    this._labQuery = '';
+    this._labSearch = createOverlayInput(this, {
+      x: 165, y: 44, width: 280, height: 34, placeholder: 'Search dancers & tracks…', accent: '#00ffff',
+      onInput: (q) => { this._labQuery = q; this.imageScrollY = 0; this.musicScrollY = 0; this.refreshGallery(); }
+    });
     this.refreshGallery();
     
     // Update toggle button states on initial load
@@ -407,7 +388,7 @@ export default class ImageUploadScene extends Phaser.Scene {
     }).setOrigin(0.5);
     
     // Supported formats text
-    const formatText = this.add.text(0, 100, 'Images (PNG, JPG, GIF) or Audio (MP3, WAV, OGG)', {
+    const formatText = this.add.text(0, 100, 'Pictures, GIFs, videos and songs · they stay in this browser', {
       fontSize: '20px',
       fontFamily: 'Arial',
       color: '#ffffff',
@@ -421,40 +402,35 @@ export default class ImageUploadScene extends Phaser.Scene {
     
     // Get canvas element
     const canvas = this.game.canvas;
-    
-    // Every listener is retained so shutdown() can removeEventListener them —
-    // re-entering the scene otherwise stacks stale handlers that call into a
-    // destroyed scene instance.
+    // The canvas outlives this scene: each handler is noted here and removed in shutdown(). Before,
+    // every visit added another set, and one drop ran them all.
     this._canvasDragHandlers = [];
-    const listen = (eventName, fn) => {
-      canvas.addEventListener(eventName, fn, false);
-      this._canvasDragHandlers.push([eventName, fn]);
-    };
-    
-    // Prevent default drag behavior on the entire document
+    const on = (eventName, fn) => { canvas.addEventListener(eventName, fn, false); this._canvasDragHandlers.push([eventName, fn]); };
+
+    // Keep the browser from opening the dropped file
     ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
-      listen(eventName, (e) => {
+      on(eventName, (e) => {
         e.preventDefault();
         e.stopPropagation();
       });
     });
     
     // Show drop zone when dragging files over
-    listen('dragenter', (e) => {
+    on('dragenter', (e) => {
       if (e.dataTransfer.types.includes('Files')) {
         this.showDropZone();
       }
     });
     
     // Keep drop zone visible while hovering
-    listen('dragover', (e) => {
+    on('dragover', (e) => {
       if (e.dataTransfer.types.includes('Files')) {
         this.showDropZone();
       }
     });
     
     // Hide drop zone when leaving
-    listen('dragleave', (e) => {
+    on('dragleave', (e) => {
       // Only hide if we're leaving the canvas entirely
       const rect = canvas.getBoundingClientRect();
       if (e.clientX < rect.left || e.clientX >= rect.right ||
@@ -464,20 +440,11 @@ export default class ImageUploadScene extends Phaser.Scene {
     });
     
     // Handle file drop
-    listen('drop', (e) => {
+    on('drop', (e) => {
       this.hideDropZone();
       
-      // Check cooldown to prevent rapid successive drops
-      if (this.dropCooldown > 0) {
-        this.showFeedback('PLEASE WAIT - COOLDOWN ACTIVE', 0xff6600);
-        return;
-      }
-      
       const files = Array.from(e.dataTransfer.files);
-      if (files.length > 0) {
-        // Set cooldown AFTER files finish processing, not before
-        this.handleDroppedFiles(files);
-      }
+      if (files.length > 0) this.addFiles(files);
     });
   }
   
@@ -528,16 +495,15 @@ export default class ImageUploadScene extends Phaser.Scene {
     }
   }
   
-  /** Per-file cap: audio / gif / plain image each use their own honest limit. */
   maxSizeFor(file, isAudio = false) {
-      if (isAudio) return this.MAX_AUDIO_SIZE;
-      const isGif = file.type === 'image/gif' || /\.gif$/i.test(file.name || '');
-      return isGif ? this.MAX_GIF_SIZE : this.MAX_IMAGE_SIZE;
+      if (isAudio) return LIMITS.audio;
+      return file.type === 'image/gif' || /\.gif$/i.test(file.name || '') ? LIMITS.gif : LIMITS.image;
   }
-
   validateFileSize(file, isAudio = false) {
-      if (!file || !file.size) return false; // Block 9: 0-byte files are junk
-      return file.size <= this.maxSizeFor(file, isAudio);
+      return file.size > 0 && file.size <= this.maxSizeFor(file, isAudio);
+  }
+  sizeProblem(file, isAudio = false) {
+      return file.size > 0 ? `exceeds ${this.formatFileSize(this.maxSizeFor(file, isAudio))} limit` : 'the file is empty';
   }
   
   formatFileSize(bytes) {
@@ -548,213 +514,69 @@ export default class ImageUploadScene extends Phaser.Scene {
       return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
   }
   
-  handleDroppedFiles(files) {
-    // Check if we're already processing files
-    if (this.isProcessingBatch) {
-        console.warn('⚠️ Already processing batch, rejecting new drop');
-        this.showFeedback('PLEASE WAIT - STILL PROCESSING PREVIOUS BATCH', 0xff6600);
-        return;
+  /**
+   * Dropped or picked, every file comes through here, one after another: a phone never has to hold a
+   * whole batch in memory. (Before, a drop read all files at once, and videos were refused although
+   * the picker offered them.)
+   */
+  async addFiles(files) {
+    if (this.isProcessingBatch) { this.showFeedback('STILL WORKING ON THE LAST FILES', 0xff6600); return; }
+    const jobs = [], problems = [];
+    for (const file of files) {
+      const check = validateFile(file);
+      if (check.ok) jobs.push({ file, kind: check.kind }); else problems.push(`${file.name}: ${check.reason}`);
     }
-    
-    // Separate files by type and validate
-    const imageFiles = [];
-    const audioFiles = [];
-    const rejectedFiles = [];
-    let totalSize = 0;
-    
-    files.forEach(file => {
-      const ext = file.name.split('.').pop().toLowerCase();
-      // Check for image types (MIME or Extension)
-      const isImage = file.type.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext);
-      // Check for audio types (MIME or Extension)
-      const isAudio = file.type.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a'].includes(ext);
-
-      if (isImage) {
-        if (!this.validateFileSize(file, false)) {
-          rejectedFiles.push({
-            name: file.name,
-            reason: `exceeds ${this.formatFileSize(this.maxSizeFor(file, false))} limit`
-          });
-        } else {
-          imageFiles.push(file);
-          totalSize += file.size;
+    const done = { image: 0, gif: 0, video: 0, audio: 0 }, uploads = [];
+    if (jobs.length) {
+      this.isProcessingBatch = true;
+      for (let i = 0; i < jobs.length; i++) {
+        const { file, kind } = jobs[i];
+        this.showUploadProgress(i, jobs.length, file.name.slice(0, 48));
+        try {
+          let key = null;
+          if (kind === 'gif') key = await this.addCustomGif(await this.readFileAsync(file, 'arraybuffer'), file.name);
+          else if (kind === 'video') { const v = await saveVideo(this.game, file); if (!v.stored) problems.push(`${file.name}: ${ONLY_HERE}`); }
+          else if (kind === 'audio') key = await this.addCustomTrack(await this.readFileAsync(file), file.name);
+          else key = await this.loadImageAsync(await this.readFileAsync(file));
+          if (key) uploads.push({ name: file.name, key, song: kind === 'audio' });
+          done[kind]++;
+        } catch (e) {
+          console.error(`Could not add ${file.name}:`, e);
+          problems.push(`${file.name}: ${(e && e.message) || 'this file can not be read'}`);
         }
-      } else if (isAudio) {
-        if (!this.validateFileSize(file, true)) {
-          rejectedFiles.push({
-            name: file.name,
-            reason: `exceeds ${this.formatFileSize(this.MAX_AUDIO_SIZE)} limit`
-          });
-        } else {
-          audioFiles.push(file);
-          totalSize += file.size;
-        }
-      } else {
-        rejectedFiles.push({
-          name: file.name,
-          reason: 'unsupported format'
-        });
+        if (!this.sys.isActive()) { this.isProcessingBatch = false; return; }      // left the Lab; what was added is saved
       }
-    });
-    
-    // Check total size
-    if (totalSize > this.MAX_TOTAL_UPLOAD) {
-      this.showFeedback(`BATCH EXCEEDS ${this.formatFileSize(this.MAX_TOTAL_UPLOAD)} LIMIT`, 0xff0000);
-      return;
+      this.showUploadProgress(jobs.length, jobs.length);
+      problems.push(...(await this._notStored(uploads)).map(name => `${name}: ${ONLY_HERE}`));
+      this.isProcessingBatch = false; if (!this.sys.isActive()) return;
+      this.hideUploadProgress();
+      this.refreshGallery();
+      this.updateToggleButtonStates();
     }
-    
-    // Show rejection feedback
-    if (rejectedFiles.length > 0) {
-      let message = `${rejectedFiles.length} FILE(S) REJECTED:\n`;
-      rejectedFiles.slice(0, 3).forEach(f => {
-        message += `• ${f.name}: ${f.reason}\n`;
-      });
-      if (rejectedFiles.length > 3) {
-        message += `+ ${rejectedFiles.length - 3} more...`;
-      }
-      this.showFeedback(message.replace(/\n/g, ' '), 0xff6600);
-    }
-    
-    // If no valid files after validation, return early
-    if (imageFiles.length === 0 && audioFiles.length === 0) return;
-    
-    const totalFiles = imageFiles.length + audioFiles.length;
-    if (totalFiles === 0) return;
-    
-    // Mark as processing
-    this.isProcessingBatch = true;
-    console.log('🔄 Starting batch processing...');
-    
-    // Show progress indicator
-    this.showUploadProgress(0, totalFiles);
-    let processedCount = 0;
-    
-    const updateProgress = () => {
-      processedCount++;
-      this.showUploadProgress(processedCount, totalFiles);
-      
-      // Show completion message after all files processed
-      if (processedCount === totalFiles) {
-        console.log('✅ Batch processing complete!');
-        
-        // Mark as no longer processing
-        this.isProcessingBatch = false;
-        
-        this.hideUploadProgress();
-        
-        // Build completion message
-        let message = '';
-        if (imageFiles.length > 0 && audioFiles.length > 0) {
-          const imgText = imageFiles.length === 1 ? 'image' : 'images';
-          const trackText = audioFiles.length === 1 ? 'music track' : 'music tracks';
-          message = `${imageFiles.length} ${imgText} and ${audioFiles.length} ${trackText} successfully uploaded!`;
-        } else if (imageFiles.length > 0) {
-          const imgText = imageFiles.length === 1 ? 'image' : 'images';
-          message = `${imageFiles.length} ${imgText} successfully uploaded!`;
-        } else if (audioFiles.length > 0) {
-          const trackText = audioFiles.length === 1 ? 'music track' : 'music tracks';
-          message = `${audioFiles.length} ${trackText} successfully uploaded!`;
-        }
-        
-        this.showFeedback(message, 0x00ff00);
-        
-        // NOW start cooldown AFTER batch completes
-        this.dropCooldown = this.dropCooldownDuration;
-        
-        // Refresh gallery NOW that batch is complete
-        console.log('🔄 Refreshing gallery after batch completion...');
-        this.time.delayedCall(200, () => {
-            this.refreshGallery();
-            // Update toggle button states after content added
-            this.updateToggleButtonStates();
-        });
-        
-        // Force garbage collection hint (browser may or may not honor it)
-        if (window.gc) {
-            console.log('🗑️ Suggesting garbage collection...');
-            window.gc();
-        }
-      }
-    };
-    
-    // Process images
-    if (imageFiles.length > 0) {
-      imageFiles.forEach(file => {
-        const reader = new FileReader();
-        const isGif = file.name.toLowerCase().endsWith('.gif') || file.type === 'image/gif';
-        
-        reader.onload = async (event) => {
-          try {
-            if (isGif) {
-              await this.addCustomGif(event.target.result, file.name);
-              updateProgress();
-            } else {
-              const img = new Image();
-              img.src = event.target.result;
-              img.onload = () => {
-                try {
-                  this.addCustomTexture(event.target.result, img, file.name);
-                  updateProgress();
-                } catch (e) {
-                  console.error(`Failed to add texture ${file.name}:`, e);
-                  updateProgress(); // Still count as processed to avoid hanging
-                }
-              };
-              img.onerror = () => {
-                console.error(`Failed to load image ${file.name}`);
-                updateProgress(); // Still count as processed
-              };
-            }
-          } catch (e) {
-            console.error(`Failed to process ${file.name}:`, e);
-            updateProgress(); // Still count as processed to avoid hanging
-          }
-        };
-        
-        reader.onerror = () => {
-          console.error(`Failed to read file ${file.name}`);
-          updateProgress(); // Still count as processed
-        };
-        
-        if (isGif) {
-          reader.readAsArrayBuffer(file);
-        } else {
-          reader.readAsDataURL(file);
-        }
-      });
-    }
-    
-    // Process audio files
-    if (audioFiles.length > 0) {
-      audioFiles.forEach(file => {
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          try {
-            this.addCustomTrack(event.target.result, file.name);
-            updateProgress();
-          } catch (e) {
-            console.error(`Failed to add audio ${file.name}:`, e);
-            updateProgress(); // Still count as processed to avoid hanging
-          }
-        };
-        reader.onerror = () => {
-          console.error(`Failed to read audio file ${file.name}`);
-          updateProgress(); // Still count as processed
-        };
-        reader.readAsDataURL(file);
-      });
-    }
+    const added = [['image', 'PICTURE'], ['gif', 'GIF'], ['video', 'VIDEO'], ['audio', 'SONG']].filter(([k]) => done[k]).map(([k, name]) => `${done[k]} ${name}${done[k] > 1 ? 'S' : ''}`);
+    if (added.length) this.showFeedback(`${added.join(' + ')} ADDED!`, 0x00ff00);
+    if (problems.length) this.showFeedback(problems.slice(0, 2).join('\n') + (problems.length > 2 ? `\n+ ${problems.length - 2} more` : ''), 0xff6600);
+  }
+  /** uploads: [{ name, key, song }]. → the names of those that the browser did not store (main.js knows). */
+  async _notStored(uploads) {
+    const names = [];
+    for (const { name, key, song } of uploads) if ((await (song ? this.game.trackStored?.(key) : this.game.dancerStored?.(key))) === false) names.push(name);
+    return names;
   }
   scrollImageGallery(delta) {
-      this.imageScrollY += delta;
-      this.imageScrollY = Phaser.Math.Clamp(this.imageScrollY, 0, this.maxImageScrollY);
+      this.imageScrollY = Phaser.Math.Clamp(this.imageScrollY + delta, 0, this.maxImageScrollY);
       this.imageGalleryContainer.y = this.galleryViewportY - this.imageScrollY;
+      this._hideOutside(this.imageGalleryContainer, 60);
+  }
+  /** Cards that scrolled out of the window still caught clicks, over the buttons above it. */
+  _hideOutside(gallery, half) {
+      for (const card of gallery.list) card.setVisible(gallery.y + card.y + half > this.galleryViewportY && gallery.y + card.y - half < this.galleryViewportY + this.galleryViewportHeight);
   }
   
   scrollMusicGallery(delta) {
-      this.musicScrollY += delta;
-      this.musicScrollY = Phaser.Math.Clamp(this.musicScrollY, 0, this.maxMusicScrollY);
+      this.musicScrollY = Phaser.Math.Clamp(this.musicScrollY + delta, 0, this.maxMusicScrollY);
       this.musicGalleryContainer.y = this.galleryViewportY - this.musicScrollY;
+      this._hideOutside(this.musicGalleryContainer, 30);
   }
 
 
@@ -820,7 +642,7 @@ export default class ImageUploadScene extends Phaser.Scene {
     
     bg.on('pointerover', () => {
         this.tweens.add({ targets: btn, scale: 1.1, duration: 100 });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     
     bg.on('pointerout', () => {
@@ -828,7 +650,7 @@ export default class ImageUploadScene extends Phaser.Scene {
     });
     
     bg.on('pointerdown', () => {
-        this.sound.play('menu-click', { volume: 0.5 });
+        this.sound.play('menu-click', { volume: 0.5 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
         callback();
     });
     
@@ -878,7 +700,7 @@ export default class ImageUploadScene extends Phaser.Scene {
     if (!isDisabled) {
       bg.on('pointerover', () => {
           this.tweens.add({ targets: btn, scale: 1.05, duration: 100 });
-          this.sound.play('menu-click', { volume: 0.2 });
+          this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
       });
       
       bg.on('pointerout', () => {
@@ -886,7 +708,7 @@ export default class ImageUploadScene extends Phaser.Scene {
       });
       
       bg.on('pointerdown', () => {
-          this.sound.play('menu-click', { volume: 0.5 });
+          this.sound.play('menu-click', { volume: 0.5 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
           callback();
       });
     } else {
@@ -950,7 +772,7 @@ export default class ImageUploadScene extends Phaser.Scene {
     // Proxy Hover Effects
     fileInput.addEventListener('mouseenter', () => {
         this.tweens.add({ targets: buttonContainer, scale: 1.1, duration: 100 });
-        this.sound.play('menu-click', { volume: 0.2 });
+        this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     
     fileInput.addEventListener('mouseleave', () => {
@@ -958,7 +780,7 @@ export default class ImageUploadScene extends Phaser.Scene {
     });
     
     fileInput.addEventListener('mousedown', () => {
-        this.sound.play('menu-click', { volume: 0.5 });
+        this.sound.play('menu-click', { volume: 0.5 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
     });
     
     // Store reference for update/cleanup
@@ -979,46 +801,6 @@ export default class ImageUploadScene extends Phaser.Scene {
     this.updateDOMButtonPosition(fileInput, buttonContainer);
   }
   
-  /**
-   * Block 5: live search over dancers + tracks (+ videos). A real DOM <input>
-   * positioned over the canvas — reuses the fileInputs position-sync loop in
-   * update() and the shutdown() cleanup, same as the upload overlays.
-   */
-  _createSearchInput() {
-    // Invisible Phaser anchor the DOM input tracks (top-left, opposite CLEAR)
-    this.searchAnchor = this.add.rectangle(160, 40, 280, 36, 0x000000, 0);
-    
-    const input = document.createElement('input');
-    input.type = 'search';
-    input.placeholder = '🔎 search dancers & tracks…';
-    input.autocomplete = 'off';
-    input.style.position = 'absolute';
-    input.style.zIndex = '1000';
-    input.style.background = 'rgba(0,0,0,0.75)';
-    input.style.border = '2px solid #00ffff';
-    input.style.borderRadius = '6px';
-    input.style.color = '#ffffff';
-    input.style.fontFamily = 'Arial, sans-serif';
-    input.style.fontSize = '14px';
-    input.style.padding = '2px 8px';
-    input.style.outline = 'none';
-    document.body.appendChild(input);
-    
-    // 'input' fires for EVERY value change — typing, paste, autofill, IME
-    // commits, and the search field's ✕ clear button (keyup alone misses the
-    // non-keyboard edits).
-    input.addEventListener('input', () => {
-      if (this.searchQuery !== input.value) {
-        this.searchQuery = input.value;
-        this.refreshGalleryDebounced(120);
-      }
-    });
-    
-    if (!this.fileInputs) this.fileInputs = [];
-    this.fileInputs.push({ element: input, target: this.searchAnchor });
-    this.updateDOMButtonPosition(input, this.searchAnchor);
-  }
-
   updateDOMButtonPosition(element, target) {
     if (!this.scale || !this.scale.canvas) return;
     
@@ -1048,24 +830,11 @@ export default class ImageUploadScene extends Phaser.Scene {
     element.style.height = `${height}px`;
   }
 
-  update() {
+  update(time, delta) {
     // Draw animated liquid background
     this.drawLiquidBackground();
-    
-    // Decrease drop cooldown
-    if (this.dropCooldown > 0) {
-      this.dropCooldown--;
-      if (this.cooldownText) {
-          const seconds = Math.ceil(this.dropCooldown / 60);
-          this.cooldownText.setText(`UPLOAD COOLDOWN: ${seconds}s`);
-          this.cooldownText.setVisible(true);
-      }
-    } else {
-      if (this.cooldownText && this.cooldownText.visible) {
-          this.cooldownText.setVisible(false);
-      }
-    }
-    
+    this._moveBubbles(delta);
+        
     // Sync DOM button positions every frame (handles resize/orientation changes)
     if (this.fileInputs) {
         this.fileInputs.forEach(item => {
@@ -1076,10 +845,14 @@ export default class ImageUploadScene extends Phaser.Scene {
     }
   }
 
-  // DOM cleanup — invoked via the 'shutdown' event hook registered in create().
-  // NOTE: Phaser.Scene has no shutdown() to super-call; the old super.shutdown()
-  // would have thrown had this ever run.
+  // Clean up the DOM upload overlays when the scene shuts down.
+  // v2.2 fix: Phaser 3 never calls a Scene's own shutdown() method (it emits a 'shutdown'
+  // event instead) and Phaser.Scene has no shutdown() for super to call — so before v2.2 these
+  // invisible file inputs stayed on the page, over the next screen, after every Dancer Lab
+  // visit (two more per visit). create() now runs this on the scene's shutdown event.
   shutdown() {
+    for (const [eventName, fn] of this._canvasDragHandlers || []) this.game.canvas.removeEventListener(eventName, fn, false);
+    this._canvasDragHandlers = [];
       if (this.fileInputs) {
           this.fileInputs.forEach(item => {
               if (item.element && item.element.parentNode) {
@@ -1087,16 +860,6 @@ export default class ImageUploadScene extends Phaser.Scene {
               }
           });
           this.fileInputs = [];
-      }
-      // Unbind the canvas drag-and-drop listeners registered in
-      // setupDragAndDrop() — they close over this scene instance and would
-      // otherwise stack up (and fire on a dead scene) across re-entries.
-      if (this._canvasDragHandlers) {
-          const canvas = this.game.canvas;
-          this._canvasDragHandlers.forEach(([eventName, fn]) => {
-              canvas.removeEventListener(eventName, fn, false);
-          });
-          this._canvasDragHandlers = null;
       }
   }
 
@@ -1216,198 +979,23 @@ export default class ImageUploadScene extends Phaser.Scene {
   }
 
   createFizzBubbles() {
-      const { width, height } = this.scale;
-      
-      // 1. MICRO FIZZ (Tiny, very fast background bubbles)
-      for(let i=0; i<150; i++) {
-          const bubble = this.add.circle(
-              Phaser.Math.Between(0, width),
-              Phaser.Math.Between(0, height),
-              Phaser.Math.FloatBetween(0.5, 1.5),
-              0xffffff,
-              Phaser.Math.FloatBetween(0.1, 0.4)
-          );
-          bubble.setBlendMode(Phaser.BlendModes.ADD);
-          
-          this.tweens.add({
-              targets: bubble,
-              y: -50,
-              duration: Phaser.Math.Between(1000, 2500), // Very fast
-              repeat: -1,
-              delay: Phaser.Math.Between(0, 2000),
-              onRepeat: () => {
-                  bubble.y = height + 10;
-                  bubble.x = Phaser.Math.Between(0, width);
-              }
-          });
-      }
-      // 2. STANDARD BUBBLES (Normal fizz)
-      for(let i=0; i<80; i++) {
-          const bubble = this.add.circle(
-              Phaser.Math.Between(0, width),
-              Phaser.Math.Between(0, height),
-              Phaser.Math.Between(2, 5),
-              0xffffff,
-              Phaser.Math.FloatBetween(0.3, 0.7)
-          );
-          
-          this.tweens.add({
-              targets: bubble,
-              y: -50,
-              duration: Phaser.Math.Between(3000, 6000),
-              repeat: -1,
-              delay: Phaser.Math.Between(0, 4000),
-              onRepeat: () => {
-                  bubble.y = height + 10;
-                  bubble.x = Phaser.Math.Between(0, width);
-                  bubble.setAlpha(Phaser.Math.FloatBetween(0.3, 0.7));
-              }
-          });
-          
-          // Wobble
-          this.tweens.add({
-              targets: bubble,
-              x: '+=15',
-              duration: Phaser.Math.Between(500, 1000),
-              yoyo: true,
-              repeat: -1,
-              ease: 'Sine.easeInOut'
-          });
-      }
-      
-      // 3. MACRO BLOBS (Large, slow, distinct bubbles)
-      for(let i=0; i<15; i++) {
-          const blob = this.add.circle(
-              Phaser.Math.Between(0, width),
-              Phaser.Math.Between(0, height),
-              Phaser.Math.Between(8, 20),
-              0xffffff,
-              0.15
-          );
-          blob.setStrokeStyle(1, 0xffffff, 0.3);
-          
-          this.tweens.add({
-              targets: blob,
-              y: -100,
-              duration: Phaser.Math.Between(6000, 10000), // Slow
-              repeat: -1,
-              delay: Phaser.Math.Between(0, 5000),
-              onRepeat: () => {
-                  blob.y = height + 50;
-                  blob.x = Phaser.Math.Between(0, width);
-              }
-          });
-          
-          // Significant Wobble
-          this.tweens.add({
-              targets: blob,
-              x: '+=40',
-              scaleX: 1.1,
-              scaleY: 0.9,
-              duration: Phaser.Math.Between(1500, 2500),
-              yoyo: true,
-              repeat: -1,
-              ease: 'Sine.easeInOut'
-          });
+      const { width, height } = this.scale, rnd = Phaser.Math.FloatBetween;
+      const kind = (n, size, alpha, speed, sway) => Array.from({ length: n }, () => {
+          const r = rnd(...size), img = this.add.image(0, 0, 'sr-disc').setScale(r / 16).setAlpha(rnd(...alpha));
+          return { img, x: rnd(0, width), y: rnd(0, height), r, speed: rnd(...speed), sway, pace: rnd(1.5, 5), phase: rnd(0, 6.3) };
+      });
+      this.bubbles = [...kind(150, [0.7, 1.6], [0.1, 0.4], [320, 800], 0), ...kind(80, [2, 5], [0.3, 0.7], [130, 270], 8), ...kind(15, [8, 20], [0.1, 0.2], [80, 130], 20)];
+  }
+  _moveBubbles(ms) {
+      const { width, height } = this.scale, pace = this.registry.get('reducedMotion') === true ? 0.4 : 1, dt = Math.min(0.1, ms / 1000) * pace, t = this.time.now / 1000 * pace;
+      for (const b of this.bubbles) {
+          b.y -= b.speed * dt;
+          if (b.y < -30) { b.y = height + 30; b.x = Phaser.Math.Between(0, width); }
+          b.img.setPosition(b.x + b.sway * Math.sin(t * b.pace + b.phase), b.y);
       }
   }
 
-  async handleImageUpload(e) {
-    const files = Array.from(e.target.files);
-    if (files.length === 0) return;
-    
-    // Mobile detection and limits
-    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-    const MAX_BATCH = isMobile ? 1000 : 1000; // Max 1000 images at once (same for mobile/desktop)
-    
-    // Validate all files first
-    const validFiles = [];
-    const rejectedFiles = [];
-    let totalSize = 0;
-    
-    files.forEach(file => {
-        if (!this.validateFileSize(file, false)) {
-            rejectedFiles.push({
-                name: file.name,
-                reason: `exceeds ${this.formatFileSize(this.maxSizeFor(file, false))} limit`
-            });
-        } else {
-            validFiles.push(file);
-            totalSize += file.size;
-        }
-    });
-    
-    // Mobile batch limit warning
-    if (validFiles.length > MAX_BATCH) {
-        this.showFeedback(`MOBILE LIMIT: Processing first ${MAX_BATCH} files only`, 0xff6600);
-        validFiles.splice(MAX_BATCH); // Keep only first MAX_BATCH files
-    }
-    
-    // Check total size
-    if (totalSize > this.MAX_TOTAL_UPLOAD) {
-        this.showFeedback(`BATCH EXCEEDS ${this.formatFileSize(this.MAX_TOTAL_UPLOAD)} LIMIT`, 0xff0000);
-        return;
-    }
-    
-    // Show rejection feedback if any
-    if (rejectedFiles.length > 0) {
-        const rejectMsg = rejectedFiles.length === 1 
-            ? `${rejectedFiles[0].name}: ${rejectedFiles[0].reason}`
-            : `${rejectedFiles.length} files rejected (size limits exceeded)`;
-        this.showFeedback(rejectMsg, 0xff6600);
-    }
-    
-    // SEQUENTIAL processing for mobile (prevents memory crash)
-    if (validFiles.length > 0) {
-        this.showUploadProgress(0, validFiles.length);
-        
-        for (let i = 0; i < validFiles.length; i++) {
-            const file = validFiles[i];
-            const isGif = file.name.toLowerCase().endsWith('.gif') || file.type === 'image/gif';
-            
-            try {
-                if (isGif) {
-                    // Read as ArrayBuffer for GIF
-                    const arrayBuffer = await this.readFileAsync(file, 'arraybuffer');
-                    await this.addCustomGif(arrayBuffer, file.name);
-                } else {
-                    // Read as DataURL for images
-                    const dataUrl = await this.readFileAsync(file, 'dataurl');
-                    await this.loadImageAsync(dataUrl, file.name);
-                }
-                
-                // Update progress after each file
-                this.showUploadProgress(i + 1, validFiles.length);
-                
-                // Small delay between files on mobile to prevent crash
-                if (isMobile && i < validFiles.length - 1) {
-                    await new Promise(resolve => setTimeout(resolve, 100));
-                }
-                
-            } catch (error) {
-                console.error(`Failed to process ${file.name}:`, error);
-                this.showFeedback(`ERROR: ${file.name} failed to process`, 0xff0000);
-            }
-        }
-        
-        // Final feedback
-        const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
-        let message = validFiles.length === 1 
-            ? "IMAGE ADDED!" 
-            : `${validFiles.length} IMAGES ADDED!`;
-        
-        // iOS-specific tip if they hit the 24 limit
-        if (isIOS && validFiles.length >= 24) {
-            message += " - Tap UPLOAD IMAGES again to add more!";
-        }
-        
-        this.showFeedback(message);
-        this.hideUploadProgress();
-        
-        // Refresh UI components immediately
-        this.updateToggleButtonStates();
-    }
-  }
+  handleImageUpload(e) { return this.addFiles(Array.from(e.target.files)); }
   
   // Helper: Read file as Promise
   readFileAsync(file, type = 'dataurl') {
@@ -1424,15 +1012,12 @@ export default class ImageUploadScene extends Phaser.Scene {
     });
   }
   
-  // Helper: Load image and add texture as Promise
-  loadImageAsync(dataUrl, fileName = null) {
+  /** A picture file, as a data URL → a dancer. */
+  loadImageAsync(dataUrl) {
     return new Promise((resolve, reject) => {
         const img = new Image();
-        img.onload = () => {
-            this.addCustomTexture(dataUrl, img, fileName);
-            resolve();
-        };
-        img.onerror = reject;
+        img.onload = () => this.addCustomTexture(dataUrl, img).then(resolve, reject);
+        img.onerror = () => reject(new Error('this picture can not be read'));
         img.src = dataUrl;
     });
   }
@@ -1494,7 +1079,7 @@ export default class ImageUploadScene extends Phaser.Scene {
             if (!this.validateFileSize(file, true)) {
                 rejectedFiles.push({
                     name: file.name,
-                    reason: `exceeds ${this.formatFileSize(this.MAX_AUDIO_SIZE)} limit`
+                    reason: this.sizeProblem(file, true)
                 });
             } else {
                 audioFiles.push(file);
@@ -1543,6 +1128,7 @@ export default class ImageUploadScene extends Phaser.Scene {
         
         let successCount = 0;
         let failCount = 0;
+        const uploads = [];
         
         for (let i = 0; i < audioFiles.length; i++) {
             const file = audioFiles[i];
@@ -1569,8 +1155,9 @@ export default class ImageUploadScene extends Phaser.Scene {
                 
                 console.log(`✓ File read successfully: ${file.name} (${dataUrl.length} chars)`);
                 
-                // Add to game with error handling
-                this.addCustomTrack(dataUrl, file.name);
+                // Add to game with error handling (the browser decodes it first: a file it can not play is not added)
+                uploads.push({ name: file.name, key: await this.addCustomTrack(dataUrl, file.name), song: true });
+                if (!this.sys.isActive()) return;                 // left the Lab meanwhile; what was added is saved
                 successCount++;
                 
                 // Update progress after each file
@@ -1589,9 +1176,10 @@ export default class ImageUploadScene extends Phaser.Scene {
                 failCount++;
                 
                 // Show specific error message
-                const errorMsg = error.message.includes('timeout') 
+                if (!this.sys.isActive()) return;
+                const errorMsg = error.message.includes('timeout')
                     ? `${file.name}: File too large or slow to read`
-                    : `${file.name}: Processing failed`;
+                    : error.message === CANT_PLAY ? `${file.name}: ${CANT_PLAY}` : `${file.name}: Processing failed`;
                 this.showFeedback(errorMsg, 0xff0000);
                 
                 // Update progress anyway to keep moving
@@ -1616,8 +1204,11 @@ export default class ImageUploadScene extends Phaser.Scene {
             }
         }
         
+        const lost = await this._notStored(uploads);
+        if (!this.sys.isActive()) return;
         const feedbackColor = successCount > 0 ? 0x00ff00 : 0xff0000;
         this.showFeedback(msg, feedbackColor);
+        if (lost.length) this.showFeedback(`${lost[0]}${lost.length > 1 ? ` + ${lost.length - 1} more` : ''}: ${ONLY_HERE}`, 0xff6600);
         this.hideUploadProgress();
         
         // Refresh UI components immediately if any succeeded
@@ -1649,27 +1240,30 @@ export default class ImageUploadScene extends Phaser.Scene {
         document.body.removeChild(fileInput);
     };
   }
-  addCustomTrack(base64Data, fileName) {
+  /**
+   * Adds a song (or replaces the one with the same title). → its key.
+   * v2.4: the browser decodes it first. A file it can not read is refused with CANT_PLAY and nothing is
+   * kept of it; it used to be reported as added, stayed in the list and never played. A song of the
+   * same title is only replaced by one that can be played.
+   */
+  async addCustomTrack(base64Data, fileName) {
       const title = fileName.replace(/\.[^/.]+$/, "");
-      
+
       console.log(`🎵 Adding track to registry: ${fileName} (data length: ${base64Data.length})`);
-      
+      const sound = await decodeSong(this.sound, base64Data);
+      if (!sound) throw new Error(CANT_PLAY);
+
       // Check if a track with this title already exists
       let customTracks = this.registry.get('customTracks') || [];
       const audioData = this.registry.get('customAudioData') || {};
-      
+
       const existingTrack = customTracks.find(t => t.title === title);
       let key;
-      
+
       if (existingTrack) {
           // Replace existing track with same name
           key = existingTrack.key;
           console.log(`🔄 Replacing existing track: ${title}`);
-          
-          // Remove old audio from cache
-          if (this.cache.audio.exists(key)) {
-              this.cache.audio.remove(key);
-          }
       } else {
           // Generate unique key for new track
           const timestamp = new Date().getTime();
@@ -1706,382 +1300,71 @@ export default class ImageUploadScene extends Phaser.Scene {
           console.warn(`⚠️ Track ${key} will be available this session only (not persisted)`);
       }
       
-      // Decode audio asynchronously in background (non-blocking)
-      const decodeDelay = Math.random() * 100;
-      setTimeout(() => {
-          try {
-              console.log(`🔊 Attempting to decode audio for ${key}...`);
-              this.sound.decodeAudio(key, base64Data);
-              console.log(`✓ Audio decode started for ${key}`);
-          } catch (e) {
-              console.error(`❌ Failed to decode audio for ${fileName}:`, e);
-          }
-      }, decodeDelay);
-      
+      this.cache.audio.add(key, sound);                 // ready to play; a song of the same title is replaced here
+      this._deadSongs?.delete(key);
+
       // Refresh gallery (debounced for batch uploads)
-      this.refreshGalleryDebounced();
-      
+      if (this.sys.isActive()) this.refreshGalleryDebounced();          // decoding takes a while: the Lab may have been left
+
       console.log(`✅ Track processing complete: ${fileName}`);
-  }
-  resizeImageIfNeeded(img, minHeight = 1000, quality = 0.8) {
-      // Calculate dimensions while maintaining aspect ratio
-      let width = img.width;
-      let height = img.height;
-      const aspectRatio = width / height;
-      
-      // Check if image is too small (height < minimum)
-      // For this game, we want high quality silhouettes, so we upscale if needed
-      if (height < minHeight) {
-          height = minHeight;
-          width = height * aspectRatio;
-      }
-      
-      // Create canvas and resize
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      
-      // Use high-quality image smoothing
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      
-      // Draw resized image
-      ctx.drawImage(img, 0, 0, width, height);
-      
-      // CRITICAL: Use PNG to preserve transparency for dancer silhouettes
-      // We check if the input image source hints at PNG or if it likely has transparency
-      // For this project, we'll default to PNG for dancers to ensure they work as silhouettes
-      return canvas.toDataURL('image/png');
+      return key;
   }
   
-  addCustomTexture(base64Data, originalImg = null, fileName = null) {
-      // Resize image if needed to optimize storage
-      let processedData = base64Data;
-      if (originalImg) {
-          processedData = this.resizeImageIfNeeded(originalImg);
-      }
-      
-      let customDancers = this.registry.get('customDancers') || [];
-      const imageData = this.registry.get('customImageData') || {};
-      
-      // 1. Content Fingerprinting
-      const fingerprint = processedData.substring(0, 500);
-      const contentDuplicateKey = Object.keys(imageData).find(k => {
-          const existingData = imageData[k];
-          return existingData && existingData.substring(0, 500) === fingerprint;
-      });
-      
-      // 2. Filename Matching (only if fileName provided)
-      let nameDuplicateKey = null;
-      if (fileName) {
-          const nameToMatch = fileName.toLowerCase();
-          // We can't easily map keys back to filenames unless we store them, 
-          // but if the content matches, we've already found it.
-      }
-      
-      const duplicateKey = contentDuplicateKey || nameDuplicateKey;
-      
-      if (duplicateKey) {
-          console.log(`🔄 Duplicate detected, replacing old entry: ${duplicateKey}`);
-          
-          // Remove old key from dancers list
-          customDancers = customDancers.filter(k => k !== duplicateKey);
-          
-          // Cleanup old texture safely after a delay to avoid Phaser race conditions
-          const oldKey = duplicateKey;
-          this.time.delayedCall(100, () => {
-              if (this.textures.exists(oldKey)) {
-                  this.textures.remove(oldKey);
-              }
-          });
-          
-          // Remove from data storage
-          delete imageData[duplicateKey];
-      }
-      
-      // ALWAYS generate a fresh key to avoid Phaser internal key-reuse bugs
-      const timestamp = new Date().getTime();
-      const random = Math.floor(Math.random() * 10000);
-      const newKey = `custom-dancer-${timestamp}-${random}`;
-      
-      // Add new key to dancers list
-      customDancers.push(newKey);
-      
-      // Add to Phaser Texture Manager
-      this.textures.addBase64(newKey, processedData);
-      
-      // Store image data
-      imageData[newKey] = processedData;
-      this.registry.set('customImageData', imageData);
-      
-      // Update dancers list in registry
-      try {
-          this.registry.set('customDancers', customDancers);
-      } catch (e) {
-          // Quota error already handled by main.js listener
-      }
-      
-      // Refresh Gallery (debounced to handle batch uploads efficiently)
+  _newKey() { return `custom-dancer-${Date.now()}-${Math.floor(Math.random() * 1e6)}`; }
+  _addDancer(key) { this.registry.set('customDancers', [...(this.registry.get('customDancers') || []), key]); }
+
+  /** Adds a still picture, at the size it is needed. The very same picture is not added twice. */
+  async addCustomTexture(dataUrl, img = null) {
+      const data = img ? shrinkPicture(img) : dataUrl, images = this.registry.get('customImageData') || {};
+      const twin = (this.registry.get('customDancers') || []).find(k => images[k] === data);
+      if (twin) return twin;
+      const key = this._newKey();
+      this.registry.set('customImageData', { ...images, [key]: data });
+      this._addDancer(key);
+      await ensureDancer(this.game, key);
       this.refreshGalleryDebounced();
+      return key;
   }
   
   async addCustomGif(arrayBuffer, fileName) {
-    try {
       const gif = parseGIF(arrayBuffer);
-      const frames = decompressFrames(gif, true);
-      
-      console.log(`🎬 Processing GIF: ${fileName}, ${frames.length} frames`);
-      
-      // Check for existing GIF with same name
-      let customDancers = this.registry.get('customDancers') || [];
-      const customAnims = this.registry.get('customAnimations') || {};
-      const imageData = this.registry.get('customImageData') || {};
-      
-      // Search for existing GIF by checking if it has animation data
-      const gifName = fileName.replace(/\.[^/.]+$/, "");
-      
-      // Look for a duplicate key by name (GIF keys often include the original filename or parts of it)
-      // Actually, since keys are random, we'll store the filename in the metadata for future matching.
-      // For now, let's match by looking at customAnimations keys that exist in customDancers
-      const existingGifKey = Object.keys(customAnims).find(k => {
-          const anim = customAnims[k];
-          return anim && anim.fileName === fileName;
-      });
-      
-      let key;
-      let isReplacement = false;
-      
-      if (existingGifKey) {
-          key = existingGifKey;
-          isReplacement = true;
-          console.log(`🔄 Replacing existing GIF: ${key}`);
-          
-          // Cleanup old animation and textures safely after a delay
-          const oldKey = key;
-          const oldAnimData = customAnims[oldKey];
-          
-          this.time.delayedCall(100, () => {
-              const oldAnimKey = `${oldKey}-anim`;
-              if (this.anims.exists(oldAnimKey)) {
-                  this.anims.remove(oldAnimKey);
-              }
-              
-              if (oldAnimData && oldAnimData.frameKeys) {
-                  oldAnimData.frameKeys.forEach(frameKey => {
-                      if (this.textures.exists(frameKey)) {
-                          this.textures.remove(frameKey);
-                      }
-                  });
-              }
-              
-              if (this.textures.exists(oldKey)) {
-                  this.textures.remove(oldKey);
-              }
-          });
-          
-          // Remove from dancers list so we don't have duplicates
-          customDancers = customDancers.filter(k => k !== oldKey);
-          delete customAnims[oldKey];
-      }
-      
-      // ALWAYS generate a fresh key for the new GIF
-      const timestamp = new Date().getTime();
-      const random = Math.floor(Math.random() * 10000);
-      const newKey = `custom-dancer-${timestamp}-${random}`;
-      key = newKey; // Use the new key for everything below
-      
-      // Calculate scaling if needed (minimum height 1000px)
-      // Use first frame dimensions if lsds is unavailable
-      const originalWidth = gif.lsds?.width || frames[0]?.dims?.width || 400;
-      const originalHeight = gif.lsds?.height || frames[0]?.dims?.height || 400;
-      const minHeight = 1000;
-      let targetWidth = originalWidth;
-      let targetHeight = originalHeight;
-      let scaleFactor = 1;
-
-      if (originalHeight < minHeight) {
-          scaleFactor = minHeight / originalHeight;
-          targetHeight = minHeight;
-          targetWidth = originalWidth * scaleFactor;
-          console.log(`📏 GIF upscaling applied: ${originalHeight}px → ${targetHeight}px (scale: ${scaleFactor.toFixed(2)})`);
-      }
-
-      // We'll need a temp canvas for the original sized frame before upscaling
-      const tempCanvas = document.createElement('canvas');
-      tempCanvas.width = originalWidth;
-      tempCanvas.height = originalHeight;
-      const tempCtx = tempCanvas.getContext('2d');
-
-      // Helper to process a frame into a base64 string (with scaling)
-      const processFrame = (frame) => {
-          // Clear temp canvas for new frame
-          tempCtx.clearRect(0, 0, originalWidth, originalHeight);
-          
-          // Create imageData for the patch
-          const patchData = tempCtx.createImageData(frame.dims.width, frame.dims.height);
-          patchData.data.set(frame.patch);
-          
-          // Draw patch onto temp canvas at its correct offset
-          tempCtx.putImageData(patchData, frame.dims.left, frame.dims.top);
-          
-          // Now draw from tempCanvas to the targetCanvas (which might be upscaled)
-          const targetCanvas = document.createElement('canvas');
-          targetCanvas.width = targetWidth;
-          targetCanvas.height = targetHeight;
-          const targetCtx = targetCanvas.getContext('2d');
-          
-          if (scaleFactor !== 1) {
-              targetCtx.imageSmoothingEnabled = true;
-              targetCtx.imageSmoothingQuality = 'high';
-              targetCtx.drawImage(tempCanvas, 0, 0, targetWidth, targetHeight);
-          } else {
-              targetCtx.drawImage(tempCanvas, 0, 0);
-          }
-          
-          return targetCanvas.toDataURL('image/png');
-      };
-
-      // Process all frames for animation
-      const frameKeys = [];
-      const frameData = []; // Store base64 data for cross-scene texture recreation
-      
-      for (let i = 0; i < frames.length; i++) {
-        const frameBase64 = processFrame(frames[i]);
-        const frameKey = `${key}-frame-${i}`;
-        
-        this.textures.addBase64(frameKey, frameBase64);
-        frameKeys.push({ key: frameKey, delay: frames[i].delay });
-        frameData.push({ key: frameKey, base64: frameBase64 });
-      }
-      
-      const firstFrameBase64 = frameData[0].base64;
-      
-      console.log(`✓ Created ${frameKeys.length} upscaled frame textures for ${key}`);
-      
-      // Create animation
-      const animKey = `${key}-anim`;
-      this.anims.create({
-        key: animKey,
-        frames: frameKeys.map(f => ({ key: f.key })),
-        frameRate: 1000 / (frames[0].delay || 100),
-        repeat: -1
-      });
-      
-      console.log(`✓ Created animation: ${animKey}, frameRate: ${1000 / (frames[0].delay || 100)}`);
-      
-      // Store metadata about this animation in the registry WITH base64 data
-      // customAnims was already declared at the beginning of this function
-      customAnims[key] = {
-        fileName: fileName, // Store for duplicate matching
-        frameKeys: frameKeys.map(f => f.key),
-        frameData: frameData, // Include base64 data for cross-scene recreation
-        frameRate: 1000 / (frames[0].delay || 100)
-      };
-      try {
-          this.registry.set('customAnimations', customAnims);
-      } catch (e) {
-          // Quota error handled by main.js listener
-      }
-      
-      console.log(`✓ Stored animation metadata with ${frameData.length} frame base64 strings for ${key}`);
-      
-      // Add main texture to manager
-      this.textures.addBase64(key, firstFrameBase64);
-      
-      // Add to custom dancers list
-      customDancers.push(key);
-      
-      try {
-          this.registry.set('customDancers', customDancers);
-      } catch (e) {
-          // Quota error handled by main.js listener
-      }
-      
-      console.log(`✓ GIF ${isReplacement ? 'replaced' : 'added'}: ${key}`);
-      
+      return this._addAnimation(await gifPictures(gif, decompressFrames(gif, true)), fileName);
+  }
+  /** pictures: [{ data, ms }] — from a GIF, or drawn here. */
+  async _addAnimation(pictures, fileName) {
+      if (pictures.length < 2) return this.addCustomTexture(pictures[0].data);
+      const anims = this.registry.get('customAnimations') || {};
+      // the same pictures at another speed are another animation (the speed of the first one used to stay)
+      const same = (a) => a && a.frameData && a.frameData.length === pictures.length && a.frameData.every((f, i) => f.base64 === pictures[i].data && f.ms === pictures[i].ms);
+      const twin = (this.registry.get('customDancers') || []).find(k => same(anims[k]));
+      if (twin) return twin;
+      const key = this._newKey(), frameData = pictures.map((p, i) => ({ key: `${key}-frame-${i}`, base64: p.data, ms: p.ms }));
+      this.registry.set('customAnimations', { ...anims, [key]: { fileName, frameKeys: frameData.map(f => f.key), frameData, frameRate: 1000 / pictures[0].ms } });
+      this._addDancer(key);
+      await ensureDancer(this.game, key);
       this.refreshGalleryDebounced();
-    } catch (e) {
-      console.error('Failed to process GIF:', e);
-      this.showFeedback('FAILED TO PROCESS GIF', 0xff0000);
-    }
+      return key;
   }
   
-  arrayBufferToBase64(buffer) {
-    let binary = '';
-    const bytes = new Uint8Array(buffer);
-    const len = bytes.byteLength;
-    for (let i = 0; i < len; i++) {
-      binary += String.fromCharCode(bytes[i]);
-    }
-    return window.btoa(binary);
-  }
   
-  base64ToArrayBuffer(base64) {
-    const binaryString = window.atob(base64.split(',')[1]);
-    const len = binaryString.length;
-    const bytes = new Uint8Array(len);
-    for (let i = 0; i < len; i++) {
-      bytes[i] = binaryString.charCodeAt(i);
-    }
-    return bytes.buffer;
-  }
-  removeCustomDancer(keyToRemove) {
-      console.log(`🗑️ Removing dancer: ${keyToRemove}`);
-      let customDancers = this.registry.get('customDancers') || [];
-      customDancers = customDancers.filter(key => key !== keyToRemove);
-      
-      // Remove from persistent storage (registry triggers auto-save)
-      const imageData = this.registry.get('customImageData') || {};
-      delete imageData[keyToRemove];
-      
-      // Immediately trigger UI update
-      this.registry.set('customDancers', customDancers);
-      this.registry.set('customImageData', imageData);
-      
-      // Stop rendering the items immediately to avoid "isGLTexture" crash
-      this.refreshGallery();
-      
-      // Update toggle buttons after removing content
+  removeCustomDancer(key) {
+      const gif = forgetDancer(this.game, key);              // also frees a GIF's frames, which used to stay behind
+      this.refreshGallery();                                 // nothing may show the picture when it goes
       this.updateToggleButtonStates();
-      
-      // Cleanup texture after a safer delay
-      this.time.delayedCall(300, () => {
-          if (this.textures.exists(keyToRemove)) {
-              this.textures.remove(keyToRemove);
-              console.log(`✓ Texture removed from manager: ${keyToRemove}`);
-          }
-      });
-      
-      this.showFeedback("IMAGE REMOVED");
+      this.time.delayedCall(300, () => dropDancerArt(this.game, key, gif));
+      this.showFeedback('DANCER REMOVED');
   }
 
   clearCustomDancers() {
-      console.log('🗑️🗑️🗑️ CLEAR ALL BUTTON FUNCTION CALLED! 🗑️🗑️🗑️');
-      
-      const customDancers = this.registry.get('customDancers') || [];
-      const customAnims = this.registry.get('customAnimations') || {};
-      const customTracks = this.registry.get('customTracks') || [];
-      
-      console.log(`📊 Before clear: ${customDancers.length} images, ${customTracks.length} tracks`);
-      
-      if (customDancers.length === 0 && customTracks.length === 0) {
-          console.log('❌ Nothing to clear');
-          this.showFeedback("NO CONTENT TO CLEAR", 0xff6600);
-          return;
-      }
-      
-      const totalToDelete = customDancers.length + customTracks.length;
-      
-      // Show custom confirmation UI instead of browser confirm
-      this.showDeleteConfirmation(totalToDelete, customDancers, customAnims, customTracks);
+      const customDancers = this.registry.get('customDancers') || [], customTracks = this.registry.get('customTracks') || [], videos = this.registry.get('customVideos') || [];
+      const total = customDancers.length + customTracks.length + videos.length;
+      if (!total) { this.showFeedback('NO CONTENT TO CLEAR', 0xff6600); return; }
+      this.showDeleteConfirmation(total, customDancers, this.registry.get('customAnimations') || {}, customTracks, videos);
   }
   
-  showDeleteConfirmation(total, customDancers, customAnims, customTracks) {
+  showDeleteConfirmation(total, customDancers, customAnims, customTracks, videos) {
       const { width, height } = this.scale;
-      
-      console.log('🔔 Showing custom confirmation dialog...');
-      
+      this._pageInputs(false);      
       // Create confirmation overlay
       const confirmOverlay = this.add.container(width / 2, height / 2);
       confirmOverlay.setDepth(25000);
@@ -2101,7 +1384,7 @@ export default class ImageUploadScene extends Phaser.Scene {
       }).setOrigin(0.5);
       
       // Count text centered between title and warning
-      const countText = this.add.text(0, -40, `${customDancers.length} images\n${customTracks.length} music tracks`, {
+      const countText = this.add.text(0, -40, `${customDancers.length} pictures and GIFs, ${videos.length} videos\n${customTracks.length} songs`, {
           fontSize: '24px',
           fontFamily: 'Arial',
           color: '#ffff00',
@@ -2145,7 +1428,7 @@ export default class ImageUploadScene extends Phaser.Scene {
       // Hover effects
       yesBg.on('pointerover', () => {
           this.tweens.add({ targets: [yesBg, yesText], scale: 1.1, duration: 100 });
-          this.sound.play('menu-click', { volume: 0.2 });
+          this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
       });
       yesBg.on('pointerout', () => {
           this.tweens.add({ targets: [yesBg, yesText], scale: 1.0, duration: 100 });
@@ -2153,7 +1436,7 @@ export default class ImageUploadScene extends Phaser.Scene {
       
       noBg.on('pointerover', () => {
           this.tweens.add({ targets: [noBg, noText], scale: 1.1, duration: 100 });
-          this.sound.play('menu-click', { volume: 0.2 });
+          this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
       });
       noBg.on('pointerout', () => {
           this.tweens.add({ targets: [noBg, noText], scale: 1.0, duration: 100 });
@@ -2161,24 +1444,25 @@ export default class ImageUploadScene extends Phaser.Scene {
       
       // YES clicked - DELETE
       yesBg.on('pointerdown', () => {
-          console.log('✅ User clicked YES - DELETING');
-          this.sound.play('menu-click', { volume: 0.5 });
+          this.sound.play('menu-click', { volume: 0.5 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
           
-          // Remove confirmation overlay
           confirmOverlay.destroy();
-          
-          // Start deletion
-          this.showDeletionProgress(total, customDancers, customAnims, customTracks);
+          this._pageInputs(true);
+          // a video leaves the list once its file is deleted, a moment later: the gallery is drawn again then
+          Promise.all(videos.map(v => deleteVideo(this.game, v.key))).then((gone) => {
+              if (!this.sys.isActive()) return;
+              this.refreshGallery();
+              if (gone.includes(false)) this.showFeedback('A VIDEO WAS NOT REMOVED — TRY AGAIN', 0xff6600);
+          });
+          this.showDeletionProgress(customDancers.length + customTracks.length, customDancers, customAnims, customTracks);
       });
       
       // NO clicked - CANCEL
       noBg.on('pointerdown', () => {
-          console.log('❌ User clicked CANCEL');
-          this.sound.play('menu-click', { volume: 0.5 });
+          this.sound.play('menu-click', { volume: 0.5 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
           
-          // Remove confirmation overlay
           confirmOverlay.destroy();
-          
+          this._pageInputs(true);
           this.showFeedback("DELETION CANCELLED", 0xff6600);
       });
   }
@@ -2187,7 +1471,6 @@ export default class ImageUploadScene extends Phaser.Scene {
       const { width, height } = this.scale;
       
       // IMMEDIATELY clear gallery to stop rendering old textures
-      console.log('🗑️ Step 0: Clearing gallery display IMMEDIATELY...');
       this.imageGalleryContainer.removeAll(true);
       this.musicGalleryContainer.removeAll(true);
       if (this.emptyText) {
@@ -2228,7 +1511,7 @@ export default class ImageUploadScene extends Phaser.Scene {
       let deleted = 0;
       
       // Clear registry FIRST
-      console.log('🗑️ Step 1: Clearing registry...');
+      customDancers.forEach(key => clearRoles(this.game, key));
       this.registry.set('customDancers', []);
       this.registry.set('customImageData', {});
       this.registry.set('customAnimations', {});
@@ -2236,7 +1519,6 @@ export default class ImageUploadScene extends Phaser.Scene {
       this.registry.set('customAudioData', {});
       
       // Clear localStorage
-      console.log('🗑️ Step 2: Clearing localStorage...');
       try {
           localStorage.removeItem('shuffleRushCustomDancers');
           localStorage.removeItem('shuffleRushCustomDancers_lz');
@@ -2248,40 +1530,16 @@ export default class ImageUploadScene extends Phaser.Scene {
           localStorage.removeItem('shuffleRushCustomTracks_lz');
           localStorage.removeItem('shuffleRushCustomAudioData');
           localStorage.removeItem('shuffleRushCustomAudioData_lz');
-          console.log('✓ localStorage cleared');
       } catch (e) {
           console.error('Failed to clear localStorage:', e);
       }
       
       // Delete textures with progress bar
-      console.log('🗑️ Step 3: Deleting textures and audio...');
       const deleteNext = () => {
           if (deleted < total) {
               // Delete dancers
               if (deleted < customDancers.length) {
-                  const key = customDancers[deleted];
-                  
-                  // Delete GIF frames FIRST (before main texture)
-                  if (customAnims[key] && customAnims[key].frameKeys) {
-                      customAnims[key].frameKeys.forEach(frameKey => {
-                          if (this.textures.exists(frameKey)) {
-                              try {
-                                  this.textures.remove(frameKey);
-                              } catch (e) {
-                                  console.warn(`Failed to remove frame ${frameKey}:`, e);
-                              }
-                          }
-                      });
-                  }
-                  
-                  // Then delete main texture
-                  if (this.textures.exists(key)) {
-                      try {
-                          this.textures.remove(key);
-                      } catch (e) {
-                          console.warn(`Failed to remove texture ${key}:`, e);
-                      }
-                  }
+                  try { dropDancerArt(this.game, customDancers[deleted], customAnims[customDancers[deleted]]); } catch (e) { console.warn('Could not free', customDancers[deleted], e); }
               } else {
                   // Delete tracks
                   const trackIndex = deleted - customDancers.length;
@@ -2307,9 +1565,7 @@ export default class ImageUploadScene extends Phaser.Scene {
               // Continue deletion
               this.time.delayedCall(10, deleteNext);
           } else {
-              // All done!
-              console.log('✅ ALL ITEMS DELETED!');
-              
+              // All done!              
               // Update UI to show success
               title.setText('✅ DELETION COMPLETE! ✅');
               title.setColor('#00ff00');
@@ -2368,212 +1624,24 @@ export default class ImageUploadScene extends Phaser.Scene {
       this.showFeedback("TRACK REMOVED");
   }
   
-  /** Block 3: remove a video from the library (registry list + stored blob). */
-  removeCustomVideo(keyToRemove) {
-      console.log(`🗑️ Removing video: ${keyToRemove}`);
-      const customVideos = (this.registry.get('customVideos') || []).filter(v => v.key !== keyToRemove);
-      this.registry.set('customVideos', customVideos);
-      if (this.registry.get('selectedVideoKey') === keyToRemove) {
-          this.registry.set('selectedVideoKey', null);
-      }
-      // deleteBlob resolves a boolean (never rejects) — check it, don't .catch it.
-      MediaLibrary.deleteBlob('video:' + keyToRemove).then(ok => {
-          if (!ok) console.warn('video blob delete failed:', keyToRemove);
-      });
-      const thumbKey = 'vthumb-' + keyToRemove;
-      if (this.textures.exists(thumbKey)) this.textures.remove(thumbKey);
-      this.refreshGallery();
-      this.showFeedback("VIDEO REMOVED");
-  }
-  
-  /**
-   * Block 3: grab one frame from a stored video blob as a preview texture
-   * ('vthumb-<key>'), via a temporary <video> + canvas (no VideoActor needed —
-   * we want a single frame, not a live texture). Refreshes the gallery when done.
-   */
-  async _ensureVideoThumb(videoKey) {
-      const thumbKey = 'vthumb-' + videoKey;
-      if (this.textures.exists(thumbKey)) return;
-      if (!this._thumbsInFlight) this._thumbsInFlight = new Set();
-      if (this._thumbsInFlight.has(videoKey)) return;
-      this._thumbsInFlight.add(videoKey);
-      
-      let url = null;
-      const video = document.createElement('video');
-      const cleanup = () => {
-          video.remove();
-          if (url) URL.revokeObjectURL(url);
-          this._thumbsInFlight.delete(videoKey);
-      };
-      try {
-          const blob = await MediaLibrary.getBlob('video:' + videoKey);
-          if (!blob) { cleanup(); return; }
-          url = URL.createObjectURL(blob);
-          video.muted = true;
-          video.playsInline = true;
-          video.style.display = 'none';
-          video.src = url;
-          document.body.appendChild(video);
-          
-          await new Promise((resolve, reject) => {
-              const timeout = setTimeout(() => reject(new Error('thumb timeout')), 8000);
-              video.onloadeddata = () => { clearTimeout(timeout); resolve(); };
-              video.onerror = () => { clearTimeout(timeout); reject(new Error('video error')); };
-          });
-          // Seek a moment in so the frame isn't a black lead-in
-          video.currentTime = Math.min(0.5, (video.duration || 1) / 2);
-          await new Promise(resolve => {
-              const timeout = setTimeout(resolve, 2000);
-              video.onseeked = () => { clearTimeout(timeout); resolve(); };
-          });
-          
-          const scale = Math.min(1, 160 / Math.max(video.videoWidth, video.videoHeight));
-          const w = Math.max(2, Math.round(video.videoWidth * scale));
-          const h = Math.max(2, Math.round(video.videoHeight * scale));
-          const canvas = document.createElement('canvas');
-          canvas.width = w; canvas.height = h;
-          canvas.getContext('2d').drawImage(video, 0, 0, w, h);
-          cleanup();
-          
-          if (this.textures.exists(thumbKey)) this.textures.remove(thumbKey);
-          this.textures.addBase64(thumbKey, canvas.toDataURL('image/jpeg', 0.7));
-          // addBase64 is async — refresh the gallery once the texture lands
-          this.textures.once('addtexture-' + thumbKey, () => {
-              if (this.scene.isActive()) this.refreshGalleryDebounced(100);
-          });
-      } catch (e) {
-          console.warn(`video thumb failed for ${videoKey}:`, e.message || e);
-          cleanup();
-      }
-  }
-  
   async restoreCustomAssets() {
-      console.log('=== ImageUploadScene: Restoring Custom Assets ===');
-      
-      // Load from registry (which is already populated from localStorage in main.js preBoot)
-      let imageData = this.registry.get('customImageData') || {};
-      let customDancers = this.registry.get('customDancers') || [];
-      let customAnimations = this.registry.get('customAnimations') || {};
-      let audioData = this.registry.get('customAudioData') || {};
-      let customTracks = this.registry.get('customTracks') || [];
-      
-      console.log(`📦 Restoring: ${customDancers.length} dancers, ${customTracks.length} tracks`);
-      
-      // Restore custom images
-      let successCount = 0;
-      let failCount = 0;
-      const failedKeys = [];
-      
-      for (const key of customDancers) {
-          // Check if this is a GIF animation (stored in customAnimations)
-          const animData = customAnimations[key];
-          
-          if (animData && animData.frameData && animData.frameData.length > 0) {
-              // This is a GIF - restore from customAnimations
-              if (!this.textures.exists(key)) {
-                  try {
-                      // Recreate frame textures from stored base64 data
-                      animData.frameData.forEach(frameInfo => {
-                          if (!this.textures.exists(frameInfo.key)) {
-                              this.textures.addBase64(frameInfo.key, frameInfo.base64);
-                          }
-                      });
-                      
-                      // Add first frame as main texture
-                      this.textures.addBase64(key, animData.frameData[0].base64);
-                      
-                      // Create animation
-                      const animKey = `${key}-anim`;
-                      if (!this.anims.exists(animKey)) {
-                          this.anims.create({
-                              key: animKey,
-                              frames: animData.frameKeys.map(fk => ({ key: fk })),
-                              frameRate: animData.frameRate || 10,
-                              repeat: -1
-                          });
-                      }
-                      
-                      console.log('✓ Restored GIF animation:', key, `(${animData.frameData.length} frames)`);
-                      successCount++;
-                  } catch (e) {
-                      console.error('Failed to restore GIF animation:', key, e);
-                      failedKeys.push(key);
-                      failCount++;
-                  }
-              }
-          } else if (imageData[key]) {
-              // This is a static image - restore from customImageData
-              if (!this.textures.exists(key)) {
-                  try {
-                      // Validate base64 data
-                      if (imageData[key].startsWith('data:image/')) {
-                          if (imageData[key].startsWith('data:image/gif')) {
-                              // Old GIF format - should not happen with new code
-                              console.warn('Found old GIF in customImageData for:', key, '- skipping (data is in customAnimations)');
-                              // Don't treat as failure - the GIF data should be in customAnimations
-                              successCount++;
-                          } else {
-                              // Static image
-                              this.textures.addBase64(key, imageData[key]);
-                              console.log('✓ Restored texture:', key);
-                              successCount++;
-                          }
-                      } else {
-                          console.error('Invalid base64 format for:', key);
-                          failedKeys.push(key);
-                          failCount++;
-                      }
-                  } catch (e) {
-                      console.error('Failed to restore texture:', key, e);
-                      failedKeys.push(key);
-                      failCount++;
-                  }
-              } else {
-                  // Texture already exists (might have been restored earlier), count as success
-                  successCount++;
-              }
-          } else {
-              // GHOST ENTRY: No data exists for this key
-              console.warn('👻 Ghost entry detected (no data):', key);
-              failedKeys.push(key);
-              failCount++;
-          }
-      }
-      
-      // Clean up failed/ghost entries from registry AND imageData
-      if (failedKeys.length > 0) {
-          console.log(`🧹 Cleaning up ${failedKeys.length} ghost/corrupted entries...`);
-          
-          // Remove from dancers list
-          const cleanedDancers = customDancers.filter(key => !failedKeys.includes(key));
-          this.registry.set('customDancers', cleanedDancers);
-          
-          // Remove from imageData
-          failedKeys.forEach(key => {
-              delete imageData[key];
-              delete customAnimations[key];
-          });
-          this.registry.set('customImageData', imageData);
-          this.registry.set('customAnimations', customAnimations);
-          
-          console.log(`✓ Cleaned up ${failedKeys.length} corrupted/ghost entries`);
-      }
-      
-      console.log(`✓ Restored ${successCount} images, ${failCount} ghost entries removed`);
-      
-      // Restore custom audio - also clean up ghost entries
+      // The registry already holds everything: main.js reads it from IndexedDB before the game starts
+      const audioData = this.registry.get('customAudioData') || {}, customTracks = this.registry.get('customTracks') || [];      
+      // Entries without any data left are dropped; a picture that only fails to load this time is kept.
+      const imageData = this.registry.get('customImageData') || {}, gifs = this.registry.get('customAnimations') || {};
+      for (const key of await ensureDancers(this.game)) if (!imageData[key] && !(gifs[key] && gifs[key].frameData)) forgetDancer(this.game, key);
+
+      // Restore custom audio - also clean up ghost entries. A song this browser can not read is kept and
+      // marked (v2.4): it used to be deleted from storage when decoding threw, and to look fine when it failed later.
       const failedTracks = [];
+      this._deadSongs = this._deadSongs || new Set();
       customTracks.forEach(track => {
           if (audioData[track.key]) {
-              if (!this.cache.audio.exists(track.key)) {
-                  try {
-                      this.sound.decodeAudio(track.key, audioData[track.key]);
-                      console.log('✓ Restored audio:', track.key);
-                  } catch (e) {
-                      console.error('Failed to restore audio:', track.key, e);
-                      failedTracks.push(track.key);
-                  }
-              }
+              ensureSong(this.game, track.key).then((ok) => {
+                  if (ok !== this._deadSongs.has(track.key)) return;          // the card says so already
+                  if (ok) this._deadSongs.delete(track.key); else this._deadSongs.add(track.key);        // ok: a second try (importing a pack asks again) can work
+                  if (this.sys.isActive()) this.refreshGalleryDebounced();
+              });
           } else {
               // Ghost track entry
               console.warn('👻 Ghost track detected (no data):', track.key);
@@ -2756,7 +1824,6 @@ export default class ImageUploadScene extends Phaser.Scene {
   refreshGalleryDebounced(delay = 100) {
       // Don't schedule refresh if we're processing a batch
       if (this.isProcessingBatch) {
-          console.log('⚠️ Debounced refresh skipped - batch is processing');
           return;
       }
       
@@ -2772,7 +1839,6 @@ export default class ImageUploadScene extends Phaser.Scene {
   refreshGallery() {
       // Safety check - don't refresh during batch processing
       if (this.isProcessingBatch) {
-          console.log('⚠️ Skipping gallery refresh - batch is still processing');
           return;
       }
       
@@ -2807,37 +1873,28 @@ export default class ImageUploadScene extends Phaser.Scene {
           this.emptyText = null;
       }
       
-      let customDancers = this.registry.get('customDancers') || [];
-      let customTracks = this.registry.get('customTracks') || [];
-      let customVideos = this.registry.get('customVideos') || [];
+      const allDancers = this.registry.get('customDancers') || [];
+      const allTracks = this.registry.get('customTracks') || [];
+      // v2.2 Block 5: live search (empty query = everything, exactly as before)
+      const q = String(this._labQuery || '').trim();
+      const customDancers = q ? search(allDancers, q) : allDancers;
+      const customTracks = q ? search(allTracks, q, [{ name: 'title', weight: 2 }, { name: 'name', weight: 2 }, { name: 'artist', weight: 1 }, { name: 'key', weight: 1 }]) : allTracks;
+      const allVideos = this.registry.get('customVideos') || [], videos = q ? search(allVideos, q, [{ name: 'name', weight: 1 }]) : allVideos;
+      this.labShown = { dancers: customDancers.length, tracks: customTracks.length, videos: videos.length };
       const { width, height } = this.scale;
       
-      // Block 5: live search filter (dancers by key/filename, tracks by
-      // title/artist weighted, videos by name). Empty query = full lists.
-      const q = (this.searchQuery || '').trim();
-      if (q) {
-          customDancers = search(customDancers.map(key => ({ key })), q, [{ name: 'key', weight: 1 }]).map(o => o.key);
-          customTracks = search(customTracks, q, [{ name: 'title', weight: 2 }, { name: 'artist', weight: 1 }]);
-          customVideos = search(customVideos, q, [{ name: 'name', weight: 1 }]);
-      }
-      
-      if (q && customDancers.length === 0 && customTracks.length === 0 && customVideos.length === 0) {
-          this.emptyText = this.add.text(width/2, this.galleryViewportY + this.galleryViewportHeight/2, `No matches for "${q}"`, {
-              fontSize: '24px',
-              fontFamily: 'Arial',
-              color: '#ffff00',
-              align: 'center'
+      if (q && !customDancers.length && !customTracks.length && !videos.length && (allDancers.length || allTracks.length || allVideos.length)) {
+          this.emptyText = this.add.text(width / 2, this.galleryViewportY + 70, `No matches for "${q}"`, {
+              fontSize: '26px', fontFamily: 'Arial', color: '#ffffff', align: 'center'
           }).setOrigin(0.5);
           return;
       }
-      
-      if (customDancers.length === 0 && customTracks.length === 0 && customVideos.length === 0) {
+      if (!customDancers.length && !customTracks.length && !videos.length) {
           // Add to scene directly (not masked container)
-          this.emptyText = this.add.text(width/2, this.galleryViewportY + this.galleryViewportHeight/2, "No Custom Files Uploaded Yet\nFeel Free to Batch Drag and Drop", {
+          this.emptyText = this.add.text(width/2, this.galleryViewportY + this.galleryViewportHeight/2, "Nothing here yet.\nDrop pictures, GIFs, videos and songs anywhere, or draw a dancer.\nThey stay in this browser: nothing is sent anywhere.", {
               fontSize: '28px',
               fontFamily: 'Arial',
-              color: '#ffffff',
-              alpha: 0.6,
+              color: '#ffffff', stroke: '#00384d', strokeThickness: 6,
               align: 'center',
               wordWrap: { width: width * 0.6 }
           }).setOrigin(0.5);
@@ -2846,7 +1903,7 @@ export default class ImageUploadScene extends Phaser.Scene {
           this.emptyText.setInteractive();
           this.emptyText.on('pointerover', () => {
               this.tweens.add({ targets: this.emptyText, scale: 1.1, duration: 150, ease: 'Back.easeOut' });
-              this.sound.play('menu-click', { volume: 0.2 });
+              this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
           });
           this.emptyText.on('pointerout', () => {
               this.tweens.add({ targets: this.emptyText, scale: 1, duration: 150, ease: 'Back.easeOut' });
@@ -2907,94 +1964,18 @@ export default class ImageUploadScene extends Phaser.Scene {
           hitAreas.forEach(area => {
               area.on('pointerover', () => {
                   // Only play sound if transitioning from non-hovered state
-                  if (!isHovered) this.sound.play('menu-click', { volume: 0.2 });
+                  if (!isHovered) this.sound.play('menu-click', { volume: 0.2 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
                   scaleUp();
               });
               area.on('pointerout', scaleDown);
           });
       };
-      // --- LEFT COLUMN: IMAGE GALLERY ---
-      if (customDancers.length > 0) {
-          const imageStartY = startY + 100;
-          const gap = 110;
-          const cols = 3;
-          
-          customDancers.forEach((key, index) => {
-              const col = index % cols;
-              const row = Math.floor(index / cols);
-              
-              const x = leftColumnX + col * gap;
-              const y = imageStartY + row * gap;
-              
-              // Only create item if texture actually exists and is valid
-              if (!this.textures.exists(key) || !this.textures.get(key)) {
-                  console.warn(`Skipping invalid texture: ${key}`);
-                  return; // Skip this item entirely
-              }
-              
-              // Create item container
-              const itemContainer = this.add.container(x, y);
-              
-              // Container frame with glow
-              const frame = this.add.rectangle(0, 0, 100, 100, 0x000000, 0.7);
-              frame.setStrokeStyle(3, 0x00ffff, 0.8);
-              
-              // Glow effect
-              const glow = this.add.rectangle(0, 0, 100, 100, 0x00ffff, 0.1);
-              glow.setStrokeStyle(1, 0x00ffff, 0.3);
-              glow.isGlow = true; // Tag for helper
-              
-              // Interactive hit area for hover
-              const hitArea = this.add.rectangle(0, 0, 100, 100, 0x000000, 0).setInteractive({ useHandCursor: true });
-              
-              itemContainer.add([glow, frame]);
-              
-              // Add image
-              const img = this.add.image(0, 0, key);
-              if (img.width && img.height) {
-                  const scale = Math.min(85 / img.width, 85 / img.height);
-                  img.setScale(scale);
-                  itemContainer.add(img);
-                  
-                  // Delete Button
-                  const deleteBtn = this.add.text(42, -42, '×', {
-                      fontSize: '24px',
-                      fontFamily: 'Arial',
-                      color: '#ff0000',
-                      fontStyle: 'bold',
-                      backgroundColor: 'rgba(0,0,0,0.8)',
-                      padding: { x: 6, y: 2 }
-                  }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-                  
-                  deleteBtn.on('pointerdown', (pointer) => {
-                      pointer.event.stopPropagation();
-                      this.sound.play('menu-click', { volume: 0.5 });
-                      this.removeCustomDancer(key);
-                  });
-                  
-                  itemContainer.add(deleteBtn);
-                  itemContainer.add(hitArea);
-                  
-                  // Setup unified hover
-                  setupItemHover(itemContainer, [hitArea, deleteBtn]);
-                  
-                  // Move deleteBtn to top
-                  if (itemContainer.list.length > 0) {
-                      const del = itemContainer.list.find(c => c.text === '×');
-                      if(del) itemContainer.bringToTop(del);
-                  }
-                  
-                  // Add to gallery
-                  this.imageGalleryContainer.add(itemContainer);
-              } else {
-                  // Invalid image dimensions - destroy everything and skip
-                  img.destroy();
-                  itemContainer.destroy();
-                  console.warn(`Skipping item with invalid dimensions: ${key}`);
-              }
-          });
-      }
-      
+      // --- LEFT COLUMN: PICTURES, GIFS AND VIDEOS ---
+      this._badges = [];
+      const cards = [...videos.map(video => ({ video })), ...customDancers.filter(key => this.textures.exists(key)).map(key => ({ key }))];
+      cards.forEach((card, i) => this.imageGalleryContainer.add(this._dancerCard(card, leftColumnX + i % 3 * 110, startY + 62 + Math.floor(i / 3) * 110, setupItemHover)));
+      this._paintBadges();
+
       // --- RIGHT COLUMN: MUSIC GALLERY ---
       if (customTracks.length > 0) {
           const musicStartY = startY + 60;
@@ -3088,11 +2069,12 @@ export default class ImageUploadScene extends Phaser.Scene {
                   itemContainer.add(scrollHitArea);
               }
               
-              // Artist/source text
-              const artistText = this.add.text(textOffsetX, 15, track.artist, {
+              // Artist/source text; a song this browser can not read says so (it can only be removed)
+              const dead = !!(this._deadSongs && this._deadSongs.has(track.key));
+              const artistText = this.add.text(textOffsetX, 15, dead ? CANT_PLAY : track.artist, {
                   fontSize: '14px',
                   fontFamily: 'Arial',
-                  color: '#cccccc'
+                  color: dead ? '#ffaa00' : '#cccccc'
               }).setOrigin(0, 0.5);
               
               // Delete Button (Offset: 300 - 150 = 150)
@@ -3108,7 +2090,7 @@ export default class ImageUploadScene extends Phaser.Scene {
                   hoverElements.push(deleteBtn);
                   deleteBtn.on('pointerdown', (pointer) => {
                       pointer.event.stopPropagation();
-                      this.sound.play('menu-click', { volume: 0.5 });
+                      this.sound.play('menu-click', { volume: 0.5 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
                       this.removeCustomTrack(track.key);
                   });
               
@@ -3146,841 +2128,153 @@ export default class ImageUploadScene extends Phaser.Scene {
           }
       }
       
-      // --- RIGHT COLUMN (below tracks): VIDEO GALLERY (Block 3) ---
-      // Videos upload in Settings (kept there — the flow works on iOS); this
-      // gallery lists them with preview/delete/select. GameScene prefers
-      // registry selectedVideoKey over "latest upload".
-      let videoSectionHeight = 0;
-      if (customVideos.length > 0) {
-          const videosStartY = startY + 60 + (customTracks.length * 60) + 30;
-          const vGap = 78;
-          const selectedKey = this.registry.get('selectedVideoKey') || null;
-          
-          const header = this.add.text(rightColumnX + 150, videosStartY - 8, '— VIDEOS —', {
-              fontSize: '20px',
-              fontFamily: 'Impact, Arial',
-              color: '#00ff99',
-              stroke: '#000000',
-              strokeThickness: 3
-          }).setOrigin(0.5);
-          this.musicGalleryContainer.add(header);
-          
-          customVideos.forEach((vid, index) => {
-              const vidY = videosStartY + 30 + (index * vGap) + vGap / 2 - 10;
-              const isSelected = selectedKey === vid.key;
-              
-              const itemContainer = this.add.container(rightColumnX + 150, vidY);
-              
-              const vidGlow = this.add.rectangle(0, 0, 380, 68, 0x00ff99, 0.1);
-              vidGlow.isGlow = true;
-              const vidBg = this.add.rectangle(0, 0, 380, 68, 0x000000, 0.7);
-              vidBg.setStrokeStyle(isSelected ? 4 : 2, isSelected ? 0x00ff99 : 0x0099ff, 0.9);
-              const vidHitArea = this.add.rectangle(0, 0, 380, 68, 0x000000, 0).setInteractive({ useHandCursor: true });
-              
-              itemContainer.add([vidGlow, vidBg]);
-              
-              // Thumbnail slot (frame grabbed async — see _ensureVideoThumb)
-              const thumbKey = 'vthumb-' + vid.key;
-              const thumbFrame = this.add.rectangle(-140, 0, 84, 54, 0x111133, 1).setStrokeStyle(1, 0x00ff99, 0.5);
-              itemContainer.add(thumbFrame);
-              if (this.textures.exists(thumbKey)) {
-                  const thumb = this.add.image(-140, 0, thumbKey);
-                  thumb.setScale(Math.min(80 / thumb.width, 50 / thumb.height));
-                  itemContainer.add(thumb);
-              } else {
-                  const placeholder = this.add.text(-140, 0, '▶', { fontSize: '24px', color: '#00ff99' }).setOrigin(0.5);
-                  itemContainer.add(placeholder);
-                  this._ensureVideoThumb(vid.key);
-              }
-              
-              const nameText = this.add.text(-88, -12, vid.name && vid.name.length > 22 ? vid.name.slice(0, 21) + '…' : (vid.name || vid.key), {
-                  fontSize: '16px',
-                  fontFamily: 'Arial',
-                  color: '#ffffff',
-                  fontStyle: 'bold'
-              }).setOrigin(0, 0.5);
-              const metaText = this.add.text(-88, 10, `${vid.duration || '?'}s · ${vid.w || '?'}×${vid.h || '?'}`, {
-                  fontSize: '13px',
-                  fontFamily: 'Arial',
-                  color: '#cccccc'
-              }).setOrigin(0, 0.5);
-              
-              // SELECT button — writes registry selectedVideoKey
-              const selectBtn = this.add.text(108, 0, isSelected ? '✓ IN USE' : 'SELECT', {
-                  fontSize: '15px',
-                  fontFamily: 'Impact, Arial',
-                  color: isSelected ? '#000000' : '#00ff99',
-                  backgroundColor: isSelected ? '#00ff99' : 'rgba(0,0,0,0.8)',
-                  padding: { x: 8, y: 4 }
-              }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-              selectBtn.on('pointerdown', (pointer) => {
-                  pointer.event.stopPropagation();
-                  this.sound.play('menu-click', { volume: 0.5 });
-                  this.registry.set('selectedVideoKey', isSelected ? null : vid.key);
-                  this.refreshGalleryDebounced(50);
-              });
-              
-              const deleteBtn = this.add.text(168, 0, '×', {
-                  fontSize: '28px',
-                  fontFamily: 'Arial',
-                  color: '#ff0000',
-                  fontStyle: 'bold',
-                  backgroundColor: 'rgba(0,0,0,0.8)',
-                  padding: { x: 8, y: 2 }
-              }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-              deleteBtn.on('pointerdown', (pointer) => {
-                  pointer.event.stopPropagation();
-                  this.sound.play('menu-click', { volume: 0.5 });
-                  this.removeCustomVideo(vid.key);
-              });
-              
-              itemContainer.add([nameText, metaText, selectBtn, deleteBtn, vidHitArea]);
-              itemContainer.sendToBack(vidHitArea);
-              itemContainer.sendToBack(vidBg);
-              itemContainer.sendToBack(vidGlow);
-              setupItemHover(itemContainer, [vidHitArea, selectBtn, deleteBtn]);
-              this.musicGalleryContainer.add(itemContainer);
-          });
-          
-          videoSectionHeight = 30 + 30 + customVideos.length * vGap;
-      }
-      
       // Calculate content heights for independent scrolling
-      const imageRows = Math.ceil(customDancers.length / 3);
-      const imageContentHeight = customDancers.length > 0 ? (startY + 100 + imageRows * 110) : 0;
-      const trackContentHeight = (customTracks.length > 0 || customVideos.length > 0)
-          ? (startY + 60 + customTracks.length * 60 + videoSectionHeight) : 0;
+      const imageRows = Math.ceil(cards.length / 3);
+      const imageContentHeight = cards.length > 0 ? (startY + 16 + imageRows * 110) : 0;
+      const trackContentHeight = customTracks.length > 0 ? (startY + 60 + customTracks.length * 60) : 0;
       
       // Update max scroll for each gallery independently
       this.maxImageScrollY = Math.max(0, imageContentHeight - this.galleryViewportHeight);
       this.maxMusicScrollY = Math.max(0, trackContentHeight - this.galleryViewportHeight);
       
-      // Reset scroll positions
-      this.imageScrollY = 0;
-      this.musicScrollY = 0;
-      this.imageGalleryContainer.y = this.galleryViewportY;
-      this.musicGalleryContainer.y = this.galleryViewportY;
-  }
-  
-  openPixelArtEditor() {
-    const { width, height } = this.scale;
-    
-    // Create overlay container
-    this.pixelEditorOverlay = this.add.container(0, 0).setDepth(5000);
-    
-    // Dark background overlay
-    const bgOverlay = this.add.rectangle(width / 2, height / 2, width, height, 0x000000, 0.85);
-    bgOverlay.setInteractive();
-    this.pixelEditorOverlay.add(bgOverlay);
-    
-    // Editor panel
-    const panelWidth = 700;
-    const panelHeight = 650;
-    const panel = this.add.rectangle(width / 2, height / 2, panelWidth, panelHeight, 0x222222, 1);
-    panel.setStrokeStyle(4, 0x00ffff);
-    this.pixelEditorOverlay.add(panel);
-    
-    // Title
-    const title = this.add.text(width / 2, height / 2 - 290, 'PIXEL ART EDITOR', {
-      fontSize: '32px',
-      fontFamily: 'Impact',
-      color: '#00ffff',
-      stroke: '#000000',
-      strokeThickness: 4
-    }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-    
-    title.on('pointerover', () => {
-      this.tweens.add({ targets: title, scale: 1.05, duration: 100 });
-      this.sound.play('menu-click', { volume: 0.2 });
-    });
-    title.on('pointerout', () => {
-      this.tweens.add({ targets: title, scale: 1.0, duration: 100 });
-    });
-    
-    this.pixelEditorOverlay.add(title);
-    
-    // Grid setup (50x50 pixels)
-    const gridSize = 50;
-    const pixelSize = 6; // Reduced from 8 to fit panel vertically
-    const gridTotalSize = gridSize * pixelSize;
-    const gridStartX = width / 2 - gridTotalSize / 2;
-    const gridStartY = height / 2 - 240; // Shifted up further to fit buttons
-    
-    // Initialize pixel data
-    this.pixelData = [];
-    for (let y = 0; y < gridSize; y++) {
-      this.pixelData[y] = [];
-      for (let x = 0; x < gridSize; x++) {
-        this.pixelData[y][x] = 0xffffff; // Default white
-      }
-    }
-    
-    // Current color and tool
-    this.currentColor = 0x000000;
-    this.currentTool = 'brush'; // 'brush', 'bucket', 'eraser'
-    
-    // History Management
-    this.editorHistory = [];
-    this.historyIndex = -1;
-    this.saveHistoryState(); // Initial state
-    
-    // Generate 100-color palette (10x10 grid)
-    const palette = this.generateColorPalette(100);
-    
-    const colorBoxSize = 16;
-    const colorBoxGap = 2;
-    const colorsPerRow = 10;
-    const paletteWidth = colorsPerRow * (colorBoxSize + colorBoxGap);
-    
-    const paletteY = gridStartY + gridTotalSize + 20; // Placed 20px below the grid
-    const paletteStartX = width / 2 - (paletteWidth / 2); // Perfectly centered
-    
-    this.colorBoxes = [];
-    
-    palette.forEach((color, index) => {
-      const row = Math.floor(index / colorsPerRow);
-      const col = index % colorsPerRow;
-      
-      const colorBox = this.add.rectangle(
-        paletteStartX + col * (colorBoxSize + colorBoxGap),
-        paletteY + row * (colorBoxSize + colorBoxGap),
-        colorBoxSize,
-        colorBoxSize,
-        color
-      ).setInteractive({ useHandCursor: true });
-      
-      colorBox.setStrokeStyle(2, this.currentColor === color ? 0x00ffff : 0x444444);
-      colorBox.colorValue = color;
-      
-      colorBox.on('pointerover', () => {
-        if (this.currentColor !== color) {
-          colorBox.setStrokeStyle(2, 0xffffff);
-        }
-        this.sound.play('menu-click', { volume: 0.1 });
-      });
-      
-      colorBox.on('pointerout', () => {
-        if (this.currentColor !== color) {
-          colorBox.setStrokeStyle(2, 0x444444);
-        }
-      });
-      
-      colorBox.on('pointerdown', () => {
-        this.currentColor = color;
-        this.sound.play('menu-click', { volume: 0.3 });
-        
-        // Update all color box borders
-        this.colorBoxes.forEach(box => {
-          if (box.colorValue === color) {
-            box.setStrokeStyle(2, 0x00ffff);
-          } else {
-            box.setStrokeStyle(2, 0x444444);
-          }
-        });
-      });
-      
-      this.colorBoxes.push(colorBox);
-      this.pixelEditorOverlay.add(colorBox);
-    });
-    
-    // Tool buttons (Left Sidebar)
-    const toolX = gridStartX - 70; // Positioned to the left of the grid
-    const toolStartY_Tools = gridStartY + 10;
-    
-    const tools = [
-      { name: 'BRUSH', value: 'brush', color: 0x00ff00 },
-      { name: 'BUCKET', value: 'bucket', color: 0x00ffff },
-      { name: 'ERASER', value: 'eraser', color: 0xff6600 }
-    ];
-    
-    this.toolButtons = [];
-    
-    tools.forEach((tool, index) => {
-      const toolBtn = this.add.text(
-        toolX,
-        toolStartY_Tools + index * 50, // Stacked vertically
-        tool.name,
-        {
-          fontSize: '14px',
-          fontFamily: 'Impact',
-          color: '#ffffff', // Always white
-          backgroundColor: this.currentTool === tool.value ? `#${tool.color.toString(16).padStart(6, '0')}` : '#333333',
-          padding: { x: 10, y: 8 },
-          stroke: '#000000',
-          strokeThickness: 2,
-          fixedWidth: 80,
-          align: 'center'
-        }
-      ).setOrigin(0.5).setInteractive({ useHandCursor: true });
-      
-      toolBtn.toolValue = tool.value;
-      toolBtn.toolColor = tool.color;
-      
-      toolBtn.on('pointerover', () => {
-        if (this.currentTool !== tool.value) {
-          this.tweens.add({ targets: toolBtn, scale: 1.1, duration: 100 });
-        }
-        this.sound.play('menu-click', { volume: 0.2 });
-      });
-      
-      toolBtn.on('pointerout', () => {
-        if (this.currentTool !== tool.value) {
-          this.tweens.add({ targets: toolBtn, scale: 1.0, duration: 100 });
-        }
-      });
-      
-      toolBtn.on('pointerdown', () => {
-        this.currentTool = tool.value;
-        this.sound.play('menu-click', { volume: 0.4 });
-        
-        // Update all tool buttons
-        this.toolButtons.forEach(btn => {
-          if (btn.toolValue === tool.value) {
-            btn.setColor('#ffffff'); // Keep white
-            btn.setBackgroundColor(`#${btn.toolColor.toString(16).padStart(6, '0')}`);
-            btn.setScale(1.0);
-          } else {
-            btn.setColor('#ffffff');
-            btn.setBackgroundColor('#333333');
-          }
-        });
-      });
-      
-      this.toolButtons.push(toolBtn);
-      this.pixelEditorOverlay.add(toolBtn);
-    });
-
-    // History Buttons (Below Tools)
-    const historyY = toolStartY_Tools + (tools.length * 50) + 20;
-    
-    // UNDO Button
-    const undoBtn = this.add.text(toolX, historyY, 'UNDO', {
-      fontSize: '14px',
-      fontFamily: 'Impact',
-      color: '#ffffff',
-      backgroundColor: '#333333',
-      padding: { x: 10, y: 8 },
-      stroke: '#000000',
-      strokeThickness: 2,
-      fixedWidth: 80,
-      align: 'center'
-    }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-
-    undoBtn.on('pointerdown', () => {
-        this.sound.play('menu-click', { volume: 0.3 });
-        this.undoAction();
-    });
-    this.pixelEditorOverlay.add(undoBtn);
-
-    // REDO Button
-    const redoBtn = this.add.text(toolX, historyY + 50, 'REDO', {
-      fontSize: '14px',
-      fontFamily: 'Impact',
-      color: '#ffffff',
-      backgroundColor: '#333333',
-      padding: { x: 10, y: 8 },
-      stroke: '#000000',
-      strokeThickness: 2,
-      fixedWidth: 80,
-      align: 'center'
-    }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-
-    redoBtn.on('pointerdown', () => {
-        this.sound.play('menu-click', { volume: 0.3 });
-        this.redoAction();
-    });
-    this.pixelEditorOverlay.add(redoBtn);
-
-    // Keyboard Shortcuts (Ctrl+Z, Ctrl+Y)
-    const kbHandler = (event) => {
-        if (!this.pixelEditorOverlay || !this.pixelEditorOverlay.visible) return;
-        if (event.ctrlKey || event.metaKey) {
-            if (event.key === 'z') {
-                event.preventDefault();
-                this.undoAction();
-            } else if (event.key === 'y') {
-                event.preventDefault();
-                this.redoAction();
-            }
-        }
-    };
-    window.addEventListener('keydown', kbHandler);
-    this.pixelEditorOverlay.on('destroy', () => window.removeEventListener('keydown', kbHandler));
-    
-    // Main Grid Border (Black Box Outline)
-    const gridBorder = this.add.rectangle(
-      gridStartX + gridTotalSize / 2, 
-      gridStartY + gridTotalSize / 2, 
-      gridTotalSize + 4, 
-      gridTotalSize + 4, 
-      0x000000, 
-      0
-    );
-    gridBorder.setStrokeStyle(4, 0x000000, 1);
-    this.pixelEditorOverlay.add(gridBorder);
-
-    // Drawing grid
-    this.pixelGrid = [];
-    this.isDrawing = false;
-    this.lastDrawPos = null;
-    
-    for (let y = 0; y < gridSize; y++) {
-      this.pixelGrid[y] = [];
-      for (let x = 0; x < gridSize; x++) {
-        const px = gridStartX + x * pixelSize;
-        const py = gridStartY + y * pixelSize;
-        
-        const pixel = this.add.rectangle(px, py, pixelSize, pixelSize, 0xffffff);
-        pixel.setOrigin(0, 0);
-        pixel.setStrokeStyle(0.5, 0x000000, 0.1);
-        
-        this.pixelGrid[y][x] = pixel;
-        this.pixelEditorOverlay.add(pixel);
-      }
-    }
-
-    // High-performance Input Handler for smooth dragging
-    const gridRect = new Phaser.Geom.Rectangle(gridStartX, gridStartY, gridTotalSize, gridTotalSize);
-    
-    this.input.on('pointerdown', (pointer) => {
-        if (this.pixelEditorOverlay && this.pixelEditorOverlay.visible && gridRect.contains(pointer.x, pointer.y)) {
-            // Save state before starting a new action
-            this.saveHistoryState();
-            
-            this.isDrawing = true;
-            const gx = Math.floor((pointer.x - gridStartX) / pixelSize);
-            const gy = Math.floor((pointer.y - gridStartY) / pixelSize);
-            
-            if (this.currentTool === 'bucket') {
-                this.floodFill(gx, gy, this.pixelData[gy][gx], this.currentColor);
-            } else {
-                this.applyToolAt(gx, gy);
-                this.lastDrawPos = { x: gx, y: gy };
-            }
-        }
-    });
-
-    this.input.on('pointermove', (pointer) => {
-        if (this.isDrawing && this.pixelEditorOverlay && this.pixelEditorOverlay.visible) {
-            const gx = Math.floor((pointer.x - gridStartX) / pixelSize);
-            const gy = Math.floor((pointer.y - gridStartY) / pixelSize);
-            
-            // Boundary check
-            if (gx >= 0 && gx < gridSize && gy >= 0 && gy < gridSize) {
-                if (this.currentTool === 'brush' || this.currentTool === 'eraser') {
-                    if (this.lastDrawPos) {
-                        // Interpolate points between last pos and current pos for smooth dragging
-                        this.drawLine(this.lastDrawPos.x, this.lastDrawPos.y, gx, gy);
-                    } else {
-                        this.applyToolAt(gx, gy);
-                    }
-                    this.lastDrawPos = { x: gx, y: gy };
-                }
-            } else {
-                this.lastDrawPos = null; // Reset if we leave grid
-            }
-        }
-    });
-    
-    this.input.on('pointerup', () => {
-      this.isDrawing = false;
-      this.lastDrawPos = null;
-    });
-    
-    // Buttons
-    const buttonY = paletteY + (10 * (colorBoxSize + colorBoxGap)) + 25; // Compact spacing
-    
-    // SAVE button
-    const saveBtn = this.add.text(width / 2 - 100, buttonY, 'SAVE', {
-      fontSize: '24px',
-      fontFamily: 'Impact',
-      color: '#000000',
-      backgroundColor: '#00ff00',
-      padding: { x: 30, y: 10 }
-    }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-    
-    saveBtn.on('pointerover', () => {
-      this.tweens.add({ targets: saveBtn, scale: 1.1, duration: 100 });
-      this.sound.play('menu-click', { volume: 0.2 });
-    });
-    saveBtn.on('pointerout', () => {
-      this.tweens.add({ targets: saveBtn, scale: 1.0, duration: 100 });
-    });
-    saveBtn.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.5 });
-      this.savePixelArt(gridSize);
-      this.closePixelArtEditor();
-    });
-    
-    this.pixelEditorOverlay.add(saveBtn);
-    
-    // CLEAR button
-    const clearBtn = this.add.text(width / 2, buttonY, 'CLEAR', {
-      fontSize: '24px',
-      fontFamily: 'Impact',
-      color: '#000000',
-      backgroundColor: '#ffaa00',
-      padding: { x: 30, y: 10 }
-    }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-    
-    clearBtn.on('pointerover', () => {
-      this.tweens.add({ targets: clearBtn, scale: 1.1, duration: 100 });
-      this.sound.play('menu-click', { volume: 0.2 });
-    });
-    clearBtn.on('pointerout', () => {
-      this.tweens.add({ targets: clearBtn, scale: 1.0, duration: 100 });
-    });
-    clearBtn.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.5 });
-      
-      // Save state before clearing
-      this.saveHistoryState();
-      
-      // Clear all pixels to white
-      for (let y = 0; y < gridSize; y++) {
-        for (let x = 0; x < gridSize; x++) {
-          this.pixelGrid[y][x].setFillStyle(0xffffff);
-          this.pixelData[y][x] = 0xffffff;
-        }
-      }
-    });
-    
-    this.pixelEditorOverlay.add(clearBtn);
-    
-    // CLOSE button
-    const closeBtn = this.add.text(width / 2 + 100, buttonY, 'CLOSE', {
-      fontSize: '24px',
-      fontFamily: 'Impact',
-      color: '#ffffff',
-      backgroundColor: '#ff0066',
-      padding: { x: 30, y: 10 }
-    }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-    
-    closeBtn.on('pointerover', () => {
-      this.tweens.add({ targets: closeBtn, scale: 1.1, duration: 100 });
-      this.sound.play('menu-click', { volume: 0.2 });
-    });
-    closeBtn.on('pointerout', () => {
-      this.tweens.add({ targets: closeBtn, scale: 1.0, duration: 100 });
-    });
-    closeBtn.on('pointerdown', () => {
-      this.sound.play('menu-click', { volume: 0.5 });
-      this.closePixelArtEditor();
-    });
-    
-    this.pixelEditorOverlay.add(closeBtn);
-    
-    // Animate in
-    this.pixelEditorOverlay.setAlpha(0);
-    this.tweens.add({
-      targets: this.pixelEditorOverlay,
-      alpha: 1,
-      duration: 300,
-      ease: 'Power2'
-    });
-  }
-  
-  closePixelArtEditor() {
-    if (this.pixelEditorOverlay) {
-      this.tweens.add({
-        targets: this.pixelEditorOverlay,
-        alpha: 0,
-        duration: 200,
-        ease: 'Power2',
-        onComplete: () => {
-          this.pixelEditorOverlay.destroy();
-          this.pixelEditorOverlay = null;
-          this.pixelGrid = null;
-          this.pixelData = null;
-        }
-      });
-    }
-  }
-  
-  saveHistoryState() {
-    // Limit history size to 20 states to save memory
-    const MAX_HISTORY = 20;
-    
-    // If we've undone things, truncate the future history before saving new state
-    if (this.historyIndex < this.editorHistory.length - 1) {
-        this.editorHistory = this.editorHistory.slice(0, this.historyIndex + 1);
-    }
-    
-    // Save deep copy of pixelData
-    const state = this.pixelData.map(row => [...row]);
-    this.editorHistory.push(state);
-    
-    if (this.editorHistory.length > MAX_HISTORY) {
-        this.editorHistory.shift();
-    } else {
-        this.historyIndex++;
-    }
+      // Stay where the player was (deleting one card used to jump back to the top)
+      this.scrollImageGallery(0);
+      this.scrollMusicGallery(0);
   }
 
-  undoAction() {
-    if (this.historyIndex > 0) {
-        this.historyIndex--;
-        this.restoreHistoryState(this.editorHistory[this.historyIndex]);
-        this.showFeedback('UNDO');
-    }
-  }
-
-  redoAction() {
-    if (this.historyIndex < this.editorHistory.length - 1) {
-        this.historyIndex++;
-        this.restoreHistoryState(this.editorHistory[this.historyIndex]);
-        this.showFeedback('REDO');
-    }
-  }
-
-  restoreHistoryState(state) {
-    if (!state) return;
-    
-    // Update data and grid visuals
-    for (let y = 0; y < state.length; y++) {
-        for (let x = 0; x < state[y].length; x++) {
-            const color = state[y][x];
-            this.pixelData[y][x] = color;
-            if (this.pixelGrid[y][x]) {
-                this.pixelGrid[y][x].setFillStyle(color);
-            }
-        }
-    }
-  }
-
-  savePixelArt(gridSize) {
-    // Create a canvas to render the pixel art
-    const canvas = document.createElement('canvas');
-    canvas.width = gridSize;
-    canvas.height = gridSize;
-    const ctx = canvas.getContext('2d');
-    
-    // Draw each pixel
-    for (let y = 0; y < gridSize; y++) {
-      for (let x = 0; x < gridSize; x++) {
-        const color = this.pixelData[y][x];
-        const r = (color >> 16) & 0xff;
-        const g = (color >> 8) & 0xff;
-        const b = color & 0xff;
-        ctx.fillStyle = `rgb(${r},${g},${b})`;
-        ctx.fillRect(x, y, 1, 1);
-      }
-    }
-    
-    // Convert to base64 and add to custom textures
-    const base64Data = canvas.toDataURL('image/png');
-    
-    // Create a temporary image to pass to addCustomTexture
-    const img = new Image();
-    img.src = base64Data;
-    img.onload = () => {
-      this.addCustomTexture(base64Data, img);
-      this.showFeedback('PIXEL ART SAVED!', 0x00ff00);
-      
-      // Refresh UI components immediately
-      this.updateToggleButtonStates();
-    };
-  }
-  
-  generateColorPalette(count) {
-    const colors = [];
-    
-    // Add grayscale (10 shades)
-    for (let i = 0; i < 10; i++) {
-      const shade = Math.floor((i / 9) * 255);
-      colors.push((shade << 16) | (shade << 8) | shade);
-    }
-    
-    // Add vibrant colors across hue spectrum
-    const remainingColors = count - 10;
-    const hueStep = 360 / remainingColors;
-    
-    for (let i = 0; i < remainingColors; i++) {
-      const hue = i * hueStep;
-      // Vary saturation and lightness for variety
-      const saturation = 70 + (i % 3) * 15; // 70%, 85%, 100%
-      const lightness = 40 + (Math.floor(i / 3) % 3) * 15; // 40%, 55%, 70%
-      
-      const rgb = this.hslToRgb(hue, saturation, lightness);
-      colors.push(rgb);
-    }
-    
-    return colors;
-  }
-  
-  hslToRgb(h, s, l) {
-    h = h / 360;
-    s = s / 100;
-    l = l / 100;
-    
-    let r, g, b;
-    
-    if (s === 0) {
-      r = g = b = l;
-    } else {
-      const hue2rgb = (p, q, t) => {
-        if (t < 0) t += 1;
-        if (t > 1) t -= 1;
-        if (t < 1/6) return p + (q - p) * 6 * t;
-        if (t < 1/2) return q;
-        if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
-        return p;
+  /** One card: the picture (GIFs move), delete, and two badges that pick who dances with it. */
+  _dancerCard({ key, video }, x, y, onHover) {
+      const card = this.add.container(x, y), value = video ? videoRole(video.key) : key, edge = video ? 0xffcc00 : 0x00ffff;
+      const glow = this.add.rectangle(0, 0, 104, 104, edge, 0.1); glow.isGlow = true;
+      const frame = this.add.rectangle(0, 0, 104, 104, 0x000000, 0.7).setStrokeStyle(3, edge, 0.8);
+      const hit = this.add.rectangle(0, 0, 104, 104, 0x000000, 0).setInteractive({ useHandCursor: true });
+      card.add([glow, frame]);
+      const show = (texture) => {
+          const img = this.add.sprite(0, -9, texture);
+          img.setScale(Math.min(94 / img.width, 76 / img.height));
+          card.addAt(img, 2);
+          if (this.anims.exists(texture + '-anim')) img.play(texture + '-anim');
       };
-      
-      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-      const p = 2 * l - q;
-      r = hue2rgb(p, q, h + 1/3);
-      g = hue2rgb(p, q, h);
-      b = hue2rgb(p, q, h - 1/3);
-    }
-    
-    return (Math.round(r * 255) << 16) | (Math.round(g * 255) << 8) | Math.round(b * 255);
+      if (!video) show(key);
+      else {
+          card.add(this.add.text(0, -9, '▶', { fontSize: '30px', color: '#ffcc00' }).setOrigin(0.5));
+          const length = clock(video.duration);          // how long it is, in the corner: two videos can look alike in one frame
+          if (length) card.add(this.add.text(-48, -48, length, { fontSize: '12px', fontFamily: 'Arial, sans-serif', fontStyle: 'bold', color: '#ffcc00', backgroundColor: 'rgba(0,0,0,0.8)', padding: { x: 4, y: 2 } }));
+          videoThumb(this.game, video.key).then(ok => { if (ok && card.active) { show('vthumb-' + video.key); } });
+      }
+      card.add(hit);
+      const badge = (bx, role, label, colour) => {
+          const bg = this.add.rectangle(bx, 41, 49, 19, 0x000000, 0.85).setStrokeStyle(1, colour, 0.9).setInteractive({ useHandCursor: true });
+          const text = this.add.text(bx, 41, label, { fontSize: '12px', fontFamily: 'Arial, sans-serif', fontStyle: 'bold', color: '#ffffff' }).setOrigin(0.5);
+          bg.on('pointerdown', (pointer) => { pointer.event.stopPropagation(); this._chooseDancer(role, value); });
+          this._badges.push({ role, value, bg, text, colour });
+          card.add([bg, text]);
+          return bg;
+      };
+      const you = badge(-26, 'playAs', 'YOU', 0x00ff88), rival = badge(26, 'playAgainst', 'RIVAL', 0xff4477);
+      const del = this.add.text(42, -42, '×', { fontSize: '24px', fontFamily: 'Arial', color: '#ff0000', fontStyle: 'bold', backgroundColor: 'rgba(0,0,0,0.8)', padding: { x: 6, y: 2 } }).setOrigin(0.5).setInteractive({ useHandCursor: true });
+      del.on('pointerdown', (pointer) => {
+          pointer.event.stopPropagation();
+          this.sound.play('menu-click', { volume: 0.5 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
+          if (video) deleteVideo(this.game, video.key).then((gone) => { if (this.sys.isActive()) { this.refreshGallery(); if (gone) this.showFeedback('VIDEO REMOVED'); else this.showFeedback('VIDEO NOT REMOVED — TRY AGAIN', 0xff6600); } });
+          else this.removeCustomDancer(key);
+      });
+      card.add(del);
+      onHover(card, [hit, del, you, rival]);
+      return card;
   }
-  
-  paintPixel(x, y) {
-    if (this.pixelGrid && this.pixelGrid[y] && this.pixelGrid[y][x]) {
-        this.pixelGrid[y][x].setFillStyle(this.currentColor);
-        this.pixelData[y][x] = this.currentColor;
-    }
+  /** Tap once to choose, again to go back to everybody taking turns. */
+  _chooseDancer(role, value) {
+      const on = this.registry.get(role) !== value;
+      this.registry.set(role, on ? value : null);
+      this.sound.play('menu-click', { volume: 0.5 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
+      this._paintBadges();
+      const you = role === 'playAs';
+      this.showFeedback(on ? (you ? 'THIS IS YOU NOW!' : 'THIS IS YOUR RIVAL NOW!') : (you ? 'YOU: ALL DANCERS TAKE TURNS' : 'RIVAL: ALL DANCERS TAKE TURNS'), you ? 0x00ff88 : 0xff4477);
   }
-  
-  erasePixel(x, y) {
-    if (this.pixelGrid && this.pixelGrid[y] && this.pixelGrid[y][x]) {
-        this.pixelGrid[y][x].setFillStyle(0xffffff);
-        this.pixelData[y][x] = 0xffffff;
-    }
-  }
-
-  applyToolAt(x, y) {
-      if (this.currentTool === 'brush') {
-          this.paintPixel(x, y);
-      } else if (this.currentTool === 'eraser') {
-          this.erasePixel(x, y);
+  _paintBadges() {
+      for (const b of this._badges) {
+          const on = this.registry.get(b.role) === b.value;
+          b.bg.setFillStyle(on ? b.colour : 0x000000, on ? 1 : 0.85);
+          b.text.setColor(on ? '#000000' : '#ffffff');
       }
   }
-
-  drawLine(x1, y1, x2, y2) {
-      // Bresenham's line algorithm for perfect pixel-art strokes
-      const dx = Math.abs(x2 - x1);
-      const dy = Math.abs(y2 - y1);
-      const sx = (x1 < x2) ? 1 : -1;
-      const sy = (y1 < y2) ? 1 : -1;
-      let err = dx - dy;
-
-      while (true) {
-          this.applyToolAt(x1, y1);
-          if (x1 === x2 && y1 === y2) break;
-          const e2 = 2 * err;
-          if (e2 > -dy) {
-              err -= dy;
-              x1 += sx;
-          }
-          if (e2 < dx) {
-              err += dx;
-              y1 += sy;
-          }
-      }
+  
+  _smallButton(x, y, label, colour, onClick) {
+    const b = this.add.text(x, y, label, { fontSize: '16px', fontFamily: 'Impact, Arial', color: '#ffffff', backgroundColor: colour, padding: { x: 12, y: 7 }, stroke: '#000000', strokeThickness: 3 }).setOrigin(0.5).setInteractive({ useHandCursor: true });
+    b.on('pointerover', () => this.tweens.add({ targets: b, scale: 1.08, duration: 100 }));
+    b.on('pointerout', () => this.tweens.add({ targets: b, scale: 1, duration: 100 }));
+    b.on('pointerdown', () => { this.sound.play('menu-click', { volume: 0.5 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) }); onClick(); });
+    return b;
   }
+  /** The invisible upload buttons and the search box lie on top of the game: out of the way while something is open. */
+  _pageInputs(on) {
+    for (const { element } of this.fileInputs || []) element.style.display = on ? '' : 'none';
+    if (this._labSearch) this._labSearch.el.style.display = on ? '' : 'none';
+  }
+
+  openPixelArtEditor() {
+    if (this._editor) return;
+    this._pageInputs(false);
+    this._editor = new PixelEditor(this, {
+      onClose: () => { this._editor = null; this._pageInputs(true); },
+      onSave: (book, perSecond) => {
+        this._addAnimation(pixelPictures(book).map(data => ({ data, ms: 1000 / perSecond })), 'drawing').then((key) => {
+          if (this.sys.isActive()) this.updateToggleButtonStates();
+          return this.game.dancerStored?.(key);                 // main.js: did the browser store it?
+        }).then((stored) => {
+          if (!this.sys.isActive()) return;
+          const what = book.frames.length > 1 ? 'ANIMATION' : 'DRAWING';
+          if (stored !== false) this.showFeedback(what + ' SAVED!', 0x00ff00);
+          else this.showFeedback(what + ' ADDED — HERE UNTIL YOU CLOSE THE PAGE (THE BROWSER DID NOT STORE IT)', 0xff6600);
+        });
+      }
+    });
+  }
+  
+  
+
+
+
+
+  
+  
+  
+  
+
+
   
   exportDancerPack() {
-    const pack = {
-        customDancers: this.registry.get('customDancers') || [],
-        customImageData: this.registry.get('customImageData') || {},
-        customAnimations: this.registry.get('customAnimations') || {},
-        customTracks: this.registry.get('customTracks') || [],
-        customAudioData: this.registry.get('customAudioData') || {}
-    };
-
-    const packString = JSON.stringify(pack);
-    const compressed = LZString.compressToEncodedURIComponent(packString);
-    
-    // Create a temporary text area to copy to clipboard
-    const textArea = document.createElement("textarea");
-    textArea.value = compressed;
-    document.body.appendChild(textArea);
-    textArea.select();
-    
-    try {
-        document.execCommand('copy');
-        this.showFeedback('PACK COPIED TO CLIPBOARD!', 0x00ffff);
-        alert('Dancer Pack exported!\n\nA compressed string has been copied to your clipboard.\nShare it with friends to let them import your creations.');
-    } catch (err) {
-        console.error('Export failed:', err);
-        this.showFeedback('EXPORT FAILED', 0xff0000);
-    }
-    
-    document.body.removeChild(textArea);
+    const count = (k) => (this.registry.get(k) || []).length;
+    if (!count('customDancers') && !count('customTracks')) { this.showFeedback('ADD SOMETHING FIRST', 0xff6600); return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([makePack(this.registry)], { type: 'application/json' }));
+    a.download = 'my-shuffle-rush-pack.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    this.showFeedback('PACK SAVED TO YOUR DOWNLOADS', 0x00ff00);
   }
 
-  async importDancerPack() {
-    const compressed = prompt('Paste a Dancer Pack string here to import:');
-    if (!compressed) return;
-
-    try {
-        this.showFeedback('IMPORTING PACK...', 0xffff00);
-        const decompressed = LZString.decompressFromEncodedURIComponent(compressed);
-        if (!decompressed) throw new Error('Decompression failed');
-
-        const pack = JSON.parse(decompressed);
-        
-        // Merge with existing data
-        const dancers = [...(this.registry.get('customDancers') || []), ...(pack.customDancers || [])];
-        const imageData = { ...(this.registry.get('customImageData') || {}), ...(pack.customImageData || {}) };
-        const animations = { ...(this.registry.get('customAnimations') || {}), ...(pack.customAnimations || {}) };
-        const tracks = [...(this.registry.get('customTracks') || []), ...(pack.customTracks || [])];
-        const audioData = { ...(this.registry.get('customAudioData') || {}), ...(pack.customAudioData || {}) };
-
-        // Remove duplicates based on key
-        const uniqueDancers = [...new Set(dancers)];
-        const uniqueTracks = [];
-        const seenTrackKeys = new Set();
-        tracks.forEach(t => {
-            if (!seenTrackKeys.has(t.key)) {
-                seenTrackKeys.add(t.key);
-                uniqueTracks.push(t);
-            }
-        });
-
-        // Update registry (this triggers auto-save via main.js listeners)
-        this.registry.set('customDancers', uniqueDancers);
-        this.registry.set('customImageData', imageData);
-        this.registry.set('customAnimations', animations);
-        this.registry.set('customTracks', uniqueTracks);
-        this.registry.set('customAudioData', audioData);
-
-        this.showFeedback('PACK IMPORTED SUCCESSFULLY!', 0x00ff00);
-        
-        // Refresh local scene assets
+  importDancerPack() {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = '.json,.txt,application/json'; input.style.display = 'none';
+    document.body.appendChild(input);
+    input.addEventListener('cancel', () => input.remove());
+    input.onchange = async () => {
+      const file = input.files && input.files[0]; input.remove();
+      if (!file) return;
+      try {
+        const pack = readPack(await file.text(), (s) => LZString.decompressFromEncodedURIComponent(s)), added = addPack(this.registry, pack);
         await this.restoreCustomAssets();
-        this.refreshGallery();
-        
-    } catch (err) {
-        console.error('Import failed:', err);
-        this.showFeedback('INVALID PACK STRING', 0xff0000);
-        alert('Failed to import Dancer Pack. Please ensure you pasted the correct string.');
-    }
+        const lost = await this._notStored([...pack.customDancers.map(key => ({ name: key, key })), ...pack.customTracks.map(t => ({ name: t.title, key: t.key, song: true }))]);
+        if (!this.sys.isActive()) return;
+        this.refreshGallery(); this.updateToggleButtonStates();
+        this.showFeedback(added.dancers + added.tracks ? `${added.dancers} DANCERS + ${added.tracks} SONGS ADDED!` : 'YOU ALREADY HAVE ALL OF THIS', 0x00ff00);
+        if (lost.length) this.showFeedback(`${lost.length} of them: ${ONLY_HERE}`, 0xff6600);
+      } catch (e) { console.error('Pack:', e); this.showFeedback(String(e.message || 'THIS FILE CAN NOT BE READ').toUpperCase(), 0xff0000); }
+    };
+    input.click();
   }
 
-  floodFill(x, y, targetColor, replacementColor) {
-    if (targetColor === replacementColor) return;
-    
-    const gridSize = this.pixelData.length;
-    const stack = [[x, y]];
-    
-    while (stack.length > 0) {
-      const [cx, cy] = stack.pop();
-      
-      if (cx < 0 || cx >= gridSize || cy < 0 || cy >= gridSize) continue;
-      if (this.pixelData[cy][cx] !== targetColor) continue;
-      
-      this.pixelGrid[cy][cx].setFillStyle(replacementColor);
-      this.pixelData[cy][cx] = replacementColor;
-      
-      stack.push([cx + 1, cy]);
-      stack.push([cx - 1, cy]);
-      stack.push([cx, cy + 1]);
-      stack.push([cx, cy - 1]);
-    }
-  }
 }
 

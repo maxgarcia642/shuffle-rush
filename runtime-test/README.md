@@ -31,7 +31,7 @@ One part at a time: set `ONLY` to a list of groups, for example `ONLY=U,N node r
 | G | flashes and reduced motion, the lights at 300 BPM, a page that goes out of sight, local board, ghosts, settings page 2, video gallery, particles, themes, search |
 | G10 | online board: the real supabase-js and the real score check, with a stand-in for Supabase's servers |
 | H | a recorded run passes the score check, calibration, recording and playing charts |
-| L | live races: two pages against each other through the real supabase-js, with a stand-in for Supabase Realtime. A short drop, a lost connection, a stranger in the room, a page that is closed; and what happens without sign-ins, without a connection and without Supabase |
+| L | live races: two pages against each other through the real supabase-js, with a stand-in for Supabase Realtime. A short drop, a lost connection, a stranger in the room, a page that is closed; and what happens without sign-ins, without a connection, with the project paused and without Supabase |
 | U | pictures, GIFs and videos through the Lab; YOU and RIVAL; deleting; drawing; songs the browser can't play; an upload the browser did not store |
 | N | no assets at all; a picture that vanishes in mid-game; every theme and backdrop |
 

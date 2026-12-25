@@ -1,6 +1,6 @@
 # SHUFFLE RUSH v2.5.0 — Live races between two players (Claude, Dec 25, 2026)
 
-Two players can race each other live: the same song from the same start, the same notes, and each sees the other's score and combo while playing. **The races are in the game, but not switched on yet.** Like the online board they need anonymous sign-ins in Supabase, and only the owner of the project can turn those on; see "going live". Until then the button says so. A run alone is what it was in v2.4.0. Each line names the check that proves it.
+Two players can race each other live: the same song from the same start, the same notes, and each sees the other's score and combo while playing. **The races are in the game, but can't run yet.** Like the online board they need two things in Supabase that only the project's owner can do: wake the project, which is paused (seen on Dec 25, 2026), and turn on anonymous sign-ins; see "going live". Until then the window says NO CONNECTION, and once the project is awake, LIVE RACES ARE NOT SWITCHED ON YET. A run alone is what it was in v2.4.0. Each line names the check that proves it.
 
 ## v2.5 — what changed
 | Area | What it does now | Files | Proof |
@@ -11,15 +11,16 @@ Two players can race each other live: the same song from the same start, the sam
 | The end | A race is over with the song, or with a player's health. Whoever is done first waits for the other's final score; then both see YOU WIN!, YOU LOSE or A DRAW! TRY AGAIN is a run alone. A new race needs a new room. | `RaceView.js`, `GameScene.js` | L5, L6, `game.test.mjs`, `race.test.mjs` |
 | A lost connection | A short drop mends itself, and the race goes on. After 12 seconds without a sign from the other page the race is off: both players are told, and both runs go on as ordinary ones, with their song, their score and new notes. A page that gets closed still says goodbye, so the other player knows at once. | `LiveRace.js`, `RaceView.js`, `GameScene.js` | L7, L8, L9, L11, `game.test.mjs`, `race.test.mjs` |
 | The other player is a stranger | Of what comes in, the game takes only the fields it knows, of the right type and within limits. A flood of messages ends the race, not the run. Names are cleaned like those on the board. The other player's score is shown and never saved. | `LiveRace.js` | L10, `race.test.mjs` |
-| Playing alone | As before, offline too: then the window says NO CONNECTION, and START plays. With `SUPABASE_CONFIG = null` there is no button, and nothing leaves the page. | `MenuScene.js` | L14, L15, and every check of v2.4 |
+| Playing alone | As before, also offline or with the project paused: then the window says NO CONNECTION, and START plays. With `SUPABASE_CONFIG = null` there is no button, and nothing leaves the page. | `MenuScene.js` | L14, L15, and every check of v2.4 |
 
 There is no new registry key, scene, settings row or CDN script. The messages go through Supabase Realtime, on the supabase-js client that the online board already loads, and nothing changes in the database.
 
 ## v2.5 — going live
 1. Publish these files (next section). Both players need this version.
-2. Turn on anonymous sign-ins: supabase.com/dashboard/project/ytspdwpkwusgynjetnap/auth/providers → "Allow anonymous sign-ins" → Save. This opens the online board as well, so take the board's own steps first (v2.4.1, pull request 3).
-3. Run `node tests/live_race_check.mjs` (once before that, `npm install` in `runtime-test/`). It plays one whole race between two made-up players over the real Supabase. If it can't, it says which switch is missing. That can be one more: "Allow public access" under Realtime → Settings. By Supabase's documentation it is on unless somebody turns it off; how it stands in this project was not looked up.
-4. Race once with two devices on two networks, for example a laptop at home and a phone on mobile data.
+2. Wake the Supabase project. It is paused (seen on Dec 25, 2026): open it in the dashboard, press **Resume project** and confirm. Supabase pauses a free project after a week with little use of its database. A race doesn't use the database, so races alone may not keep it awake.
+3. Turn on anonymous sign-ins: supabase.com/dashboard/project/ytspdwpkwusgynjetnap/auth/providers → "Allow anonymous sign-ins" → Save. This opens the online board as well, so take the board's own steps first (v2.4.1, pull request 3).
+4. Run `node tests/live_race_check.mjs` (once before that, `npm install` in `runtime-test/`). It plays one whole race between two made-up players over the real Supabase. If it can't, it says what is missing. That can be one more switch: "Allow public access" under Realtime → Settings. By Supabase's documentation it is on unless somebody turns it off; how it stands in this project was not looked up.
+5. Race once with two devices on two networks, for example a laptop at home and a phone on mobile data.
 
 ## v2.5 — installing on Rosebud
 v2.5.0 has 50 scripts.
@@ -46,11 +47,11 @@ Both were faults of the new races, found by the browser suite:
 - In group L two pages race each other through the real supabase-js client. A small WebSocket server stands in for Supabase Realtime, and Auth is imitated as well. The two songs began 0 to 21 ms apart, and 73 ms once when the computer was overloaded.
 - `tests/supabase_adapter.test.mjs` → **23 of 23**.
 - A run alone gets the notes it always got: old and new code on the same dice, 200 runs of 1,000 beats with fever and changes of tempo, and every note was the same.
-- `tests/live_race_check.mjs` was tried against the stand-in only: with everything on, with sign-ins off, with public rooms off, and without a connection.
+- `tests/live_race_check.mjs` was tried against the stand-in only: with everything on, with sign-ins off, with public rooms off, and without a connection. And once with an address that doesn't exist, which is how a paused project looks from outside.
 - By eye: the window, a room, the countdown, both players in mid-race, won, lost, a lost connection, and the ordinary end after it.
 
 ## v2.5 — honest limits
-- **No race has been run over the real Supabase,** because anonymous sign-ins are off in the project. The stand-in speaks the protocol the way the client library writes it. What the real service does beyond that is not tested.
+- **No race has been run over the real Supabase,** because the project is paused and its anonymous sign-ins are off. The stand-in speaks the protocol the way the client library writes it. What the real service does beyond that is not tested.
 - **Not tried** between two networks, on a phone, in Safari or Firefox, on Rosebud or itch.io, or with the real songs.
 - **Whoever knows a code can listen in, send nonsense or end the race.** Every room has a new code, one of 8 million, and there is nothing to see but names and scores. A changed game can claim any score.
 - **The same start, but not the same finish.** The song speeds up with each player's own run, so one is done before the other. Fever and double time bring more notes to the one who has them.

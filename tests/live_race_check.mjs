@@ -25,7 +25,7 @@ const player = (name) => {
 };
 const HELP = {
   off: 'Turn on "Allow anonymous sign-ins" (Authentication → Sign In / Providers)',
-  offline: 'If it says PrivateOnly above, turn on "Allow public access" (Realtime → Settings)'
+  offline: 'The line above says why. "fetch failed": the project is paused (press "Resume project" in the dashboard), or this computer is offline. "PrivateOnly": turn on "Allow public access" (Realtime → Settings)'
 };
 const why = (r) => (r.why ? `${WHY[r.why]}. ${HELP[r.why] || ''}` : r.phase);
 

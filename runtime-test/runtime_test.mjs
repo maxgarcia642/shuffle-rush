@@ -1132,7 +1132,8 @@ else if (want('L')) {
       if (at === '/auth/v1/signup') return answer({ access_token: token, token_type: 'bearer', expires_in: 3600, expires_at: exp, refresh_token: 'r', user: { id: uid, aud: 'authenticated', role: 'authenticated', is_anonymous: true, app_metadata: {}, user_metadata: {} } });
       return answer([]);
     });
-    if (offline) { rt.gone.add(who); await page.ctx.route(/\/supabase-js\.js|\/rt\d+\//, r => r.abort()); }         // no way to Supabase from the start: not the library, not Auth, not Realtime
+    // no way to Supabase from the start: 'all' = not even to the library; 'project' = only the project's address is gone, as when Supabase has paused it
+    if (offline) { rt.gone.add(who); await page.ctx.route(offline === 'project' ? /\/rt\d+\// : /\/supabase-js\.js|\/rt\d+\//, r => r.abort('namenotresolved')); }
     if (long) await page.ctx.route(/\/assets\/.*-by-(tatami|audio-tape|arenas|inplusmusic|matrika)\.mp3/, r => r.fulfill({ contentType: 'audio/wav', body: longer(files.get(new URL(r.request().url()).pathname).body) }));
     await boot(page, true); await waitFor(page, () => window.__game.scene.isActive('MenuScene'));
     await page.evaluate(([name, noFail]) => { if (name) localStorage.setItem('shuffleRushPlayerName', name); window.__game.registry.set('noFail', noFail); }, [name, noFail]); await page.waitForTimeout(500);
@@ -1229,10 +1230,13 @@ else if (want('L')) {
     await clickWorld(off2, 512, 768 * 0.65); await waitFor(off2, () => { const s = window.__game.scene.getScene('GameScene'); return s.scene.isActive() && !!s.currentTrack && s.currentTrack.isPlaying; }, 12000); await installBot(off2); const hits = await hit(off2, 2), run = await state(off2);
     T('L14', 'SUPABASE_CONFIG = null: no LIVE RACE button, nothing leaves the page, and START plays as before', menu.includes('LEADERBOARD') && !menu.includes('LIVE RACE') && same && sockets === 0 && calls.length === 0 && !run.race && run.plays && hits.filter(Boolean).length === 2 && errors(off2).length === 0, JSON.stringify({ button: menu.includes('LIVE RACE'), sockets, calls: calls.slice(0, 3), race: run.race, hits, score: run.score }));
     await off2.ctx.close();
-    const dark = await player('host', makeRealtime(), { offline: true }); await raceWindow(dark); await clickWorld(dark, 512, 384 - 58); const none = await reads(dark, /^NO CONNECTION$/, 'MenuScene', 20000); await clickWorld(dark, 512 + 95, 384 + 200); await dark.waitForTimeout(300);
-    await clickWorld(dark, 512, 768 * 0.65); await waitFor(dark, () => { const s = window.__game.scene.getScene('GameScene'); return s.scene.isActive() && !!s.currentTrack && s.currentTrack.isPlaying; }, 12000); await installBot(dark); const struck = await hit(dark, 2), solo = await state(dark), wrong = errors(dark).filter(e => !/Failed to load resource/.test(e));
-    T('L15', 'no way to Supabase (offline, blocked or down): the window says NO CONNECTION, and START plays as before', !!none && !solo.race && solo.plays && struck.filter(Boolean).length === 2 && wrong.length === 0, JSON.stringify({ none, race: solo.race, plays: solo.plays, struck, score: solo.score, errors: wrong.slice(0, 2) }));
-    await dark.ctx.close();
+    const told = [];
+    for (const offline of ['all', 'project']) {
+      const dark = await player('host', makeRealtime(), { offline }); await raceWindow(dark); await clickWorld(dark, 512, 384 - 58); const none = await reads(dark, /^NO CONNECTION$/, 'MenuScene', 20000); await clickWorld(dark, 512 + 95, 384 + 200); await dark.waitForTimeout(300);
+      await clickWorld(dark, 512, 768 * 0.65); await waitFor(dark, () => { const s = window.__game.scene.getScene('GameScene'); return s.scene.isActive() && !!s.currentTrack && s.currentTrack.isPlaying; }, 12000); await installBot(dark); const struck = await hit(dark, 2), solo = await state(dark), wrong = errors(dark).filter(e => !/Failed to load resource/.test(e));
+      told.push({ gone: offline, ok: !!none && !solo.race && solo.plays && struck.filter(Boolean).length === 2 && wrong.length === 0, none, race: solo.race, plays: solo.plays, struck, score: solo.score, errors: wrong.slice(0, 2) }); await dark.ctx.close();
+    }
+    T('L15', 'no way to Supabase, whether the player is offline or the project is paused: the window says NO CONNECTION, and START plays as before', told.length === 2 && told.every(t => t.ok), JSON.stringify(told));
   }
 }
 

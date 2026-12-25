@@ -20,17 +20,33 @@ export const CHART_LIMITS = Object.freeze({ maxNotes: 20000, maxSongMs: 30 * 60 
 export const chartKvKey = (songKey) => 'chart:' + songKey;
 export const CHART_INDEX_KEY = 'charts:index';
 
+const slugOf = (songKey) => String(songKey ?? '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+
 /**
  * Board name for a charted song: 'chart:' + a short slug (the database allows 32 characters). A key that is
  * too long keeps its start and gets five characters made from the whole key. Simply cut off, songs whose
  * keys differ only at the end ('custom-track-<time>-1' and '…-2') shared one board.
  */
 export function chartBoard(songKey) {
-  const key = String(songKey ?? ''), slug = key.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  const key = String(songKey ?? ''), slug = slugOf(key);
   if (slug.length <= 26) return 'chart:' + (slug || 'song');
   let h = 0x811c9dc5;                                                  // FNV-1a, as in ScoreRules.fnv1a
   for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 0x01000193) >>> 0;
   return 'chart:' + slug.slice(0, 20) + '-' + h.toString(36).padStart(7, '0').slice(-5);
+}
+
+/**
+ * Up to v2.3 the name was the first 26 characters of the slug, too few for the key of any uploaded song. Runs saved
+ * under such a name are copied to today's name once (the best of them is the ghost on that chart). The old entry
+ * stays as it is, for a step back to v2.3.
+ */
+export async function adoptOldBoards(kv) {
+  for (const songKey of (await kv.getKV(CHART_INDEX_KEY, [])) || []) {
+    const board = chartBoard(songKey), old = 'chart:' + slugOf(songKey).slice(0, 26);
+    if (board === old || await kv.getKV('scores:' + board, null)) continue;
+    const runs = await kv.getKV('scores:' + old, null);
+    if (Array.isArray(runs) && runs.length) await kv.setKV('scores:' + board, runs.map(e => ({ ...e, replay: e.replay && { ...e.replay, board } })));
+  }
 }
 
 /**

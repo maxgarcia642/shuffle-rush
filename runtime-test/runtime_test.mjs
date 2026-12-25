@@ -533,7 +533,8 @@ if (want('F')) {
   } else {
     T('F1', 'VideoActor real-video test', false, 'the page could not record a clip: ' + clip.length + ' bytes');
   }
-  // Calibration: synthetic taps 40 ms after each click
+  // Calibration: a finger 40 ms behind each click. The game gets to see it 25 ms later still, as with a real key in a slow frame, and must
+  // not count that. The finger goes by the audio clock: on a busy computer that one falls behind the page's.
   await startScene(page, 'SettingsScene');
   await page.waitForTimeout(500);
   const cal = await page.evaluate(async () => {
@@ -541,11 +542,12 @@ if (want('F')) {
     const c = new Cal(s); let result = null;
     const ok = c.start((off, err) => { result = { off, err }; }, 100, 8);
     if (!ok) return { ok };
-    const timers = c.clickTimes.map(t => { const delay = Math.max(0, t - ctx.currentTime * 1000 + 40); return new Promise(r => setTimeout(() => { c.tap(ctx.currentTime * 1000); r(); }, delay)); });
-    await Promise.all(timers); const tw = performance.now(); while (!result && performance.now() - tw < 5000) await new Promise(r => setTimeout(r, 100));
+    const sound = () => ctx.currentTime * 1000, until = async (t) => { for (let wait; (wait = t - sound()) > 0;) await new Promise(r => setTimeout(r, wait)); };
+    await Promise.all(c.clickTimes.map(async t => { await until(t + 65); c._handler({ timeStamp: performance.now() - (sound() - t - 40) }); }));
+    const tw = performance.now(); while (!result && performance.now() - tw < 5000) await new Promise(r => setTimeout(r, 100));
     return { ok, result, waitedMs: Math.round(performance.now() - tw), reg: window.__game.registry.get('latencyOffsetMs'), taps: c.taps.length };
   });
-  T('F3', 'Calibration: 8 audio-clock clicks, synthetic taps +40 ms → median offset ≈ 40 ms persisted', cal.ok && cal.result && !cal.result.err && Math.abs(cal.result.off - 40) <= 30 && cal.reg === cal.result.off, JSON.stringify(cal));
+  T('F3', 'Calibration: 8 audio-clock clicks, a finger 40 ms behind each, seen 25 ms later still → offset 40 ms, persisted', cal.ok && cal.result && !cal.result.err && Math.abs(cal.result.off - 40) <= 12 && cal.reg === cal.result.off, JSON.stringify(cal));
   await page.evaluate(() => { window.__game.registry.set('latencyOffsetMs', 0); });
   // Credits + Dancer Lab boot clean
   const e0 = page.log.errors.length;
@@ -926,6 +928,19 @@ if (want('H')) {
   const h6b = await page.evaluate(() => window.__game.registry.get('chartMode'));
   await page.evaluate(() => { window.__game.registry.set('chartMode', 'off'); });
   T('H6', 'Settings ▸ MORE ▸ CHARTS cycles OFF → PLAY SAVED → RECORD by real clicks (with a tip) and survives a reload', h6a.mode === 'play' && h6a.label === 'PLAY SAVED' && /CHARTS · PLAY/.test(h6a.tip) && h6b === 'record' && page.log.errors.length === 0, JSON.stringify({ h6a, h6b, errors: page.log.errors.slice(0, 2) }));
+
+  // H7 — what v2.3 has stored: a run on the chart of an uploaded song, under the cut-off board name of that time
+  const old = { song: 'custom-track-1733800000000-77', board: 'chart:custom-track-1733800000000', from: h5.board };
+  await page.evaluate(async (old) => {
+    const ML = (await import('/MediaLibrary.js')).default, runs = (await ML.getKV('scores:' + old.from)) || [];
+    await ML.setKV('charts:index', [old.song]); await ML.setKV('scores:' + old.board, runs.map(e => ({ ...e, replay: { ...e.replay, board: old.board } })));
+  }, old);
+  await boot(page, true); await page.waitForTimeout(400);
+  const h7 = await page.evaluate(async (old) => {
+    const { chartBoard } = await import('/Charts.js'), LB = (await import('/LeaderboardService.js')).default, ML = (await import('/MediaLibrary.js')).default, board = chartBoard(old.song);
+    const ghost = await LB.ghost(board, 1), left = (await ML.getKV('scores:' + old.board)) || []; return { board, ghost: ghost && ghost.name, left: left.map(e => e.replay.board).join() };
+  }, old);
+  T('H7', 'an update from v2.3: the best run on the chart of an uploaded song is the ghost on that song\'s board of today, and the old entry is still there', h7.ghost === 'Chart Bot' && h7.board !== old.board && h7.left === old.board && page.log.errors.length === 0, JSON.stringify({ h7, errors: page.log.errors.slice(0, 2) }));
   await page.ctx.close();
 }
 

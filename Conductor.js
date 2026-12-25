@@ -144,9 +144,10 @@ export default class Conductor extends Phaser.Events.EventEmitter {
 Conductor.DEFAULT_WINDOWS = { perfect: 100, good: 200, ok: 300 };
 
 /**
- * How many ms ago a key or finger went down. A press waits for the next frame before the game sees it: about
- * 30 ms at 60 frames a second, over 200 on a busy phone. The player should not pay for that, so whatever turns
- * a press into a time on the audio clock takes this off. event: a DOM event, a Phaser pointer, or null.
+ * How many ms ago a key or finger went down. A press waits for the next frame before the game sees it: 5 to 9 ms
+ * as a rule at 60 frames a second, about 50 at 16, over 200 when a device can hardly keep up. The player should
+ * not pay for that, so whatever turns a press into a time on the audio clock takes this off.
+ * event: a DOM event, a Phaser pointer, or null.
  */
 export function inputAge(event, now = performance.now()) {
   const dom = event && event.event ? event.event : event, age = dom && dom.timeStamp > 0 ? now - dom.timeStamp : 0;

@@ -9,7 +9,7 @@ import MediaLibrary, { base64ToBlob } from './MediaLibrary.js';
 import ThemeManager from './ThemeManager.js';
 import Leaderboard from './LeaderboardService.js';
 import { SUPABASE_CONFIG } from './LeaderboardConfig.js';
-import { chartKvKey, storeChart, validateChart, CHART_INDEX_KEY } from './Charts.js';
+import { adoptOldBoards, chartKvKey, storeChart, validateChart, CHART_INDEX_KEY } from './Charts.js';
 import { prefersReducedMotion } from './SafetyFX.js';
 
 /**
@@ -77,6 +77,7 @@ await MediaLibrary.open();
 await MediaLibrary.migrateFromLocalStorage(Storage);
 // v2.2: local-first leaderboard; the online adapter connects in the background only if configured.
 Leaderboard.init({ kv: MediaLibrary, config: SUPABASE_CONFIG });
+adoptOldBoards(MediaLibrary).catch(e => console.warn('charts: the runs of v2.3 were not taken over', e));
 
 async function hydrate() {
     const boot = {};

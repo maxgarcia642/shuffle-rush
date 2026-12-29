@@ -115,6 +115,23 @@ const clickWorld = async (page, wx, wy) => {
   await page.mouse.move(p.x, p.y); await page.mouse.down(); await page.waitForTimeout(40); await page.mouse.up();
   return p;
 };
+const until = async (ask, ms = 8000) => { const t0 = Date.now(); for (;;) { const x = await ask(); if (x || Date.now() - t0 > ms) return x; await new Promise(r => setTimeout(r, 80)); } };
+/** Every text on the screen of a scene. */
+const words = (page, key = 'GameScene') => page.evaluate((key) => { const out = [], walk = (list) => { for (const o of list) if (o.visible) { if (o.type === 'Text' && o.text) out.push(o.text); if (o.list) walk(o.list); } }; walk(window.__game.scene.getScene(key).children.list); return out; }, key);
+const reads = (page, what, key, ms) => until(async () => (await words(page, key)).find(w => what.test(w)), ms);
+/**
+ * The menu's LEADERBOARD window, opened by a real click: the lines of its two halves as they stand on the screen ("1. ANN 900"),
+ * and the texts that touch another one or stick out of the window. null: it did not open.
+ */
+const openHall = async (page) => { await clickWorld(page, 1024 - 100, 768 - 120); return !!(await reads(page, /^HALL OF FAME$/, 'MenuScene', 4000)); };
+const hall = (page) => page.evaluate(() => {
+  const win = window.__game.scene.getScene('MenuScene').children.list.find(o => o.type === 'Container' && o.depth === 2000); if (!win) return null;
+  const all = [], walk = (list) => { for (const o of list) if (o.visible) { if (o.type === 'Text' && o.text) all.push({ t: o.text, b: o.getBounds() }); if (o.list) walk(o.list); } }; walk(win.list);
+  const frame = win.list.find(o => o.type === 'Rectangle' && o.strokeColor === 0xff00ff).getBounds(), listed = all.filter(o => o.b.top > 170 && o.b.bottom < 625);
+  const half = (from, to) => { const rows = new Map(); for (const o of listed) if (o.b.centerX >= from && o.b.centerX < to) { const y = Math.round(o.b.centerY / 45); rows.set(y, [...(rows.get(y) || []), o]); } return [...rows.keys()].sort((a, b) => a - b).map(y => rows.get(y).sort((a, b) => a.b.x - b.b.x).map(o => o.t).join(' ')); };
+  const touch = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  return { words: all.map(o => o.t), left: half(0, 512), right: half(512, 1024), bad: all.filter((o, i) => o.b.left < frame.left || o.b.right > frame.right || o.b.bottom > frame.bottom || all.some((p, k) => k !== i && touch(o.b, p.b))).map(o => o.t) };
+});
 
 // A short clip, recorded by the page itself (no ffmpeg needed). Right after the browser starts a recording
 // can come out empty, so it tries again.
@@ -669,6 +686,11 @@ if (want('G')) {
   T('G3b', 'next run races the best run as a ghost (HUD shows it, ghost clock advances); a run under different rules (STRICT) gets no ghost', g3b.ghost && g3b.name === 'RT Tester' && /GHOST · BEST RUN RT Tester/.test(g3b.text || '') && g3b.advanced > 0 && !g3c.ghost, JSON.stringify({ g3b, g3c }));
   await shot(page, '11-ghost-hud');
 
+  // G3d — the menu's LEADERBOARD without an online board: this device's runs, and nothing about a world
+  await startScene(page, 'MenuScene'); await page.waitForTimeout(500); const g3dOpen = await openHall(page); await until(async () => (await hall(page))?.words.includes('RT TESTER'), 4000);
+  const g3d = await hall(page); await shot(page, '48-hall-of-fame-local'); await clickWorld(page, 512 - 80, 659); await page.waitForTimeout(300);
+  T('G3d', 'the menu\'s LEADERBOARD without an online board: one list, the runs of this device; nothing touches; CLOSE closes it', g3dOpen && g3d && g3d.words.includes('RT TESTER') && g3d.words.includes('4,321') && !g3d.words.some(w => /WORLD|DEVICE|LOADING/.test(w)) && g3d.bad.length === 0 && (await hall(page)) === null && page.log.errors.length === 0, JSON.stringify({ ...g3d, errors: page.log.errors.slice(0, 2) }));
+
   // G4 — Settings page 2 through real clicks; values persist across a reload
   await startScene(page, 'SettingsScene'); await page.waitForTimeout(600);
   await clickWorld(page, 1024 - 112, 44); await page.waitForTimeout(500);
@@ -1051,6 +1073,46 @@ if (want('G10')) {
       online && played.length === 6 && sub.remote === 'sent' && sub.remoteRank === 1 && fn && fn.auth === 'Bearer ' + ACCESS && fn.apikey === 'sb_publishable_RT' && !('user_id' in fn.body) && ins && ins.display_name === 'Online Max' && ins.user_id === UID && ins.score === sub.score && RUN_ID.test(fn.body.run_id) && ins.run_id === fn.body.run_id && table.length === 2
       && forged && forged.status === 422 && forged.permanent === true && [...net.browserKeys].every(k => k === 'sb_publishable_RT') && !secretLeak && boardLabel === 'ONLINE ✓' && /Online Max/.test(worldText) && /Ann/.test(worldText) && signupsBefore === 1 && net.signups === 1 && gameErrors.length === 0,
       JSON.stringify({ online, played, sub, forged, boardLabel, world: worldText.slice(0, 120), inserts: table.length - 1, runId: fn && fn.body.run_id, signups: net.signups, keys: [...net.browserKeys], gameErrors: gameErrors.slice(0, 2), expected422Logs: page.log.errors.length - gameErrors.length }));
+
+    // G10b — v2.5.1: a run against a ghost that scores 100 every half second, its end, and a real click on SAVE SCORE
+    const errorsBefore = page.log.errors.length, someone = '99999999-9999-9999-9999-999999999999';
+    await page.evaluate(async () => {
+      localStorage.setItem('shuffleRushPlayerName', 'RT TWO');
+      const LB = (await import('/LeaderboardService.js')).default, rules = window.__game.scene.getScene('GameScene')._currentRules(), events = Array.from({ length: 240 }, (_, i) => [500 * (i + 1), i % 3, 'H', 100 * (i + 1)]);
+      await LB.local.submit({ name: 'Long Ghost', score: 24000, enemies: 0, board: 'endless', replay: { v: 1, board: 'endless', rules, durationMs: 120000, finalScore: 24000, events, fx: [] } });
+    });
+    await startScene(page, 'GameScene'); await installBot(page); await waitFor(page, () => window.__game.scene.getScene('GameScene').ghost?.i > 0, 12000);
+    await page.evaluate(() => window.__rtBot.hit(2));
+    const die = () => page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); s.player.health = 0; s.playPlayerDeath(); s.lastSubmit = null; return s.ghostText && s.ghostText.text; });
+    const atDeath = await die(), over = await reads(page, /^GAME OVER$/, 'GameScene', 9000); await page.waitForTimeout(1500);
+    const atEnd = await page.evaluate(() => window.__game.scene.getScene('GameScene').ghostText.text); await clickWorld(page, 1024 * 0.85, 768 * 0.65);
+    const place = await reads(page, /^(WORLD RANK|ON THE|SENT|KEEP|NOT ON)/, 'GameScene', 8000), mine = table[2]; await shot(page, '49-world-rank');
+    T('G10b', 'the end screen: the ghost\'s score stands still from the moment the run ends; SAVE SCORE sends the run, and its rank in the world stands under the button', !!over && /^GHOST · BEST RUN Long Ghost: [1-9]\d*00 /.test(atDeath) && atEnd === atDeath && !!mine && mine.display_name === 'RT TWO' && mine.score > 0 && place === `WORLD RANK #${1 + table.filter(r => r.score > mine.score).length}` && page.log.errors.length === errorsBefore, JSON.stringify({ over, atDeath, atEnd, place, table: table.map(r => [r.display_name, r.score]), errors: page.log.errors.slice(errorsBefore, errorsBefore + 2) }));
+
+    // G10c — v2.5.1: the menu's LEADERBOARD: this device next to the world, whose ten best are other people by now
+    for (let i = 0; i < 10; i++) table.push({ id: 100 + i, user_id: someone, display_name: i ? `Far ${i}` : 'W'.repeat(16), score: i ? 90000 - i : 45000000, enemies: 0, board: 'endless', rules: '', created_at: '2026-11-21T10:00:00Z', replay: null });
+    await clickWorld(page, 512, 768 * 0.8); await waitFor(page, () => window.__game.scene.isActive('MenuScene')); await page.waitForTimeout(700);
+    const opened = await openHall(page); await until(async () => { const h = await hall(page); return h?.right.length === 10 && h.left.length === 3; }, 8000); const both = await hall(page); await shot(page, '50-hall-of-fame');
+    const world = ['W'.repeat(16) + ' 45,000,000', ...Array.from({ length: 9 }, (_, i) => `FAR ${i + 1} ${(89999 - i).toLocaleString('en-US')}`)].map((x, i) => `${i + 1}. ${x}`);
+    // CLEAR (it asks once more) stands under this device's list and empties only that one
+    await clickWorld(page, 287, 659); await page.waitForTimeout(150); const sure = (await words(page, 'MenuScene')).includes('SURE?'); await clickWorld(page, 287, 659); await page.waitForTimeout(500);
+    const cleared = await hall(page), leftHere = await page.evaluate(async () => (await (await import('/LeaderboardService.js')).default.top10('endless')).length); await clickWorld(page, 512, 659); await page.waitForTimeout(300); const shut = (await hall(page)) === null;
+    T('G10c', 'the menu\'s LEADERBOARD: the runs of this device on the left, the ten best of the world on the right, and no text touches another, whatever the name; CLEAR empties the left one only', opened && !!both && both.words.includes('THIS DEVICE') && both.words.includes('WORLD') && both.left.length === 3 && both.left[0] === '1. LONG GHOST 24,000' && both.left.some(x => / RT TWO /.test(x)) && both.left.some(x => / ONLINE MAX /.test(x)) && both.right.join() === world.join() && both.bad.length === 0 && sure && !!cleared && cleared.left.join() === 'NO RECORDS YET' && cleared.right.join() === world.join() && leftHere === 0 && table.length === 13 && shut, JSON.stringify({ opened, left: both?.left, right: both?.right, bad: both?.bad, sure, cleared: cleared?.left, stillThere: cleared?.right.length, leftHere, shut }));
+
+    // G10d — SAVE SCORE, and TRY AGAIN before the board has answered: the answer comes into the next run
+    await page.ctx.route('https://testproj.supabase.co/functions/**', async (route) => { await new Promise(r => setTimeout(r, 3000)); return route.fallback(); });
+    await startScene(page, 'GameScene'); await installBot(page); await page.evaluate(() => window.__rtBot.hit(1)); await die(); await reads(page, /^GAME OVER$/, 'GameScene', 9000);
+    await clickWorld(page, 1024 * 0.85, 768 * 0.65); const sending = await reads(page, /^SENDING…$/, 'GameScene', 2000); await clickWorld(page, 512, 768 * 0.65);
+    const next = await waitFor(page, () => { const s = window.__game.scene.getScene('GameScene'); return s.scene.isActive() && !s.isDying; }, 8000), early = await page.evaluate(() => window.__game.scene.getScene('GameScene').lastSubmit);
+    const came = await waitFor(page, () => window.__game.scene.getScene('GameScene').lastSubmit?.remote === 'sent', 9000), strays = (await words(page)).filter(w => /WORLD|SENDING|RECORDED/.test(w)), late = page.log.errors.slice(errorsBefore);
+    T('G10d', 'SAVE SCORE, then TRY AGAIN before the board has answered: the run is saved, and the next one starts clean', !!sending && next && early === null && came && table.length === 14 && strays.length === 0 && late.length === 0, JSON.stringify({ sending, next, early, came, runs: table.length, strays, late: late.slice(0, 2) }));
+    await startScene(page, 'MenuScene'); await page.waitForTimeout(700); await page.evaluate(async () => (await import('/LeaderboardService.js')).default.clearLocal('endless')); await page.evaluate(() => localStorage.removeItem('shuffleRushLeaderboard'));
+
+    // G10e — the world's answer takes its time, or does not come
+    await page.ctx.route('https://testproj.supabase.co/rest/**', async (route) => { await new Promise(r => setTimeout(r, 1500)); return route.fallback(); });
+    const menu = (await words(page, 'MenuScene')).length, errorsThen = page.log.errors.length; await openHall(page); const loading = (await hall(page))?.right; await clickWorld(page, 512, 659); await page.waitForTimeout(2500); const after = (await words(page, 'MenuScene')).length, wrong = page.log.errors.slice(errorsThen);
+    await page.ctx.route('https://testproj.supabase.co/**', r => r.abort('namenotresolved')); await openHall(page); const dark = await reads(page, /^NO CONNECTION$/, 'MenuScene', 20000), half = await hall(page); await shot(page, '51-hall-of-fame-offline'); await clickWorld(page, 512, 659); await page.waitForTimeout(300);
+    T('G10e', 'the world\'s list: LOADING… until it is there; closed before that, nothing is drawn any more; NO CONNECTION when there is none, with this device\'s list as before', loading?.join() === 'LOADING…' && after === menu && wrong.length === 0 && !!dark && half?.right.join() === 'NO CONNECTION' && half.left.join() === 'NO RECORDS YET' && half.bad.length === 0, JSON.stringify({ loading, menu, after, wrong: wrong.slice(0, 2), dark, half }));
     await page.ctx.close();
   }
 }
@@ -1077,9 +1139,10 @@ if (want('G10')) {
   await startScene(page, 'SettingsScene'); await page.waitForTimeout(400);
   await clickWorld(page, 1024 - 112, 44); await page.waitForTimeout(500);
   const label = await page.evaluate(() => window.__game.scene.getScene('SettingsScene')._rows[4].getter());
-  T('G11', 'set up but not switched on (anonymous sign-ins off): Auth settings checked once, NO sign-in attempted (no red 422), status COMING SOON, one clear console line, runs kept locally AND queued for when it goes live, no errors',
-    settled && seen.settings >= 1 && seen.signups === 0 && lines.some(l => /not switched on yet/.test(l)) && sub.remote === 'queued' && sub.rank >= 1 && sub.pending === 1 && sub.status === 'disabled' && label === 'COMING SOON' && page.log.errors.length === 0,
-    JSON.stringify({ settled, seen, lines, sub, label, errors: page.log.errors.slice(0, 2) }));
+  await startScene(page, 'MenuScene'); await page.waitForTimeout(500); await openHall(page); await reads(page, /^COMING SOON$/, 'MenuScene', 8000); const board = await hall(page);
+  T('G11', 'set up but not switched on (anonymous sign-ins off): Auth settings checked once, NO sign-in attempted (no red 422), status COMING SOON (in Settings and in the menu\'s LEADERBOARD), one clear console line, runs kept locally AND queued for when it goes live, no errors',
+    settled && seen.settings >= 1 && seen.signups === 0 && lines.some(l => /not switched on yet/.test(l)) && sub.remote === 'queued' && sub.rank >= 1 && sub.pending === 1 && sub.status === 'disabled' && label === 'COMING SOON' && board?.right.join() === 'COMING SOON' && /^1\. QUEUED MAX /.test(board.left.join()) && page.log.errors.length === 0,
+    JSON.stringify({ settled, seen, lines, sub, label, board: board && [board.left, board.right], errors: page.log.errors.slice(0, 2) }));
   await page.ctx.close();
 }
 
@@ -1140,10 +1203,6 @@ const makeRealtime = () => {
 };
 if (want('L') && !fs.existsSync(path.join(dir, 'vendor', 'supabase-js.js'))) S('L1', 'live races', 'vendor/supabase-js.js missing (see runtime-test/README.md)');
 else if (want('L')) {
-  const until = async (ask, ms = 8000) => { const t0 = Date.now(); for (;;) { const x = await ask(); if (x || Date.now() - t0 > ms) return x; await new Promise(r => setTimeout(r, 80)); } };
-  /** Every text on the screen of a scene. */
-  const words = (page, key = 'GameScene') => page.evaluate((key) => { const out = [], walk = (list) => { for (const o of list) if (o.visible) { if (o.type === 'Text' && o.text) out.push(o.text); if (o.list) walk(o.list); } }; walk(window.__game.scene.getScene(key).children.list); return out; }, key);
-  const reads = (page, what, key, ms) => until(async () => (await words(page, key)).find(w => what.test(w)), ms);
   const state = (page) => page.evaluate(() => {
     const s = window.__game.scene.getScene('GameScene'), v = s.race, r = v && v.race;
     return { race: !!v, phase: r && r.phase, why: r && r.why, started: !!v && v.started, line: v && v.line ? v.line.text : null, end: v && v.title ? [v.title.text, v.verdict.text] : null,

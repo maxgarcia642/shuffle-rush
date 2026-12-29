@@ -1,6 +1,41 @@
+# SHUFFLE RUSH v2.5.1 — The world's scores where players look for them (Claude, Dec 28, 2026)
+
+**The online board and the live races have been running since Dec 28, 2026.** v2.5.1 shows the board in two places where players look: in the menu's LEADERBOARD window and on the end screen. It also stops the ghost when your run ends. Nothing changes on Supabase. Each line names the check that proves it.
+
+## v2.5.1 — what changed
+| Area | What it does now | Files | Proof |
+|---|---|---|---|
+| LEADERBOARD on the menu | The world's ten best stand next to the runs of this device. Until now this window knew only this device, and the world's list was under SETTINGS → MORE → LEADERBOARD. Without a list to show it says LOADING…, NO RECORDS YET, NO CONNECTION or, with sign-ins off, COMING SOON. CLEAR stands under this device's list and empties only that one. With `SUPABASE_CONFIG = null` there is one list, as before. | `MenuScene.js` | G3d, G10c, G10e, G11 |
+| Your place in the world | After SAVE SCORE the rank of this run stands under the button. When there is no answer, it says that the run is sent later, and a run that does not go to the world's board says that. Until now the rank was only in the browser's console. | `GameScene.js` | G10b, G10d, `game.test.mjs` |
+| The ghost at the end | Its score stays what it was when your run ended. Until now it went on counting behind GAME OVER. | `GameScene.js` | G10b, `game.test.mjs` |
+
+## v2.5.1 — online since Dec 28, 2026
+- **What was done on the project,** in the order of "going live" (v2.4.1, then v2.5): resumed, `docs/leaderboard.sql` run, `submit-score` deployed, anonymous sign-ins turned on. At the last look the security advisor had no findings.
+- **The two live checks:** `live_check.mjs` 12 of 12, `live_race_check.mjs` 5 of 5.
+- **The game itself on the real project** (v2.5.0, Chromium on a computer): a run saved on the end screen stood on the board, the world's best run came along as a ghost, and two live races against a scripted player ended the same way on both sides. A run whose sign-in had been lost waited, and went up at the next start.
+- **The board starts empty.** All test runs and test players were deleted afterwards.
+- **It can fall asleep again.** Supabase pauses a free project after about a week with little activity. The game then goes on with this device alone, and **Resume project** in the dashboard brings the board back.
+
+## v2.5.1 — installing on Rosebud
+- **From v2.5.0, replace** `GameScene.js`, `MenuScene.js` and `SHUFFLE_RUSH_V2_NOTES.md`.
+- **From an older version,** follow the list under v2.5 with the files of this version. There is no new file.
+
+## v2.5.1 — how it was tested
+- `node tests/all.mjs` → **435 of 435** in eight suites. `runtime-test/` → **116 of 116** in headless Chromium: 115 in one go, then group G10 again with one more check.
+- The new checks on the code of v2.5.0, to see whether they notice: five in `game.test.mjs`, and G10b, G10c, G10d, G10e and G11 failed. G3d passed, because without an online board the window has not changed.
+- By eye: the window with both lists, with one, without a connection, and the end screen with the rank.
+
+## v2.5.1 — honest limits
+- **The rank is that of this run at that moment:** one more than the number of runs with a higher score. It is not that of your best run, and it does not change while you look at it.
+- **The names in the world's list are typed by strangers,** and more players see them now. The server puts PLAYER in place of a name with a word from the game's short list. A name that gets past it can only be taken off by the project's owner: delete its row from the table `scores` in the dashboard.
+- **The new window and the new line met only the stand-in for Supabase,** with the real client library and the real score check. No test run was put on the real board for them.
+- **Not tried** on a phone, in Safari or Firefox, on Rosebud or itch.io.
+
+---
+
 # SHUFFLE RUSH v2.5.0 — Live races between two players (Claude, Dec 25, 2026)
 
-Two players can race each other live: the same song from the same start, the same notes, and each sees the other's score and combo while playing. **The races are in the game, but can't run yet.** Like the online board they need two things in Supabase that only the project's owner can do: wake the project, which is paused (seen on Dec 25, 2026), and turn on anonymous sign-ins; see "going live". Until then the window says NO CONNECTION, and once the project is awake, LIVE RACES ARE NOT SWITCHED ON YET. A run alone is what it was in v2.4.0. Each line names the check that proves it.
+Two players can race each other live: the same song from the same start, the same notes, and each sees the other's score and combo while playing. **They have been running since Dec 28, 2026 (see v2.5.1).** When there is no connection, or the project is paused, the window says NO CONNECTION; with anonymous sign-ins off it says LIVE RACES ARE NOT SWITCHED ON YET. A run alone is what it was in v2.4.0. Each line names the check that proves it.
 
 ## v2.5 — what changed
 | Area | What it does now | Files | Proof |
@@ -16,6 +51,8 @@ Two players can race each other live: the same song from the same start, the sam
 There is no new registry key, scene, settings row or CDN script. The messages go through Supabase Realtime, on the supabase-js client that the online board already loads, and nothing changes in the database.
 
 ## v2.5 — going live
+Steps 2 to 4 were done on Dec 28, 2026 (v2.5.1). Steps 1 and 5 are still open.
+
 1. Publish these files (next section). Both players need this version.
 2. Wake the Supabase project. It is paused (seen on Dec 25, 2026): open it in the dashboard, press **Resume project** and confirm. Supabase pauses a free project after a week with little use of its database. A race doesn't use the database, so races alone may not keep it awake.
 3. Turn on anonymous sign-ins: supabase.com/dashboard/project/ytspdwpkwusgynjetnap/auth/providers → "Allow anonymous sign-ins" → Save. This opens the online board as well, so take the board's own steps first (v2.4.1, pull request 3).
@@ -53,7 +90,7 @@ All were faults of the new races, found by the browser suite (1, 2) and by a rev
 - By eye: the window, a room, the countdown, both players in mid-race, won, lost, a lost connection, and the ordinary end after it.
 
 ## v2.5 — honest limits
-- **No race has been run over the real Supabase,** because the project is paused and its anonymous sign-ins are off. The stand-in speaks the protocol the way the client library writes it. What the real service does beyond that is not tested.
+- **When v2.5.0 was finished, no race had been run over the real Supabase.** The stand-in speaks the protocol the way the client library writes it. Since Dec 28, 2026 races have gone over the real service as well (v2.5.1).
 - **Not tried** between two networks, on a phone, in Safari or Firefox, on Rosebud or itch.io, or with the real songs.
 - **Whoever knows a code can listen in, send nonsense or end the race.** Every room has a new code, one of 8 million, and there is nothing to see but names and scores. A changed game can claim any score.
 - **The same start, but not the same finish.** The song speeds up with each player's own run, so one is done before the other. A pause holds up only the player who takes it; during the countdown that means a later start. Fever and double time bring more notes to the one who has them.
@@ -77,6 +114,8 @@ v2.4.1 closes the two findings on the online board that v2.4.0 left open, becaus
 | Older games | A game that sends no id gets its runs in as before. The limit holds for it too, but a run it sends again counts as a new one. So does a run that an older game had stored and still had waiting when it was updated. | `handler.js` | `function_handler.test.mjs`, `leaderboard_sql.test.mjs` |
 
 ## v2.4.1 — going live
+Steps 1 to 3 and the live check were done on Dec 28, 2026 (v2.5.1). Step 4 is still open.
+
 Four steps, in this order. Once the project is awake, the board works after each of them.
 
 1. **Project.** Supabase has paused it (seen on Dec 25, 2026). Open it in the dashboard, press **Resume project** and confirm. Data and settings come back as they were, up to a year after the pause. Supabase pauses a free project whenever a week goes by with little activity, so this one will pause again after the next quiet week, and the board with it. Best resume it when the other steps can follow soon. A few requests to the database each day keep it awake, and a warning comes by mail about a week before.
@@ -122,10 +161,10 @@ Four steps, in this order. Once the project is awake, the board works after each
 - **The command that installs PostgreSQL for `leaderboard_sql.test.mjs`** took away `node_modules/phaser/`, a stand-in that belongs to this repo, and five of the seven suites failed after it. The head of that file now has a command that leaves it alone.
 
 ## v2.4.1 — not tested
-- **Nothing was run on the live project,** neither the SQL nor the function. It was paused at the time.
+- **Nothing was run on the live project,** neither the SQL nor the function. It was paused at the time. (Both have been running there since Dec 28, 2026, see v2.5.1.)
 - **Two attempts inside the database at the very same moment.** The database of the tests has a single connection. It shows that an attempt holds its player's lock until it is done; the race itself is what `live_check.mjs` is for.
 - **Deno.** There was none at hand. `deno_function.test.mjs` is adapted and ran with Node in Deno's place (8 of 8). `index.ts`, the only file that uses Deno, is unchanged.
-- **The live project's Postgres version** was not looked up. The SQL needs PostgreSQL 13 or newer.
+- **The live project's Postgres version** was not looked up. The SQL needs PostgreSQL 13 or newer. (It is 17.)
 
 ---
 
@@ -285,7 +324,7 @@ New registry key, persisted in the settings bundle: `chartMode` ('off' | 'play' 
 ## v2.3 — honest limits
 - **Not run here:** a GPU browser, Safari or Firefox engines, a real phone, or the real song and dancer assets. This workspace has only Chromium, and Playwright's browser downloads are blocked. That is still R1 of the finishing pass.
 - **A forged replay that obeys every rule still passes.** See "decisions" above. Supabase recommends CAPTCHA on anonymous sign-ins; the game doesn't send a CAPTCHA token yet.
-- **Anonymous sign-ins are off until you switch them on.** Go to supabase.com/dashboard/project/ytspdwpkwusgynjetnap/auth/providers, turn on "Allow anonymous sign-ins" and press Save. Then run `SB_URL=https://ytspdwpkwusgynjetnap.supabase.co SB_KEY=sb_publishable_… node tests/live_check.mjs`. That is the one live round trip not yet run: sign-in, honest run 201, forged run 422, direct insert refused, top 10 and ghost. Everything up to Auth is proven live. The insert path is proven with the real handler under Deno and Node.
+- **Anonymous sign-ins are off until you switch them on.** (They have been on since Dec 28, 2026, and the live check has passed, see v2.5.1.) Go to supabase.com/dashboard/project/ytspdwpkwusgynjetnap/auth/providers, turn on "Allow anonymous sign-ins" and press Save. Then run `SB_URL=https://ytspdwpkwusgynjetnap.supabase.co SB_KEY=sb_publishable_… node tests/live_check.mjs`. That is the one live round trip not yet run: sign-in, honest run 201, forged run 422, direct insert refused, top 10 and ghost. Everything up to Auth is proven live. The insert path is proven with the real handler under Deno and Node.
 - **Live finding:** the platform's `verify_jwt` did *not* stop requests that carried no session or only the publishable key; the function's own check refused them. Keep that check if you ever edit `handler.js`.
 - **The free plan pauses a project after a week without activity.** The game then falls back to local mode, and restoring the project is one click in the dashboard. With Maxfolio and Keystone paused, this is your one active project; the free plan allows two.
 - **Charts are groundwork.** There is tap-to-record, the console helper and per-song local boards. There is no editor screen and charts don't go online. A chart recorded on one device sounds right with that device's calibration.

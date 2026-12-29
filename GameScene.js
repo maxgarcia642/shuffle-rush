@@ -36,6 +36,12 @@ export const BUILT_IN_SONGS = [
   { key: 'find-home', title: 'Find Home', artist: 'Arenas' },
   { key: 'fast-light', title: 'Fast and Light Technology', artist: 'Audio Tape' }
 ];
+/** What stands under RECORDED! once the world's board has answered. saved: Leaderboard.submitScore's answer. */
+const worldLine = (saved) => {
+  if (saved?.remote === 'sent') return saved.remoteRank ? `WORLD RANK #${saved.remoteRank}` : 'ON THE WORLD BOARD';
+  if (saved?.remote === 'queued') return saved.reason ? 'KEEP THIS PAGE OPEN:\nSENT LATER' : 'SENT TO THE\nWORLD LATER';      // a reason: the browser did not store the run
+  return 'NOT ON THE\nWORLD BOARD';                    // a chart's own board, or a run that did not pass the score check
+};
 
 export default class GameScene extends Phaser.Scene {
   constructor() {
@@ -2226,8 +2232,17 @@ export default class GameScene extends Phaser.Scene {
           // Sort and keep top 10
           leaderboard.sort((a, b) => b.score - a.score);
           store.set('shuffleRushLeaderboard', JSON.stringify(leaderboard.slice(0, 10)));
-          this._submitRun(playerName);                  // v2.2: per-board top 10 + ghost replay (local, and online if configured)
-          
+          const saved = this._submitRun(playerName);    // v2.2: per-board top 10 + ghost replay (local, and online if configured)
+          if (saved && Leaderboard.isRemoteConfigured) {      // v2.5.1: what the world's board says, under the button
+              const line = this.add.text(rightX, height * 0.65 + 36, 'SENDING…', {
+                  fontSize: '24px',
+                  fontFamily: 'Impact, sans-serif',
+                  color: '#ffff00',
+                  align: 'center'
+              }).setOrigin(0.5, 0).setDepth(2002);
+              saved.then(r => { if (line.active) line.setText(worldLine(r)); });      // after TRY AGAIN this line is gone, and the answer is not for the new run
+          }
+
           // Visual feedback
           submitText.setText('RECORDED!');
           submitBtn.setFillStyle(0x00ff00);
@@ -2307,7 +2322,7 @@ celebrateHighScore() {
   }
 
   _updateGhost(force = false) {
-    if (!this.ghost || !this.ghostText || this.isPaused || !this.replay) return;
+    if (!this.ghost || !this.ghostText || this.isPaused || this.isDying || !this.replay) return;      // your run is over: the ghost's score stays what it was then (v2.5.1)
     const gScore = this.ghost.advance(this._runMs());
     const lead = this.ghost.lead(this.score);
     const key = gScore + '|' + lead;
@@ -2319,14 +2334,15 @@ celebrateHighScore() {
     this.ghostText.setColor(lead >= 0 ? '#9dffb0' : '#ffb3b3');
   }
 
+  /** → a promise of Leaderboard.submitScore's answer (null if it failed), or null when there is no run to save. */
   _submitRun(playerName) {
-    if (this._runSubmitted) return;
+    if (this._runSubmitted) return null;
     this._runSubmitted = true;
-    if (this.chartMode === 'record') { this._saveChartRecording(); return; }   // v2.3: a recording session isn't ranked
+    if (this.chartMode === 'record') { this._saveChartRecording(); return null; }   // v2.3: a recording session isn't ranked
     const replay = this.replay ? this.replay.toJSON(this.rhythmSystem.nowMs()) : null;
-    Leaderboard.submitScore({ name: playerName, score: this.score, enemies: this.enemiesDefeated, board: this.runBoard || 'endless', replay })
-      .then(r => { this.lastSubmit = r; console.log(`leaderboard: run saved (local rank ${r.rank || '—'}, online: ${r.remote}${r.remoteRank ? ', world rank #' + r.remoteRank : ''})`); })
-      .catch(e => console.warn('leaderboard: submit failed', e));
+    return Leaderboard.submitScore({ name: playerName, score: this.score, enemies: this.enemiesDefeated, board: this.runBoard || 'endless', replay })
+      .then(r => { this.lastSubmit = r; console.log(`leaderboard: run saved (local rank ${r.rank || '—'}, online: ${r.remote}${r.remoteRank ? ', world rank #' + r.remoteRank : ''})`); return r; })
+      .catch(e => { console.warn('leaderboard: submit failed', e); return null; });
   }
 
   update(time, delta) {

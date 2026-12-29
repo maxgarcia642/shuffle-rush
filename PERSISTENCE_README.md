@@ -1,6 +1,6 @@
 # Shuffle Rush — what is saved, and where
 
-Everything stays on the player's device, in the browser. Nothing is uploaded, except scores when the online board is switched on.
+Everything stays on the player's device, in the browser, except what the online board needs: a made-up player id at the first start (no name, no e-mail), and each run saved with SAVE SCORE: the name typed there, the score, and every hit and miss with its time. A live race also shows the other player that name, your score and your combo. With `SUPABASE_CONFIG = null` in `LeaderboardConfig.js` none of this happens.
 
 | What | Where | Key |
 |---|---|---|
@@ -9,6 +9,7 @@ Everything stays on the player's device, in the browser. Nothing is uploaded, ex
 | GIF frames, lists of uploads, settings, beat grids, charts | IndexedDB (values) | `customAnimations`, `customVideos`, `settings`, `grid:<song>`, `chart:<song>` … |
 | Local top 10 with replays, runs waiting for the online board | IndexedDB (values) | `scores:<board>`, `scores:pending` |
 | High score, total defeats, player name | localStorage | `shuffleRushHighScore`, `shuffleRushTotalEnemies`, `shuffleRushPlayerName` |
+| The made-up player id for the online board | localStorage | `sb-<project>-auth-token` (kept by supabase-js) |
 
 Code: `MediaLibrary.js` (IndexedDB), `SafeStorage.js` (localStorage that never throws), `main.js` (saves on every change of the Phaser registry and loads everything before the first scene starts).
 

@@ -494,14 +494,17 @@ export default class MenuScene extends Phaser.Scene {
     });
   }
 
+  /** The best runs of this device. v2.5.1: with an online board, the world's ten best stand next to them. */
   showLeaderboard() {
     const { width, height } = this.scale;
+    const online = Leaderboard.isRemoteConfigured;
+    const listWidth = 350, mineX = online ? width/2 - 400 : width/2 - listWidth/2, worldX = width/2 + 50;      // x: a list's left edge
     const container = this.add.container(0, 0).setDepth(2000);
     
     const overlay = this.add.rectangle(width/2, height/2, width, height, 0x000000, 0.85).setInteractive();
     container.add(overlay);
     
-    const panelWidth = 550;
+    const panelWidth = online ? 940 : 550;
     const panelHeight = 650;
     const panel = this.add.rectangle(width/2, height/2, panelWidth, panelHeight, 0x111111);
     panel.setStrokeStyle(4, 0xff00ff);
@@ -536,6 +539,16 @@ export default class MenuScene extends Phaser.Scene {
     listContainer.setMask(mask);
     container.add([listMask, listContainer]);
 
+    const row = (x, i, entry) => {
+        const y = listY + (i * 45);
+        const rankText = this.add.text(x, y, `${i+1}.`, { fontSize: '20px', color: '#ff00ff', fontFamily: 'Impact' });
+        const nameText = this.add.text(x + 50, y, entry.name.toUpperCase(), { fontSize: '20px', color: '#ffffff', fontFamily: 'Arial' });
+        const scoreText = this.add.text(x + listWidth, y, entry.score.toLocaleString(), { fontSize: '20px', color: '#00ffff', fontFamily: 'Impact' }).setOrigin(1, 0);
+        nameText.setScale(Math.min(1, (listWidth - 62 - scoreText.width) / Math.max(1, nameText.width)), 1);     // a name from elsewhere can be wide: it never runs into the score
+        return [rankText, nameText, scoreText];
+    };
+    const note = (x, words) => this.add.text(x + listWidth/2, height/2, words, { fontSize: '24px', fontFamily: 'Arial', color: '#888888' }).setOrigin(0.5);
+
     const refreshList = () => {
         listContainer.removeAll(true);
         const saved = store.json('shuffleRushLeaderboard', []), known = new Set(saved.map(e => `${e && e.name}|${e && e.score}`));
@@ -546,21 +559,10 @@ export default class MenuScene extends Phaser.Scene {
             .sort((x, y) => y.score - x.score).slice(0, 20);
         
         if (leaderboard.length === 0) {
-            const noData = this.add.text(width/2, height/2, 'NO RECORDS YET', {
-                fontSize: '24px',
-                fontFamily: 'Arial',
-                color: '#888888'
-            }).setOrigin(0.5);
-            listContainer.add(noData);
+            listContainer.add(note(mineX, 'NO RECORDS YET'));
             return 0;
         } else {
-            leaderboard.forEach((entry, i) => {
-                const entryY = listY + (i * 45);
-                const rankText = this.add.text(width/2 - 200, entryY, `${i+1}.`, { fontSize: '20px', color: '#ff00ff', fontFamily: 'Impact' });
-                const nameText = this.add.text(width/2 - 150, entryY, entry.name.toUpperCase(), { fontSize: '20px', color: '#ffffff', fontFamily: 'Arial' });
-                const scoreText = this.add.text(width/2 + 150, entryY, entry.score.toLocaleString(), { fontSize: '20px', color: '#00ffff', fontFamily: 'Impact' }).setOrigin(1, 0);
-                listContainer.add([rankText, nameText, scoreText]);
-            });
+            leaderboard.forEach((entry, i) => listContainer.add(row(mineX, i, entry)));
             return leaderboard.length * 45;
         }
     };
@@ -568,7 +570,18 @@ export default class MenuScene extends Phaser.Scene {
     let recent = [], totalListHeight = 0, cleared = false;     // cleared: CLEAR was tapped before the list had been read
     totalListHeight = refreshList();
     Leaderboard.top10('endless').then(rows => { if (!container.scene || !rows.length || cleared) return; recent = rows; totalListHeight = refreshList(); }).catch(() => {});
-    
+
+    if (online) {
+        const heading = (x, words) => this.add.text(x + listWidth/2, listY - 26, words, { fontSize: '22px', fontFamily: 'Impact, sans-serif', color: '#ffe27a' }).setOrigin(0.5);
+        const waiting = note(worldX, 'LOADING…');
+        container.add([heading(mineX, 'THIS DEVICE'), heading(worldX, 'WORLD'), this.add.rectangle(width/2, listY + listHeight/2, 2, listHeight, 0xff00ff, 0.35), waiting]);
+        Leaderboard.top10('endless', { source: 'remote' }).then(rows => {
+            if (!container.scene) return;              // closed before the answer came
+            waiting.setText(rows.length ? '' : { online: 'NO RECORDS YET', disabled: 'COMING SOON' }[Leaderboard.status] || 'NO CONNECTION');
+            rows.forEach((entry, i) => container.add(row(worldX, i, entry)));       // ten at most: they fit without scrolling
+        });
+    }
+
     // Scrolling Logic
     let isDragging = false;
     let startY = 0;
@@ -613,7 +626,7 @@ export default class MenuScene extends Phaser.Scene {
     // Buttons
     const btnY = height/2 + panelHeight/2 - 50;
     
-    const closeBtn = this.add.text(width/2 - 80, btnY, 'CLOSE', {
+    const closeBtn = this.add.text(online ? width/2 : width/2 - 80, btnY, 'CLOSE', {
         fontSize: '32px',
         fontFamily: 'Impact',
         color: '#ffffff'
@@ -633,7 +646,8 @@ export default class MenuScene extends Phaser.Scene {
         container.destroy();
     });
     
-    const clearBtn = this.add.text(width/2 + 80, btnY, 'CLEAR', {
+    // next to the world's list it stands under the one that it clears
+    const clearBtn = this.add.text(online ? mineX + listWidth/2 : width/2 + 80, btnY, 'CLEAR', {
         fontSize: '32px',
         fontFamily: 'Impact',
         color: '#ff0000'

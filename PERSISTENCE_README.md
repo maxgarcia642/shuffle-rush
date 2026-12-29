@@ -1,6 +1,11 @@
 # Shuffle Rush — what is saved, and where
 
-Everything stays on the player's device, in the browser. Nothing is uploaded, except scores when the online board is switched on.
+Everything stays on the player's device, in the browser, except:
+
+- **For the online board:** a made-up player id at the first start (no name, no e-mail), and each run saved with SAVE SCORE (runs on a chart stay here). With a run go the name typed there, the score, the number of defeated enemies, the TIMING and NO-FAIL it was played with, and its recording: how long it took, every hit and miss with its lane, its time and the score after it, and when DOUBLE DOWN was picked up.
+- **For a live race:** the other player sees that name, your score and your combo.
+
+Anyone can read the board: the name, the score, the defeats, the rules and the date of every run, and the recording of each run that came in among the best 100, because others race it as a ghost. The player id can't be read. With `SUPABASE_CONFIG = null` in `LeaderboardConfig.js` none of this leaves the device.
 
 | What | Where | Key |
 |---|---|---|
@@ -9,6 +14,7 @@ Everything stays on the player's device, in the browser. Nothing is uploaded, ex
 | GIF frames, lists of uploads, settings, beat grids, charts | IndexedDB (values) | `customAnimations`, `customVideos`, `settings`, `grid:<song>`, `chart:<song>` … |
 | Local top 10 with replays, runs waiting for the online board | IndexedDB (values) | `scores:<board>`, `scores:pending` |
 | High score, total defeats, player name | localStorage | `shuffleRushHighScore`, `shuffleRushTotalEnemies`, `shuffleRushPlayerName` |
+| The made-up player id for the online board | localStorage | `sb-<project>-auth-token` (kept by supabase-js) |
 
 Code: `MediaLibrary.js` (IndexedDB), `SafeStorage.js` (localStorage that never throws), `main.js` (saves on every change of the Phaser registry and loads everything before the first scene starts).
 

@@ -110,7 +110,7 @@ say('── keys, pause, death, high score ──');
 
 say('── the next enemy comes in the run\'s own time ──');
 {
-  const { default: Phaser } = await import('phaser'), { default: Enemy } = await import('../Enemy.js'), { ReplayRecorder } = await import('../LeaderboardService.js'), { checkRun, simulateKills } = await import('../ScoreRules.js');
+  const { default: Phaser } = await import('phaser'), { default: Enemy } = await import('../Enemy.js'), { ReplayRecorder, GhostPlayer } = await import('../LeaderboardService.js'), { checkRun, simulateKills } = await import('../ScoreRules.js');
   Phaser.BlendModes ??= { ADD: 1 }; Phaser.Display ??= { Color: { ValueToColor: () => ({ r: 0, g: 0, b: 0 }) } };
   /** A run in which nothing moves by itself: no frame comes and no Phaser timer goes off unless a test says so. */
   const run = () => {
@@ -142,7 +142,45 @@ say('── the next enemy comes in the run\'s own time ──');
   const v2 = run(); star.gone = false; v2.add = w.add; v2.powerups = new PowerupManager(v2, { nowFn: () => v2._runMs() }); Math.random = () => 0; v2.powerups.onEnemyDefeated(1, 1); Math.random = dice;
   v2.at(5900).update(0, 16); const there = !star.gone; v2.at(6000).update(0, 16);
   t('a star waits six seconds of play, and through a pause', kept && there && star.gone, JSON.stringify([kept, there, star.gone]));
+
+  // a ghost that scores 100 every half second. It has loaded once come() is called.
+  const { default: Leaderboard } = await import('../LeaderboardService.js'), behind = (score) => `GHOST · BEST RUN ANN: ${score}  (-${score} BEHIND)`;
+  const raced = () => {
+    const s = run(), line = { text: '', setText(v) { line.text = v; }, setColor() {}, setDepth: () => line }; let loaded;
+    Leaderboard.ghost = () => new Promise(yes => { loaded = yes; });
+    Object.assign(s, { add: { text: () => line }, lowHealthOverlay: any, lowHealthText: any })._startReplayAndGhost();
+    return { s, come() { loaded(new GhostPlayer({ events: Array.from({ length: 60 }, (_, i) => [i * 500, 0, 'H', 100 * (i + 1)]) }, { name: 'ANN' })); return wait(0); }, at: (ms) => { s.at(ms).update(0, 16); return line.text; } };
+  };
+  const g = raced(); await g.come(); const racing = [g.at(1100), g.at(2100)]; g.s.at(2600).playPlayerDeath(); const ended = [g.at(2700), g.at(9000)];
+  t('the ghost scores while you play and stops with your run, to the moment: after GAME OVER stands what it had then', racing.join() === [behind(300), behind(500)].join() && ended.every(x => x === behind(600)), JSON.stringify([racing, ended]));
+  const l = raced(); l.at(700); l.s.at(1100).playPlayerDeath(); const before = l.at(3000); await l.come(); const came = [l.at(4000), l.at(9000)];
+  t('…a ghost that loads only after that shows the same, and not an empty line', before === '' && came.every(x => x === behind(300)), JSON.stringify([before, came]));
+  l.s.isDying = false; l.s.at(10000)._startReplayAndGhost(); await l.come(); const again = [l.at(10100), l.at(11600)];
+  t('…and in the next run the ghost scores again', again.join() === [behind(100), behind(400)].join(), JSON.stringify(again));
+  delete Leaderboard.ghost;
 }
+
+say('── the end screen: what the world\'s board says ──');
+await quiet(async () => {
+  const { default: Leaderboard } = await import('../LeaderboardService.js'), { remote, submitScore } = Leaderboard;
+  /** The real end screen, and a tap on SAVE SCORE. answer: what the leaderboard says after that → what stands under the button, before and after. */
+  const save = async (answer, { online = true, gone = false } = {}) => {
+    const shown = [], thing = (words) => { const o = { words, active: true }, me = new Proxy(o, { get: (_, k) => (k === 'on' ? (what, fn) => { if (what === 'pointerdown') o.tap = fn; return me; } : k === 'setText' ? (v) => { o.words = v; return me; } : k in o ? o[k] : () => me) }); shown.push(o); return me; };
+    let tell; Leaderboard.remote = online ? {} : null; Leaderboard.submitScore = () => new Promise((yes, no) => { tell = answer instanceof Error ? no : yes; });
+    const s = scene({ add: new Proxy({}, { get: (_, kind) => (x, y, words) => thing(kind === 'text' ? words : '') }), _cornerButtons: [], lowHealthOverlay: any, lowHealthText: any, _runSubmitted: false, score: 700 });
+    s.gameOver(); const button = shown.findIndex(o => o.words === 'SAVE SCORE'), before = shown.length; shown[button - 1].tap();
+    const line = shown[before], first = line?.words; if (gone && line) line.active = false;
+    tell(answer); await wait(0); return [shown[button].words, first, line?.words];
+  };
+  const said = {}; for (const [name, ...how] of [['rank', { remote: 'sent', remoteRank: 5 }], ['noRank', { remote: 'sent', remoteRank: null }], ['queued', { remote: 'queued', reason: '' }], ['unstored', { remote: 'queued', reason: 'the browser did not store it' }], ['refused', { remote: 'rejected', reason: 'x' }], ['chart', { remote: 'local-only', reason: 'x' }],
+    ['failed', new Error('no storage')], ['late', { remote: 'sent', remoteRank: 5 }, { gone: true }], ['local', { remote: 'skipped' }, { online: false }]]) said[name] = await save(...how);
+  Object.assign(Leaderboard, { remote, submitScore });
+  console.log = say;
+  t('SAVE SCORE, and the world\'s board answers: the rank of this run stands under the button', said.rank.join() === 'RECORDED!,SENDING…,WORLD RANK #5' && said.noRank[2] === 'ON THE WORLD BOARD', JSON.stringify([said.rank, said.noRank]));
+  t('…no answer yet: it says that the run is sent later, and when that needs this page to stay open', said.queued[2] === 'SENT TO THE\nWORLD LATER' && said.unstored[2] === 'KEEP THIS PAGE OPEN:\nSENT LATER', JSON.stringify([said.queued, said.unstored]));
+  t('…a run that does not go to the world: it says so, also when saving failed', [said.refused, said.chart, said.failed].every(x => x[2] === 'NOT ON THE\nWORLD BOARD'), JSON.stringify([said.refused, said.chart, said.failed]));
+  t('…an answer that comes when that line is gone changes nothing (a real TRY AGAIN: G10d of the browser suite), and without an online board there is no such line', said.late[2] === 'SENDING…' && said.local[0] === 'RECORDED!' && said.local[1] === undefined, JSON.stringify([said.late, said.local]));
+});
 
 say('── a live race, as the scene plays it (the race itself: race.test.mjs) ──');
 await quiet(async () => {

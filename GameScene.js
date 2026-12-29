@@ -1833,6 +1833,7 @@ export default class GameScene extends Phaser.Scene {
   
   playPlayerDeath() {
       this.isDying = true; this.pads?.show(false);
+      this._overMs = this._runMs();      // when the run ended, for the ghost's score
       this.race?.finish();               // the score is final
       this._clearMarkers();              // they used to fall on, and count as misses, behind GAME OVER
 
@@ -2283,7 +2284,7 @@ celebrateHighScore() {
   _startReplayAndGhost() {
     this.replay = new ReplayRecorder({ board: 'endless', rules: this._currentRules() });
     this.replay.start(this.rhythmSystem.nowMs());
-    this.ghost = null; this.ghostText = null; this._runSubmitted = false;   // the scene instance is reused across restarts
+    this.ghost = null; this.ghostText = null; this._runSubmitted = false; this._overMs = null;   // the scene instance is reused across restarts
     this.runBoard = 'endless';
     this._loadGhost('endless');
   }
@@ -2322,8 +2323,8 @@ celebrateHighScore() {
   }
 
   _updateGhost(force = false) {
-    if (!this.ghost || !this.ghostText || this.isPaused || this.isDying || !this.replay) return;      // your run is over: the ghost's score stays what it was then (v2.5.1)
-    const gScore = this.ghost.advance(this._runMs());
+    if (!this.ghost || !this.ghostText || this.isPaused || !this.replay) return;
+    const gScore = this.ghost.advance(this._overMs ?? this._runMs());      // your run is over: the ghost's score is the one it had then, also when it loads after that (v2.5.1)
     const lead = this.ghost.lead(this.score);
     const key = gScore + '|' + lead;
     if (!force && key === this._ghostShown) return;     // only touch the text when it changes

@@ -1,6 +1,11 @@
 # Shuffle Rush — what is saved, and where
 
-Everything stays on the player's device, in the browser, except what the online board needs: a made-up player id at the first start (no name, no e-mail), and each run saved with SAVE SCORE: the name typed there, the score, and every hit and miss with its time. A live race also shows the other player that name, your score and your combo. With `SUPABASE_CONFIG = null` in `LeaderboardConfig.js` none of this happens.
+Everything stays on the player's device, in the browser, except:
+
+- **For the online board:** a made-up player id at the first start (no name, no e-mail), and each run saved with SAVE SCORE (runs on a chart stay here). With a run go the name typed there, the score, the number of defeated enemies, the TIMING and NO-FAIL it was played with, and its recording: how long it took, every hit and miss with its lane, its time and the score after it, and when DOUBLE DOWN was picked up.
+- **For a live race:** the other player sees that name, your score and your combo.
+
+Anyone can read the board: the name, the score, the defeats, the rules and the date of every run, and the recording of each run that came in among the best 100, because others race it as a ghost. The player id can't be read. With `SUPABASE_CONFIG = null` in `LeaderboardConfig.js` none of this leaves the device.
 
 | What | Where | Key |
 |---|---|---|

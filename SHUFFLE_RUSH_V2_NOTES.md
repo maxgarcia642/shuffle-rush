@@ -7,7 +7,7 @@
 |---|---|---|---|
 | LEADERBOARD on the menu | The world's ten best stand next to the runs of this device. Until now this window knew only this device, and the world's list was under SETTINGS → MORE → LEADERBOARD. Without a list to show it says LOADING…, NO RECORDS YET, NO CONNECTION or, with sign-ins off, COMING SOON. CLEAR stands under this device's list and empties only that one. With `SUPABASE_CONFIG = null` there is one list, as before. | `MenuScene.js` | G3d, G10c, G10e, G11 |
 | Your place in the world | After SAVE SCORE the rank of this run stands under the button. When there is no answer, it says that the run is sent later, and a run that does not go to the world's board says that. Until now the rank was only in the browser's console. | `GameScene.js` | G10b, G10d, `game.test.mjs` |
-| The ghost at the end | Its score stays what it was when your run ended. Until now it went on counting behind GAME OVER. | `GameScene.js` | G10b, `game.test.mjs` |
+| The ghost at the end | Its score stays what it was at the moment your run ended, also when the ghost loads only after that. Until now it went on counting on the GAME OVER screen. | `GameScene.js` | G10b, G10f, `game.test.mjs` |
 
 ## v2.5.1 — online since Dec 28, 2026
 - **What was done on the project,** in the order of "going live" (v2.4.1, then v2.5): resumed, `docs/leaderboard.sql` run, `submit-score` deployed, anonymous sign-ins turned on. At the last look the security advisor had no findings.
@@ -17,12 +17,16 @@
 - **It can fall asleep again.** Supabase pauses a free project after about a week with little activity. The game then goes on with this device alone, and **Resume project** in the dashboard brings the board back.
 
 ## v2.5.1 — installing on Rosebud
+This list is for every older version. v2.5.1 has 50 scripts, all of them in the project root.
 - **From v2.5.0, replace** `GameScene.js`, `MenuScene.js` and `SHUFFLE_RUSH_V2_NOTES.md`.
-- **From an older version,** follow the list under v2.5 with the files of this version. There is no new file.
+- **From v2.4.0 or v2.4.1, replace** `ImageUploadScene.js`, `LeaderboardService.js`, `Powerups.js` and `SettingsScene.js` as well, and **add** `LiveRace.js` and `RaceView.js`. Without these two the game does not start.
+- **From v2.3.0 or older, or if you are not sure which version is there,** copy all 50 scripts, `THIRD_PARTY_NOTICES.md` and `SHUFFLE_RUSH_V2_NOTES.md` over what is there. The licences in `THIRD_PARTY_NOTICES.md` have to travel with the code of others.
+- **Keep** `index.html` (it has not changed since v2.0; from a version before that, take it from here) and the whole `assets/` folder. If you have put your own Supabase project into `LeaderboardConfig.js`, keep that file too.
+- **Leave out** `tests/`, `runtime-test/`, `docs/`, `supabase/`, `tools/`, `node_modules/` and the other `.md` files.
 
 ## v2.5.1 — how it was tested
-- `node tests/all.mjs` → **435 of 435** in eight suites. `runtime-test/` → **116 of 116** in headless Chromium: 115 in one go, then group G10 again with one more check.
-- The new checks on the code of v2.5.0, to see whether they notice: five in `game.test.mjs`, and G10b, G10c, G10d, G10e and G11 failed. G3d passed, because without an online board the window has not changed.
+- `node tests/all.mjs` → **437 of 437** in eight suites. `runtime-test/` → **117 of 117** in headless Chromium, in one go.
+- The new checks on the code of v2.5.0, to see whether they notice: six in `game.test.mjs`, and G10b, G10c, G10d, G10e, G10f and G11 failed. G3d passed, because without an online board the window has not changed.
 - By eye: the window with both lists, with one, without a connection, and the end screen with the rank.
 
 ## v2.5.1 — honest limits
@@ -53,18 +57,14 @@ There is no new registry key, scene, settings row or CDN script. The messages go
 ## v2.5 — going live
 Steps 2 to 4 were done on Dec 28, 2026 (v2.5.1). Steps 1 and 5 are still open.
 
-1. Publish these files (next section). Both players need this version.
+1. Publish the game (v2.5.1, installing on Rosebud). Both players need v2.5.0 or newer.
 2. Wake the Supabase project. It is paused (seen on Dec 25, 2026): open it in the dashboard, press **Resume project** and confirm. Supabase pauses a free project after a week with little use of its database. A race doesn't use the database, so races alone may not keep it awake.
 3. Turn on anonymous sign-ins: supabase.com/dashboard/project/ytspdwpkwusgynjetnap/auth/providers → "Allow anonymous sign-ins" → Save. This opens the online board as well, so take the board's own steps first (v2.4.1, pull request 3).
 4. Run `node tests/live_race_check.mjs` (once before that, `npm install` in `runtime-test/`). It plays one whole race between two made-up players over the real Supabase. If it can't, it says what is missing. That can be one more switch: "Allow public access" under Realtime → Settings. By Supabase's documentation it is on unless somebody turns it off; how it stands in this project was not looked up.
 5. Race once with two devices on two networks, for example a laptop at home and a phone on mobile data.
 
 ## v2.5 — installing on Rosebud
-v2.5.0 has 50 scripts.
-- **From v2.4.0, replace** `GameScene.js`, `LeaderboardService.js`, `MenuScene.js`, `Powerups.js` and `SHUFFLE_RUSH_V2_NOTES.md`.
-- **Add at the project root** (new in v2.5.0): `LiveRace.js`, `RaceView.js`. Without them the game does not start.
-- **From v2.3.0,** follow the list under v2.4 with the files of this version, and add these two as well.
-- **Keep** `index.html`, `LeaderboardConfig.js` and the whole `assets/` folder.
+v2.5.0 has 50 scripts. New are `LiveRace.js` and `RaceView.js`; without them the game does not start. What to copy from which version is under v2.5.1 now. (The list that stood here forgot `ImageUploadScene.js` and `SettingsScene.js`, which have changed since v2.4.0.)
 
 ## v2.5 — found, fixed
 All were faults of the new races, found by the browser suite (1, 2) and by a review bot on the pull request (3, 4):
@@ -132,7 +132,7 @@ Four steps, in this order. Once the project is awake, the board works after each
    supabase functions deploy submit-score --project-ref ytspdwpkwusgynjetnap --use-api
    ```
    From here on the limit holds for every version of the game, names are cut by the rule of v2.4, and nothing but the run itself is stored.
-4. **Game.** Publish `LeaderboardService.js` and this file. From here on no run is stored twice. (If v2.4.0 isn't published yet, its install list below covers both.)
+4. **Game.** Publish `LeaderboardService.js` and this file. From here on no run is stored twice. (What to copy from an older version is under v2.5.1.)
 
 **Then the live check,** as soon as anonymous sign-ins are on (see v2.3, honest limits) and before you tell anybody about the board: `tests/live_check.mjs` should say **12 passed, 0 failed**. Its first lines say how to run it, and how to delete the four rows it leaves on the board. If "the same run once more" fails with a 201, the old function is still deployed ("eight more runs" mostly fails along with it). If the honest run gets a 502, step 2 is missing. If the sign-in already fails with "fetch failed", the project is paused again: step 1.
 
@@ -200,11 +200,8 @@ New registry keys: `playAs`, `playAgainst` (which upload is YOU and RIVAL; empty
 **Calibrate again** (Settings → LATENCY) if you calibrated an older version. The old offset contains the wait for the next frame, which the game now takes off itself: about 10 ms with keys or a mouse at 60 frames a second, more with a finger on the screen or on a slow device.
 
 ## v2.4 — installing on Rosebud
-The install list written for v2.3.0 names 30 scripts. v2.4.0 has 48, and with only those 30 the game does not start. (v2.5.0 has 50: `LiveRace.js` and `RaceView.js` come on top, see its own list above.)
-- **Replace** the 30 scripts of the v2.3.0 list and `SHUFFLE_RUSH_V2_NOTES.md`.
-- **Add at the project root** (new in v2.4.0): `Callouts.js`, `Dancer.js`, `DancerPack.js`, `DrawnDancer.js`, `GifFrames.js`, `Lightning.js`, `MenuShow.js`, `PixelEditor.js`, `Quality.js`, `SafeStorage.js`, `StageArt.js`, `StageFX.js`, `StandIns.js`, `Synth.js`, `TapTempo.js`, `TouchPads.js`, `Uploads.js`, `Zzfx.js`. Also `THIRD_PARTY_NOTICES.md`: the licences of the code by others have to travel with it.
-- **Keep** the live `index.html` (this version does not change it) and the whole `assets/` folder.
-- **Leave out** `tests/`, `runtime-test/`, `docs/`, `supabase/`, `tools/`, `node_modules/` and the other `.md` files.
+What to copy from which version is under v2.5.1. v2.3.0 had 30 scripts and v2.4.0 has 48; with only the first 30 the game does not start.
+- **New in v2.4.0:** `Callouts.js`, `Dancer.js`, `DancerPack.js`, `DrawnDancer.js`, `GifFrames.js`, `Lightning.js`, `MenuShow.js`, `PixelEditor.js`, `Quality.js`, `SafeStorage.js`, `StageArt.js`, `StageFX.js`, `StandIns.js`, `Synth.js`, `TapTempo.js`, `TouchPads.js`, `Uploads.js`, `Zzfx.js`, and `THIRD_PARTY_NOTICES.md`.
 - The scripts loaded from a CDN are the same four as before: Phaser, supabase-js, gifuct-js and lz-string.
 
 ## v2.4 — open-source work used

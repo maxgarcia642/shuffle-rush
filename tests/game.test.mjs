@@ -143,11 +143,21 @@ say('── the next enemy comes in the run\'s own time ──');
   v2.at(5900).update(0, 16); const there = !star.gone; v2.at(6000).update(0, 16);
   t('a star waits six seconds of play, and through a pause', kept && there && star.gone, JSON.stringify([kept, there, star.gone]));
 
-  // a ghost that scores 100 every half second, and a run that ends after 2.1 s
-  const g = run(), line = { text: '', setText(v) { line.text = v; }, setColor() {} }, at = (ms) => { g.at(ms).update(0, 16); return line.text; };
-  Object.assign(g, { ghostText: line, lowHealthOverlay: any, lowHealthText: any, ghost: new GhostPlayer({ events: Array.from({ length: 60 }, (_, i) => [i * 500, 0, 'H', 100 * (i + 1)]) }, { name: 'ANN' }) });
-  const racing = [at(1100), at(2100)]; g.playPlayerDeath(); const ended = [at(2600), at(9000)];
-  t('the ghost scores while you play and stops with your run: behind GAME OVER stands what it had then', racing[0] === 'GHOST · BEST RUN ANN: 300  (-300 BEHIND)' && racing[1] === 'GHOST · BEST RUN ANN: 500  (-500 BEHIND)' && ended.every(x => x === racing[1]), JSON.stringify([racing, ended]));
+  // a ghost that scores 100 every half second. It has loaded once come() is called.
+  const { default: Leaderboard } = await import('../LeaderboardService.js'), behind = (score) => `GHOST · BEST RUN ANN: ${score}  (-${score} BEHIND)`;
+  const raced = () => {
+    const s = run(), line = { text: '', setText(v) { line.text = v; }, setColor() {}, setDepth: () => line }; let loaded;
+    Leaderboard.ghost = () => new Promise(yes => { loaded = yes; });
+    Object.assign(s, { add: { text: () => line }, lowHealthOverlay: any, lowHealthText: any })._startReplayAndGhost();
+    return { s, come() { loaded(new GhostPlayer({ events: Array.from({ length: 60 }, (_, i) => [i * 500, 0, 'H', 100 * (i + 1)]) }, { name: 'ANN' })); return wait(0); }, at: (ms) => { s.at(ms).update(0, 16); return line.text; } };
+  };
+  const g = raced(); await g.come(); const racing = [g.at(1100), g.at(2100)]; g.s.at(2600).playPlayerDeath(); const ended = [g.at(2700), g.at(9000)];
+  t('the ghost scores while you play and stops with your run, to the moment: after GAME OVER stands what it had then', racing.join() === [behind(300), behind(500)].join() && ended.every(x => x === behind(600)), JSON.stringify([racing, ended]));
+  const l = raced(); l.at(700); l.s.at(1100).playPlayerDeath(); const before = l.at(3000); await l.come(); const came = [l.at(4000), l.at(9000)];
+  t('…a ghost that loads only after that shows the same, and not an empty line', before === '' && came.every(x => x === behind(300)), JSON.stringify([before, came]));
+  l.s.isDying = false; l.s.at(10000)._startReplayAndGhost(); await l.come(); const again = [l.at(10100), l.at(11600)];
+  t('…and in the next run the ghost scores again', again.join() === [behind(100), behind(400)].join(), JSON.stringify(again));
+  delete Leaderboard.ghost;
 }
 
 say('── the end screen: what the world\'s board says ──');
@@ -169,7 +179,7 @@ await quiet(async () => {
   t('SAVE SCORE, and the world\'s board answers: the rank of this run stands under the button', said.rank.join() === 'RECORDED!,SENDING…,WORLD RANK #5' && said.noRank[2] === 'ON THE WORLD BOARD', JSON.stringify([said.rank, said.noRank]));
   t('…no answer yet: it says that the run is sent later, and when that needs this page to stay open', said.queued[2] === 'SENT TO THE\nWORLD LATER' && said.unstored[2] === 'KEEP THIS PAGE OPEN:\nSENT LATER', JSON.stringify([said.queued, said.unstored]));
   t('…a run that does not go to the world: it says so, also when saving failed', [said.refused, said.chart, said.failed].every(x => x[2] === 'NOT ON THE\nWORLD BOARD'), JSON.stringify([said.refused, said.chart, said.failed]));
-  t('…an answer that comes after TRY AGAIN changes nothing, and without an online board there is no such line', said.late[2] === 'SENDING…' && said.local[0] === 'RECORDED!' && said.local[1] === undefined, JSON.stringify([said.late, said.local]));
+  t('…an answer that comes when that line is gone changes nothing (a real TRY AGAIN: G10d of the browser suite), and without an online board there is no such line', said.late[2] === 'SENDING…' && said.local[0] === 'RECORDED!' && said.local[1] === undefined, JSON.stringify([said.late, said.local]));
 });
 
 say('── a live race, as the scene plays it (the race itself: race.test.mjs) ──');

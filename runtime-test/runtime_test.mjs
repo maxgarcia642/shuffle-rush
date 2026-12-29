@@ -1076,18 +1076,23 @@ if (want('G10')) {
 
     // G10b — v2.5.1: a run against a ghost that scores 100 every half second, its end, and a real click on SAVE SCORE
     const errorsBefore = page.log.errors.length, someone = '99999999-9999-9999-9999-999999999999';
-    await page.evaluate(async () => {
+    const addGhost = () => page.evaluate(async () => {
       localStorage.setItem('shuffleRushPlayerName', 'RT TWO');
       const LB = (await import('/LeaderboardService.js')).default, rules = window.__game.scene.getScene('GameScene')._currentRules(), events = Array.from({ length: 240 }, (_, i) => [500 * (i + 1), i % 3, 'H', 100 * (i + 1)]);
       await LB.local.submit({ name: 'Long Ghost', score: 24000, enemies: 0, board: 'endless', replay: { v: 1, board: 'endless', rules, durationMs: 120000, finalScore: 24000, events, fx: [] } });
     });
-    await startScene(page, 'GameScene'); await installBot(page); await waitFor(page, () => window.__game.scene.getScene('GameScene').ghost?.i > 0, 12000);
+    const ghostLine = () => page.evaluate(() => window.__game.scene.getScene('GameScene').ghostText?.text), ghostHas = (line, score) => !!line && line.startsWith(`GHOST · BEST RUN Long Ghost: ${score}  (`);
+    /** Ends the run between two frames, right after the ghost has scored once more. → its score then, and its line on the screen, which does not know that yet */
+    const die = () => page.evaluate(() => {
+      const s = window.__game.scene.getScene('GameScene'), due = () => 100 * Math.floor(s._runMs() / 500), was = due(), t0 = performance.now(); while (due() === was && performance.now() - t0 < 2000);
+      const end = { score: due(), line: s.ghostText?.text }; s.player.health = 0; s.playPlayerDeath(); s.lastSubmit = null; return end;
+    });
+    await addGhost(); await startScene(page, 'GameScene'); await installBot(page); await waitFor(page, () => window.__game.scene.getScene('GameScene').ghost?.i > 0, 12000);
     await page.evaluate(() => window.__rtBot.hit(2));
-    const die = () => page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); s.player.health = 0; s.playPlayerDeath(); s.lastSubmit = null; return s.ghostText && s.ghostText.text; });
     const atDeath = await die(), over = await reads(page, /^GAME OVER$/, 'GameScene', 9000); await page.waitForTimeout(1500);
-    const atEnd = await page.evaluate(() => window.__game.scene.getScene('GameScene').ghostText.text); await clickWorld(page, 1024 * 0.85, 768 * 0.65);
+    const atEnd = await ghostLine(); await clickWorld(page, 1024 * 0.85, 768 * 0.65);
     const place = await reads(page, /^(WORLD RANK|ON THE|SENT|KEEP|NOT ON)/, 'GameScene', 8000), mine = table[2]; await shot(page, '49-world-rank');
-    T('G10b', 'the end screen: the ghost\'s score stands still from the moment the run ends; SAVE SCORE sends the run, and its rank in the world stands under the button', !!over && /^GHOST · BEST RUN Long Ghost: [1-9]\d*00 /.test(atDeath) && atEnd === atDeath && !!mine && mine.display_name === 'RT TWO' && mine.score > 0 && place === `WORLD RANK #${1 + table.filter(r => r.score > mine.score).length}` && page.log.errors.length === errorsBefore, JSON.stringify({ over, atDeath, atEnd, place, table: table.map(r => [r.display_name, r.score]), errors: page.log.errors.slice(errorsBefore, errorsBefore + 2) }));
+    T('G10b', 'the end screen: the ghost\'s score is the one it had at the very moment the run ended, and stands still; SAVE SCORE sends the run, and its rank in the world stands under the button', !!over && atDeath.score > 100 && !!atDeath.line && !ghostHas(atDeath.line, atDeath.score) && ghostHas(atEnd, atDeath.score) && !!mine && mine.display_name === 'RT TWO' && mine.score > 0 && place === `WORLD RANK #${1 + table.filter(r => r.score > mine.score).length}` && page.log.errors.length === errorsBefore, JSON.stringify({ over, atDeath, atEnd, place, table: table.map(r => [r.display_name, r.score]), errors: page.log.errors.slice(errorsBefore, errorsBefore + 2) }));
 
     // G10c — v2.5.1: the menu's LEADERBOARD: this device next to the world, whose ten best are other people by now
     for (let i = 0; i < 10; i++) table.push({ id: 100 + i, user_id: someone, display_name: i ? `Far ${i}` : 'W'.repeat(16), score: i ? 90000 - i : 45000000, enemies: 0, board: 'endless', rules: '', created_at: '2026-11-21T10:00:00Z', replay: null });
@@ -1100,12 +1105,17 @@ if (want('G10')) {
     T('G10c', 'the menu\'s LEADERBOARD: the runs of this device on the left, the ten best of the world on the right, and no text touches another, whatever the name; CLEAR empties the left one only', opened && !!both && both.words.includes('THIS DEVICE') && both.words.includes('WORLD') && both.left.length === 3 && both.left[0] === '1. LONG GHOST 24,000' && both.left.some(x => / RT TWO /.test(x)) && both.left.some(x => / ONLINE MAX /.test(x)) && both.right.join() === world.join() && both.bad.length === 0 && sure && !!cleared && cleared.left.join() === 'NO RECORDS YET' && cleared.right.join() === world.join() && leftHere === 0 && table.length === 13 && shut, JSON.stringify({ opened, left: both?.left, right: both?.right, bad: both?.bad, sure, cleared: cleared?.left, stillThere: cleared?.right.length, leftHere, shut }));
 
     // G10d — SAVE SCORE, and TRY AGAIN before the board has answered: the answer comes into the next run
+    // G10f — in the same two runs, a ghost that is slow to load: it is there when __ghostComes() is called
     await page.ctx.route('https://testproj.supabase.co/functions/**', async (route) => { await new Promise(r => setTimeout(r, 3000)); return route.fallback(); });
-    await startScene(page, 'GameScene'); await installBot(page); await page.evaluate(() => window.__rtBot.hit(1)); await die(); await reads(page, /^GAME OVER$/, 'GameScene', 9000);
+    await addGhost(); await page.evaluate(async () => { const LB = (await import('/LeaderboardService.js')).default, ghost = LB.ghost.bind(LB); LB.ghost = (...a) => new Promise(yes => { window.__ghostComes = async () => { yes(await ghost(...a)); await new Promise(r => setTimeout(r, 100)); }; }); });
+    await startScene(page, 'GameScene'); await installBot(page); await page.evaluate(() => window.__rtBot.hit(1)); const ended = await die(); await reads(page, /^GAME OVER$/, 'GameScene', 9000);
+    const without = await ghostLine(); await page.evaluate(() => window.__ghostComes()); const slow = await ghostLine();
     await clickWorld(page, 1024 * 0.85, 768 * 0.65); const sending = await reads(page, /^SENDING…$/, 'GameScene', 2000); await clickWorld(page, 512, 768 * 0.65);
     const next = await waitFor(page, () => { const s = window.__game.scene.getScene('GameScene'); return s.scene.isActive() && !s.isDying; }, 8000), early = await page.evaluate(() => window.__game.scene.getScene('GameScene').lastSubmit);
     const came = await waitFor(page, () => window.__game.scene.getScene('GameScene').lastSubmit?.remote === 'sent', 9000), strays = (await words(page)).filter(w => /WORLD|SENDING|RECORDED/.test(w)), late = page.log.errors.slice(errorsBefore);
     T('G10d', 'SAVE SCORE, then TRY AGAIN before the board has answered: the run is saved, and the next one starts clean', !!sending && next && early === null && came && table.length === 14 && strays.length === 0 && late.length === 0, JSON.stringify({ sending, next, early, came, runs: table.length, strays, late: late.slice(0, 2) }));
+    const again = await page.evaluate(async () => { await window.__ghostComes(); const s = window.__game.scene.getScene('GameScene'), score = () => Number(/Long Ghost: (\d+) /.exec(s.ghostText?.text)?.[1]), a = score(), t0 = performance.now(); while (score() === a && performance.now() - t0 < 4000) await new Promise(r => setTimeout(r, 50)); return [a, score()]; });
+    T('G10f', 'a ghost that has loaded only after the run is over: its line shows the score it had when the run ended, and is not empty; in the next run it scores again', !without && ended.score > 0 && ghostHas(slow, ended.score) && again[0] > 0 && again[1] > again[0], JSON.stringify({ without, ended, slow, again }));
     await startScene(page, 'MenuScene'); await page.waitForTimeout(700); await page.evaluate(async () => (await import('/LeaderboardService.js')).default.clearLocal('endless')); await page.evaluate(() => localStorage.removeItem('shuffleRushLeaderboard'));
 
     // G10e — the world's answer takes its time, or does not come

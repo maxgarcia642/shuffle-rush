@@ -21,7 +21,8 @@ This list is for every older version. v2.5.1 has 50 scripts, all of them in the 
 - **From v2.5.0, replace** `GameScene.js`, `MenuScene.js` and `SHUFFLE_RUSH_V2_NOTES.md`.
 - **From v2.4.0 or v2.4.1, replace** `ImageUploadScene.js`, `LeaderboardService.js`, `Powerups.js` and `SettingsScene.js` as well, and **add** `LiveRace.js` and `RaceView.js`. Without these two the game does not start.
 - **From v2.3.0 or older, or if you are not sure which version is there,** copy all 50 scripts, `THIRD_PARTY_NOTICES.md` and `SHUFFLE_RUSH_V2_NOTES.md` over what is there. The licences in `THIRD_PARTY_NOTICES.md` have to travel with the code of others.
-- **Keep** `index.html` (it has not changed since v2.0; from a version before that, take it from here) and the whole `assets/` folder. If you have put your own Supabase project into `LeaderboardConfig.js`, keep that file too.
+- **Keep** `index.html` (it has not changed since v2.0; from a version before that, take it from here) and the whole `assets/` folder.
+- **`LeaderboardConfig.js` decides whether the game is online.** The one from here switches on this project's board and live races. Keep yours if you have put your own Supabase project into it, or if it says `null` and the game is to stay offline.
 - **Leave out** `tests/`, `runtime-test/`, `docs/`, `supabase/`, `tools/`, `node_modules/` and the other `.md` files.
 
 ## v2.5.1 — how it was tested

@@ -1,3 +1,53 @@
+# SHUFFLE RUSH v2.6.0 — The tour (Claude, Dec 29, 2026)
+
+Until now there was one way to play alone: the endless run. v2.6.0 adds **the tour**: nine stages with a beginning, a boss and an end. The five stages this game was once meant to have (`StageManager.js`, which was never loaded) are among them, under their old names. Power-ups can be caught from the keyboard and say what they do, and the settings page runs six times faster. The endless run, the live races and the online board keep their numbers, and nothing changes on Supabase. Each line names the check that proves it.
+
+## v2.6.0 — what changed
+| Area | What it does now | Files | Proof |
+|---|---|---|---|
+| The tour | THE TOUR on the menu (or T) opens a map with nine stages. Each has its own theme, a backdrop, and a crew of three to five rivals with names. From stage 2 on the song starts faster than its own speed, and a miss can cost up to 3 of your 50 health instead of 1. A card tells what is special; no note falls while it is read. | `Tour.js`, `TourScene.js`, `TourView.js` (all new), `GameScene.js`, `MenuScene.js`, `main.js` | T1, T1b, T2, T8, T10, `tour.test.mjs` |
+| Twists | Notes closer together, more lane changes, a rival who heals at every miss, half your health, smoke over the middle of the lanes, a song that speeds up twice as much, notes that show up late. The last stage has three of them at once. | `Tour.js`, `GameScene.js` | `tour.test.mjs` |
+| Bosses | The last rival of a stage is bigger and wears a crown. At half health the boss turns it up: from then on the notes come closer together. | `Enemy.js`, `Dancer.js`, `GameScene.js` | T3, `tour.test.mjs` |
+| Stars | One for clearing a stage, two when 85 % of the notes were hit, three when also 60 % of the hits were PERFECT. With NO-FAIL there is one star and not more. A cleared stage opens the next. Who fails gets a tip against that stage's twist. Where the browser forbids storage, as it can inside somebody else's page, the tour is remembered until the page is closed. | `Tour.js`, `TourView.js` | T4, T5, `tour.test.mjs` |
+| New notes | 5, 12 and 20 stars open three new sets of notes: CARDS, PARTY and ROYAL. They are chosen on the map and fall in every mode. Every set has three different shapes, so the lanes can still be told apart without their colours. | `StageArt.js`, `StageFX.js`, `Tour.js` | T6, `tour.test.mjs`, `stage.test.mjs` |
+| Power-ups | ENTER catches a star. Until now that took the mouse or a finger, while both hands were on the keys. ENTER that takes a star does not count as a key for a note. Each of the six has its own shape and sign, the call says what it does (the sentences were in the code and never shown), and a badge under the score shows what is at work and for how long. A star floats aside, so it does not cover the next rival, and blinks before it goes. | `Powerups.js`, `PowerupView.js` (new), `GameScene.js` | C9, C9b, `tour.test.mjs` |
+| Glass buttons | Phaser worked out the curves of every button anew in every frame. For the settings page that was 11 ms a frame on a fast computer, two thirds of the time there is. Each kind of button is painted once now, and the page takes less than 2 ms. The gradient is smooth instead of broken into triangles, and without WebGL the buttons have their colours, which they had never had there. | `GlassUI.js` | B1b, `tour.test.mjs`, by eye |
+| The menu | The words on DANCER LAB, SETTINGS, LEADERBOARD and LIVE RACE are white. In the colour of their frame, purple on dark purple, they were hard to read. ENTER starts a run, T opens the tour; not behind an open window. | `MenuScene.js` | T0, by eye |
+
+**What stays the same:** the endless run (its dice, health, tempo and score), charts, ghosts, live races, the score check and every saved setting. A stage is no run for the board: nothing of it is sent, it is not kept as a ghost, and it touches no high score. Only ENEMIES DEFEATED on the menu counts its rivals. There is one new scene (`TourScene`), two new storage keys (`shuffleRushTour`, `shuffleRushNoteSkin`), and no new registry key, asset or CDN script.
+
+## v2.6.0 — installing
+v2.6.0 has 54 scripts, all of them in the project root.
+- **From v2.5.1, replace** `Dancer.js`, `Enemy.js`, `GameScene.js`, `GlassUI.js`, `main.js`, `MenuScene.js`, `Powerups.js`, `StageArt.js`, `StageFX.js`, `ThemeManager.js` and `SHUFFLE_RUSH_V2_NOTES.md`, and **add** `PowerupView.js`, `Tour.js`, `TourScene.js` and `TourView.js`. Without these four the game does not start.
+- **From an older version,** copy all 54 scripts, `THIRD_PARTY_NOTICES.md` and this file over what is there. What is said below about `index.html`, `assets/` and `LeaderboardConfig.js` (v2.5.1, installing) still holds.
+
+## v2.6.0 — how hard the stages are
+How often a made-up player clears a stage who hits a fixed share of the notes, 10,000 tries each, with the game's own dice:
+
+| Hits | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+|---|---|---|---|---|---|---|---|---|---|
+| 60 % | 99 % | 26 % | 17 % | 7 % | 15 % | 14 % | 5 % | 1 % | 0 % |
+| 70 % | 100 % | 84 % | 76 % | 61 % | 72 % | 69 % | 59 % | 29 % | 3 % |
+| 80 % | 100 % | 100 % | 99 % | 99 % | 99 % | 99 % | 99 % | 89 % | 75 % |
+| 90 % | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % |
+
+A stage takes 40 to 80 seconds. The table says how forgiving the health is. It does not say how much harder smoke, late notes or lane changes make it to hit the notes; only people can tell that.
+
+## v2.6.0 — how it was tested
+- **In Node:** nine suites with 492 checks (`node tests/all.mjs`; `tour.test.mjs` is new, with 55), and 29 for the online board's adapter. The endless run is compared with its old numbers there: the same dice, the same health of the rivals, the same price of a miss.
+- **In Chromium:** 131 checks (`runtime-test/`). Group T is new: the map with mouse and keyboard, the whole first stage played note by note up to its boss and its stars, a lost stage, all nine stages, an endless run after a stage.
+- **Deliberate mistakes:** eighteen put into a copy one at a time, among them a stage that writes the high score, notes that fall over the card, and an ENTER that also hits a note. All were noticed.
+- **Work per frame** (median, on one fast computer): the endless run 1.8 ms (v2.5.1: 1.9), stage 9 about 2, the menu 1.1 (1.1), the map 0.6, the settings page 1.6 (11).
+
+## v2.6.0 — honest limits
+- **Nobody has played the tour from beginning to end.** One stage was played by a script, the others were started and looked at. Whether the late notes of stage 8 are fun is for players to say.
+- **Not tried:** a real phone, Safari, Firefox. The words on the map are small on an upright phone.
+- **The songs and pictures are not in this repository,** so all of this ran with stand-ins for them.
+- **Stars live in this browser only.** Who edits the storage can give themselves stars; that opens notes to look at and touches no leaderboard.
+- **A generous TIMING setting makes stars easier.** That is on purpose: the tour is not a competition.
+
+---
+
 # SHUFFLE RUSH v2.5.1 — The world's scores where players look for them (Claude, Dec 28, 2026)
 
 **The online board and the live races have been running since Dec 28, 2026.** v2.5.1 shows the board in two places where players look: in the menu's LEADERBOARD window and on the end screen. It also stops the ghost when your run ends. Nothing changes on Supabase. Each line names the check that proves it.

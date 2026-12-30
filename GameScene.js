@@ -556,7 +556,7 @@ export default class GameScene extends Phaser.Scene {
   _spawnOnBeat() {
     // v2.3: while recording a chart, or playing one (or still looking for it), no random markers
     if (this._playsAsWritten()) return;
-    if (this.tour?.reading(this._runMs())) return;     // v2.6: the card of the stage is still being read
+    if (this.tour && (this.isDying || this.tour.reading(this._runMs()))) return;      // v2.6: the boss is beaten, or the card of the stage is still being read
     if (!this._gridReady) return;                      // v2.4: no notes until we know where the beat is
         
     // Dynamic Spawn Logic: vary the gap between beats
@@ -662,10 +662,10 @@ export default class GameScene extends Phaser.Scene {
     return markerData;
   }
   
-  /** Maps a keyboard event to the game's key IDs ('A', '7', 'UP', 'SPACE', …); 'WILDCARD' for taps. */
   /** v2.6: a star without the mouse. A key without a letter hits any note, so ENTER that takes a star must not go on to one. → true: it took a star */
   _catchStar(event) { return (event.code === 'Enter' || event.code === 'NumpadEnter') && !this.isPaused && !!this.powerups?.catchOldest(); }
 
+  /** Maps a keyboard event to the game's key IDs ('A', '7', 'UP', 'SPACE', …); 'WILDCARD' for taps. */
   _inputKeyOf(event) {
     let inputKey = 'WILDCARD'; // Default for pointer/touch
     if (event) {
@@ -813,7 +813,7 @@ export default class GameScene extends Phaser.Scene {
         if (this.tour?.turnsUp(this.enemiesDefeated, this.enemy)) { this.enemy.rage(); this.showFeedback(`${this.tour.rival(this.enemiesDefeated)} TURNS IT UP!`, 0xff8a5c, true); this.juice?.shake(0.008, 260); }
         // Check if enemy defeated - spawn new one for endless mode
         if (this.enemy.health <= 0) {
-          if (this.enemy.sprite) this.powerups?.onEnemyDefeated(this.enemy.sprite.x, this.enemy.sprite.y);
+          if (this.enemy.sprite && !this.tour?.won(this.enemiesDefeated + 1)) this.powerups?.onEnemyDefeated(this.enemy.sprite.x, this.enemy.sprite.y);
           this.spawnNewEnemy();
         }
       }

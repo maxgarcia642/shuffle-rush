@@ -45,7 +45,7 @@ export const STAGES = [
   { name: 'SMOKE MACHINE', theme: 'monoIce', backdrop: 'flow', crew: [['FOG LIGHT', 280], ['DRY ICE', 340], ['COLD FRONT', 480]], push: 12, miss: 2, twists: ['smoke'] },
   { name: 'SUGAR CRASH', theme: 'candyChrome', backdrop: 'net', crew: [['JELLY LEGS', 260], ['BUBBLE GUM', 300], ['SOUR FACE', 340], ['TOOTHACHE', 480]], push: 10, miss: 2, twists: ['sprint'] },
   { name: 'LIGHTS OUT', theme: 'limeSoda', backdrop: 'vector', crew: [['NIGHT SHIFT', 300], ['EXIT SIGN', 360], ['THE JANITOR', 540]], push: 14, miss: 3, twists: ['late'] },
-  { name: 'FINAL RUSH', theme: 'midnightRave', backdrop: 'aurora', crew: [['ENCORE', 320], ['SECOND WIND', 360], ['LAST CALL', 400], ['LAST TRAIN', 440], ['THE LAST SONG', 800]], push: 18, miss: 2, twists: ['crowd', 'roam', 'feed'] }
+  { name: 'FINAL RUSH', theme: 'midnightRave', backdrop: 'aurora', crew: [['ENCORE', 320], ['AFTER HOURS', 360], ['LAST CALL', 400], ['LAST TRAIN', 440], ['THE LAST SONG', 800]], push: 18, miss: 2, twists: ['crowd', 'roam', 'feed'] }
 ];
 
 /** Notes to choose from. Every set has three different shapes, so that the lanes can still be told apart without their colours. stars: how many it takes. */
@@ -106,12 +106,14 @@ export class TourRun {
   }
 }
 
+/** Inside somebody else's page a browser may forbid storage. Then the tour is remembered until the page is closed. */
+const unsaved = {}, load = (key) => unsaved[key] ?? store.get(key), keep = (key, value) => { if (store.set(key, value)) delete unsaved[key]; else unsaved[key] = value; };
 const whole = (v, most) => (Number.isFinite(v) && v > 0 ? Math.min(most, Math.floor(v)) : 0);
 
 /** What this browser knows of the tour. Whatever stands under the key, what comes out of here can be used. */
 export const Tour = {
   /** → [{ stars, score }], one for each stage */
-  read() { const saved = store.json(KEY, null), list = saved && Array.isArray(saved.stages) ? saved.stages : []; return STAGES.map((_, i) => ({ stars: whole(list[i]?.stars, 3), score: whole(list[i]?.score, 1e9) })); },
+  read() { let saved = null; try { saved = JSON.parse(load(KEY)); } catch (e) { /* damaged: as if there were none */ } const list = Array.isArray(saved?.stages) ? saved.stages : []; return STAGES.map((_, i) => ({ stars: whole(list[i]?.stars, 3), score: whole(list[i]?.score, 1e9) })); },
   total() { return this.read().reduce((sum, s) => sum + s.stars, 0); },
   /** The first stage is open; every other one when the stage before it is cleared. */
   open(n) { return n === 1 || (n > 1 && n <= STAGES.length && this.read()[n - 2].stars > 0); },
@@ -120,7 +122,7 @@ export const Tour = {
   /** Keeps the best of a stage. → { record, better, finished: the last stage for the first time, opened: the stage that is open now (0: none), notes: a set of notes that is new, or null } */
   save(n, { won, stars, score }) {
     const all = this.read(), old = all[n - 1], before = this.total(); if (!won) return { record: false, better: false, finished: false, opened: 0, notes: null };
-    all[n - 1] = { stars: Math.max(old.stars, stars), score: Math.max(old.score, whole(score, 1e9)) }; store.set(KEY, JSON.stringify({ v: 1, stages: all }));
+    all[n - 1] = { stars: Math.max(old.stars, stars), score: Math.max(old.score, whole(score, 1e9)) }; keep(KEY, JSON.stringify({ v: 1, stages: all }));
     const after = all.reduce((sum, s) => sum + s.stars, 0);
     return { record: old.stars > 0 && score > old.score, better: stars > old.stars, finished: !old.stars && n === STAGES.length, opened: !old.stars && n < STAGES.length ? n + 1 : 0, notes: NOTE_SKINS.filter(s => s.stars > before && s.stars <= after).pop() || null };
   }
@@ -128,6 +130,6 @@ export const Tour = {
 
 /** The notes the player has chosen, if there are stars enough for them. */
 export const NoteSkin = {
-  get() { const id = store.get(SKIN_KEY), total = Tour.total(); return NOTE_SKINS.find(s => s.id === id && s.stars <= total) || NOTE_SKINS[0]; },
-  set(id) { const skin = NOTE_SKINS.find(s => s.id === id); if (!skin || skin.stars > Tour.total()) return false; store.set(SKIN_KEY, id); return true; }
+  get() { const id = load(SKIN_KEY), total = Tour.total(); return NOTE_SKINS.find(s => s.id === id && s.stars <= total) || NOTE_SKINS[0]; },
+  set(id) { const skin = NOTE_SKINS.find(s => s.id === id); if (!skin || skin.stars > Tour.total()) return false; keep(SKIN_KEY, id); return true; }
 };

@@ -88,7 +88,7 @@ export default class PowerupManager {
     const def = POWERUP_DEFS[id];
     const c = this.scene.add.container(x, y).setDepth(940);
     dressStar(this.scene, c, id, def);
-    c.setSize(84, 84).setInteractive({ useHandCursor: true });
+    c.setSize(132, 144).setInteractive({ useHandCursor: true });
     // it floats to the side, out of the way of the next rival
     this.scene.tweens.add({ targets: c, x: x + 162, duration: 450, ease: 'Back.easeOut' });
     this.scene.tweens.add({ targets: c, y: y - 14, yoyo: true, repeat: -1, duration: 600, ease: 'Sine.easeInOut' });

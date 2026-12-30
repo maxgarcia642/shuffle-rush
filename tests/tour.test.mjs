@@ -44,6 +44,8 @@ console.log('── stars ──');
   const r = new TourRun(1); for (const w of ['HIT!', 'GOOD!', 'PERFECT!', 'MISS', 'HIT!', 'HIT!']) r.count(w); t('the best combo ends at a miss', r.bestCombo === 3 && r.combo === 2 && r.hits === 5 && r.misses === 1);
 }
 
+t('no rival has the name of a power-up', STAGES.every(s => s.crew.every(([name]) => !src('Powerups.js').includes(`label: '${name}'`))));
+
 console.log('── progress ──');
 {
   clean(); t('at first only stage 1 is open', STAGES.filter((_, i) => Tour.open(i + 1)).length === 1 && Tour.open(1) && Tour.next() === 1 && Tour.total() === 0 && !Tour.open(0) && !Tour.open(10));
@@ -58,6 +60,9 @@ console.log('── progress ──');
   const rubbish = ['', '{', 'null', '7', '"x"', '[]', '{"stages":7}', '{"stages":[null,{"stars":"3"},{"stars":-4,"score":-1},{"stars":99,"score":1e300},{"stars":2.9,"score":"a"}]}'];
   t('whatever stands in the storage, the tour can be read', rubbish.every(x => { disk.shuffleRushTour = x; const all = Tour.read(); return all.length === 9 && all.every(a => Number.isInteger(a.stars) && a.stars >= 0 && a.stars <= 3 && Number.isInteger(a.score) && a.score >= 0) && Tour.open(1) && Tour.next() >= 1; }));
   blocked = true; let ok = true; try { ok = Tour.total() >= 0 && !!Tour.save(1, { won: true, stars: 1, score: 1 }) && !!NoteSkin.get(); NoteSkin.set('classic'); } catch (e) { ok = String(e); } blocked = false; t('a browser that blocks its storage can still play', ok === true, ok);
+  clean(); blocked = true; Tour.save(1, { won: true, stars: 3, score: 5 }); Tour.save(2, { won: true, stars: 2, score: 5 }); const inside = [Tour.open(3), Tour.total(), NoteSkin.set('cards') && NoteSkin.get().id].join(); blocked = false;
+  t('…and its tour goes on until the page is closed: the next stage is open and the new notes are there', inside === 'true,5,cards' && !disk.shuffleRushTour, inside);
+  Tour.save(1, { won: true, stars: 1, score: 1 }); NoteSkin.set('classic'); t('as soon as it can be saved, it is', JSON.parse(disk.shuffleRushTour).stages[1].stars === 2 && disk.shuffleRushNoteSkin === 'classic'); clean();
 }
 
 console.log('── notes ──');
@@ -108,6 +113,8 @@ await quiet(async () => {
 
   const early = scene({ tour: new TourRun(1), ms: READ_MS - 1 }); early._spawnOnBeat(); const before = early.beatMarkers.length; early.ms = READ_MS; early._spawnOnBeat(); const other = scene({ ms: 0 }); other._spawnOnBeat();
   tell('no note falls while the card of the stage is read; the endless run does not wait', before === 0 && early.beatMarkers.length === 1 && other.beatMarkers.length === 1, [before, early.beatMarkers.length, other.beatMarkers.length].join());
+  early.beatMarkers = []; early.beatCount = early.nextSpawnBeat; early.isDying = true; early._spawnOnBeat(); const after = early.beatMarkers.length; early.isDying = false; early._spawnOnBeat();
+  tell('no note falls any more when the boss is beaten, and the last rival leaves no power-up behind', after === 0 && early.beatMarkers.length === 1 && /!this\.tour\?\.won\(this\.enemiesDefeated \+ 1\)\) this\.powerups\?\.onEnemyDefeated\(/.test(src('GameScene.js')), [after, early.beatMarkers.length].join());
 
   const s = scene({ tour: new TourRun(1) }); let cleared = 0; s._stageClear = () => { cleared++; }; const next = []; for (let i = 0; i < 3; i++) { s._nextEnemy = null; s.spawnNewEnemy(); next.push(s._nextEnemy?.health ?? null); }
   tell('the crew comes one after the other with its own health, and after the boss the stage is cleared', next.join() === '240,320,' && cleared === 1 && s.enemyCountText.text === 'STAGE 1   RIVALS 3/3', next.join() + ' ' + s.enemyCountText.text);

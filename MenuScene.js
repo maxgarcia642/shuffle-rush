@@ -282,8 +282,8 @@ export default class MenuScene extends Phaser.Scene {
     
     this.instructions = this.add.text(
       width / 2,
-      height * 0.90,
-      'Press ANY KEY or TAP to hit the beat!',
+      height * 0.915,
+      'Press ANY KEY or TAP to hit the beat!' + (this.sys.game.device.os.desktop ? '\nENTER: start      T: the tour' : ''),
       instructionsStyle
     );
     this.instructions.setOrigin(0.5);
@@ -302,9 +302,12 @@ export default class MenuScene extends Phaser.Scene {
     // Positions are where v1 VISIBLY drew these hexes (its polygon maths rendered them
     // 60×70 px up-left of the nominal point — see createHexButton). Layout unchanged.
     // v2.6: the tour, under START
-    GlassUI.button(this, width / 2, height * 0.65 + 70, 270, 50, `THE TOUR  ${Tour.total()}/${STAGES.length * 3} ★`, { color: 0x5a2bd0, fontSize: '24px', onClick: () => {
-      this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) }); this.cameras.main.fadeOut(300, 0, 0, 0); this.time.delayedCall(300, () => this.scene.start('TourScene'));
-    } });
+    GlassUI.button(this, width / 2, height * 0.65 + 70, 270, 50, `THE TOUR  ${Tour.total()}/${STAGES.length * 3} ★`, { color: 0x5a2bd0, fontSize: '24px', onClick: () => this._openTour() });
+    // v2.6: the menu from the keyboard. Not while a window is open: those lie at depth 2000.
+    this.input.keyboard?.on('keydown', (e) => {
+      if (e.repeat || this.children.list.some(o => o.depth >= 2000)) return;
+      if (e.code === 'Enter' || e.code === 'NumpadEnter') { this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) }); this._startGame(); } else if (e.code === 'KeyT') this._openTour();
+    });
     this.createHexButton(90, height - 140, 'DANCER\nLAB', 0x00ffff, () => {
       this.cameras.main.fadeOut(400, 0, 255, 255);
       this.time.delayedCall(400, () => {
@@ -336,6 +339,11 @@ export default class MenuScene extends Phaser.Scene {
     this.cameras.main.fadeIn(500, 255, 0, 102); // Fade from pink
   }
   
+  _openTour() {
+    this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
+    this.cameras.main.fadeOut(300, 0, 0, 0); this.time.delayedCall(300, () => this.scene.start('TourScene'));
+  }
+
   /** Fades the menu and its music out and starts a run. data: { race } for a live race, nothing for a run alone. */
   _startGame(data) {
     this.cameras.main.fadeOut(400, 255, 0, 102); // Fade to pink

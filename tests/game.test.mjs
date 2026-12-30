@@ -129,7 +129,7 @@ say('── the next enemy comes in the run\'s own time ──');
 
   // power-ups: DOUBLE DOWN and a star on the stage, a minute's pause, then on with it
   const { default: PowerupManager } = await import('../Powerups.js'), dice = Math.random;
-  const w = run(), star = { gone: false, setDepth: () => star, add() {}, setSize: () => star, setInteractive: () => star, once(_, tap) { star.tap = tap; }, destroy() { star.gone = true; } };
+  const w = run(), star = { gone: false, setDepth: () => star, add() {}, setSize: () => star, setInteractive: () => star, once(_, tap) { star.tap = tap; }, setAlpha() {}, destroy() { star.gone = true; } };
   w.add = { container: () => star, circle: any, text: any, image: any, sprite: any, rectangle: any };
   w.powerups = new PowerupManager(w, { nowFn: () => w._runMs(), onApply: (id) => { if (id === 'double_down') w._recordFx('D'); } });
   const worth = (ms) => { const before = w.score; w.hits(ms); return w.score - before; };

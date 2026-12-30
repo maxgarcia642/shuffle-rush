@@ -90,7 +90,7 @@ const any = new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive
 const { default: Phaser } = await import('phaser'); Phaser.Display ??= any; Phaser.Utils ??= any;      // the stand-in has no colours
 function scene(over = {}) {
   const s = Object.create(GameScene.prototype), timers = [], said = [], hurt = [], started = [];
-  Object.assign(s, { sys: { isActive: () => true }, add: any, tweens: any, cameras: any, physics: any, input: any, events: any, scale: { width: 1024, height: 768 }, registry: { get: () => undefined }, stage: any, juice: any, replay: null, powerups: null, race: null, tour: null, noFail: false, currentTrack: null,
+  Object.assign(s, { sys: { isActive: () => true }, textures: any, add: any, tweens: any, cameras: any, physics: any, input: any, events: any, scale: { width: 1024, height: 768 }, registry: { get: () => undefined }, stage: any, juice: any, replay: null, powerups: null, race: null, tour: null, noFail: false, currentTrack: null,
     scene: { isActive: () => true, restart: (d) => started.push(['again', d]), start: (k, d) => started.push([k, d]) }, time: { delayedCall: (ms, fn) => { timers.push({ ms, fn }); return { remove() {} }; }, addEvent: () => any }, sound: { add: () => any, play() {} }, _sfx: () => 1,
     player: { health: 80, takeDamage: (n) => hurt.push(n), die() {}, setComboIntensity() {}, updateHitProgress() {}, updateMissProgress() {} }, enemy: { health: 100, maxHealth: 200, _hpTo(h) { this.health = Math.min(this.maxHealth, h); }, _floatText() {}, attack() {}, dance() {}, setComboIntensity() {}, updateMissProgress() {} }, ms: 1e6,
     chartMode: 'off', chartRun: null, chartIndex: [], isMobile: false, beatMarkers: [], beatCount: 0, nextSpawnBeat: 0, score: 0, combo: 0, totalHits: 0, totalMisses: 0, enemiesDefeated: 0, currentBPM: 120, songRate: 1, subdivide: 1, _gridReady: true, currentColorIndex: 0, neonColors: [1, 2, 3], _cornerButtons: [],
@@ -124,6 +124,27 @@ await quiet(async () => {
   clean(); const won = scene({ tour: new TourRun(1), score: 7000, enemiesDefeated: 3 }); won.tour.hits = 40; won.tour.perfects = 30; won._stageOver(true); won._stageOver(true); const kept = JSON.parse(disk.shuffleRushTour).stages[0];
   tell('a cleared one keeps its stars and its score, once, and touches no high score', kept.stars === 3 && kept.score === 7000 && disk.shuffleRushTotalEnemies === '3' && disk.shuffleRushHighScore === undefined, JSON.stringify(disk));
   const looks = scene({ tour: new TourRun(3), registry: { get: () => 'metro' } }), off = scene({ tour: new TourRun(3), registry: { get: () => 'off' } }), own = scene({ registry: { get: () => 'metro' } }); tell('a stage brings its backdrop, except to who has turned backdrops off', looks._backdropStyle() === 'grid' && off._backdropStyle() === 'off' && own._backdropStyle() === 'metro');
+});
+console.log('── power-ups ──');
+await quiet(async () => {
+  const tell = (...a) => { console.log = say; t(...a); console.log = () => {}; }; const { default: PowerupManager, POWERUP_DEFS } = await import('../Powerups.js'), { LOOKS } = await import('../PowerupView.js');
+  tell('every power-up has a shape and a sign of its own', Object.keys(LOOKS).join() === Object.keys(POWERUP_DEFS).join() && new Set(Object.values(LOOKS).map(l => l.join())).size === 6 && new Set(Object.values(LOOKS).map(l => l[0])).size === 6);
+  let now = 0, th = 0; const got = [], gone = [], c = (n) => new Proxy({}, { get: (_, k) => (k === 'destroy' ? () => gone.push(n) : (...a) => c(n)), set: () => true }); let made = 0;
+  const p = new PowerupManager({ isMobile: false, textures: any, tweens: any, scale: { width: 1024 }, player: { heal() {} }, add: new Proxy({}, { get: (_, k) => (k === 'container' ? () => c(++made) : () => any) }) }, { nowFn: () => now, roll: (n) => (n ? [0.2, 0.4][th++ % 2] : 0), onApply: (id) => got.push(id) });
+  tell('ENTER without a star does nothing', p.catchOldest() === null && !got.length);
+  p.onEnemyDefeated(768, 400); now = 1000; p.onEnemyDefeated(768, 400); const first = p.catchOldest(), second = p.catchOldest();
+  tell('ENTER catches the star that has waited longest, then the next, each one once', first === 'groove_shield' && second === 'double_down' && got.join() === 'groove_shield,double_down' && gone.join() === '1,2' && p.stars.size === 0 && p.catchOldest() === null, JSON.stringify({ first, second, got, gone }));
+  const at = (ms) => { now = ms; return p.active().map(a => a.id + ' ' + a.left.toFixed(2)).join(); };
+  tell('what is at work is told with the time it has left; a shield stays until it is used', at(1000) === 'double_down 1.00,groove_shield 1.00' && at(10000) === 'double_down 0.25,groove_shield 1.00' && at(13000) === 'groove_shield 1.00' && p.consumeShield() && at(13001) === '', at(10000));
+  let stars = 1; const k = scene({ powerups: { catchOldest: () => (stars > 0 ? (stars--, 'second_wind') : null) } }), press = (code) => k._catchStar({ code });
+  tell('ENTER takes a star and is then no key for a note; without a star, in a pause and for every other key nothing changes', press('KeyA') === false && stars === 1 && press('Enter') === true && press('Enter') === false && (stars = 1, k.isPaused = true, press('NumpadEnter')) === false && stars === 1 && /if \(this\._catchStar\(event\)\) return;\n\s*this\.onHitInput\(event\);/.test(src('GameScene.js')));
+});
+console.log('── glass buttons ──');
+await quiet(async () => {
+  const tell = (...a) => { console.log = say; t(...a); console.log = () => {}; }, { default: GlassUI } = await import('../GlassUI.js'), painted = new Set(), curves = [];
+  const page = { tweens: any, textures: { exists: (key) => painted.has(key), createCanvas: (key) => { painted.add(key); return { getContext: () => any, refresh() {} }; } }, add: new Proxy({}, { get: (_, k) => (k === 'graphics' ? () => { curves.push(k); return any; } : () => any) }) };
+  for (let i = 0; i < 12; i++) { GlassUI.button(page, 0, i, 230, 36, 'OFF', { color: 0x123456 }); for (const glyph of '◀▶') GlassUI.arrow(page, 0, i, glyph, () => {}, { radius: 16, color: 0x123456 }); }
+  tell('twelve rows of glass buttons are two pictures, painted once; Phaser has no curve to work out in every frame', painted.size === 2 && !curves.length, [...painted].join() + ' ' + curves.length);
 });
 t('nothing of the tour can reach a leaderboard: its files do not know the service, and a stage has a board of its own that is not an online one', !/Leaderboard/.test(src('Tour.js') + src('TourView.js') + src('TourScene.js')) && /this\.runBoard = this\.replay\.board = 'tour:' \+ this\.tour\.n; return;/.test(src('GameScene.js')) && !/tour/.test(src('ScoreRules.js')));
 t('a start without a stage is an endless run, although Phaser hands the old data over again', /if \(data\?\.stage\) data\.stage = null;/.test(src('GameScene.js')));

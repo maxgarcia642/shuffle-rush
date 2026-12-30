@@ -34,6 +34,7 @@ One part at a time: set `ONLY` to a list of groups, for example `ONLY=U,N node r
 | L | live races: two pages against each other through the real supabase-js, with a stand-in for Supabase Realtime. A pause, a short drop, a lost connection, a stranger in the room, a page that is closed; and what happens without sign-ins, without a connection, with the project paused and without Supabase |
 | U | pictures, GIFs and videos through the Lab; YOU and RIVAL; deleting; drawing; songs the browser can't play; an upload the browser did not store |
 | N | no assets at all; a picture that vanishes in mid-game; every theme and backdrop |
+| T | the tour: the menu's keys, the map with mouse and keyboard, one whole stage note by note up to its boss and its stars, a lost stage, new notes, all nine stages, the endless run after a stage, REDUCED MOTION |
 
 ## Limits
 

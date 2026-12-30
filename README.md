@@ -38,12 +38,13 @@ The beat never stops. Battle through a curated playlist of high-energy rave and 
 
 ### ⚡ CORE GAMEPLAY
 - **Skill-Based Combat**: It's not just about hitting notes, but...  Well, actually it sorta is.  You still got this, though!
+- **The tour**: nine stages, each with its own look, a twist and a crew of rivals with a boss who turns it up at half health. Three stars to win on every stage, and the stars bring new notes
 - **The song speeds up with you**: notes, music and stage share one tempo, and it climbs as you defeat rivals and build combos
 - **Persistent Universe**: Your dancers, animations, videos and songs stay in your browser, also after a refresh ([details](PERSISTENCE_README.md))
-- **Nine themes and six moving backdrops**, six power-ups, ghost races against your best run, and charts you record yourself
+- **Nine themes and six moving backdrops**, six power-ups that you catch with ENTER or a tap, ghost races against your best run, and charts you record yourself
 - **Live races**: open a room, give a friend its code, and play the same song with the same notes, each with the other's score on the screen
 - **For everybody**: shapes as well as colours for the lanes, reduced motion, never more than three flashes a second, no-fail and relaxed timing, touch pads on phones, and a run that pauses itself when you leave the page
-- **Endless High-Score Chasing**: Compete for the top spot on the Hall of Fame leaderboard, on your own device and against the ten best in the world
+- **Endless High-Score Chasing**: START plays the endless run. Compete for the top spot on the Hall of Fame leaderboard, on your own device and against the ten best in the world
 - **Y2K Aesthetic**: Experience a visually polished world of vibrant gradients, liquid waves, and Frutiger Metro energy
 
 ---
@@ -72,6 +73,8 @@ The beat never stops. Battle through a curated playlist of high-energy rave and 
 | One clock for music, notes and beat; every press is judged at the moment it was made | `Conductor.js`, `GameScene.js` |
 | Finding the beat of a song, or being shown it | `BeatDetector.js`, `TapTempo.js` |
 | The stage, its lights and its dancers | `StageArt.js`, `StageFX.js`, `Backdrop.js`, `Dancer.js`, `Callouts.js`, `Lightning.js`, `Juice.js` |
+| The tour: stages, stars and note sets; its map; its cards | `Tour.js`, `TourScene.js`, `TourView.js` |
+| Power-ups: what they do, and what they look like | `Powerups.js`, `PowerupView.js` |
 | Fewer lights on slow devices, so the notes stay smooth | `Quality.js` |
 | Menu and credits | `MenuScene.js`, `CreditsScene.js`, `MenuShow.js` |
 | Dancer Lab: uploads, pixel editor, packs | `ImageUploadScene.js`, `Uploads.js`, `GifFrames.js`, `VideoActor.js`, `PixelEditor.js`, `DancerPack.js` |
@@ -108,7 +111,7 @@ Open `http://localhost:8000`. Opening `index.html` directly doesn't work: browse
 ### Tests
 
 ```bash
-node tests/all.mjs              # game rules, timing, uploads, stage, score check, live races: needs only Node
+node tests/all.mjs              # game rules, timing, uploads, stage, score check, live races, the tour: needs only Node
 ```
 
 The browser suite plays the real game in headless Chromium: see [`runtime-test/README.md`](runtime-test/README.md).

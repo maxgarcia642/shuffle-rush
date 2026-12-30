@@ -192,7 +192,7 @@ if (want('A')) {
   const bootLog = page.log.console.find(l => l.includes('SHUFFLE RUSH v2 boot complete'));
   const hydrate = page.log.console.find(l => l.includes('Hydrated:'));
   T('A1', 'boots in real Chromium (WebGL), boot line + hydrate line present, 0 page errors', booted && bootLog && hydrate && page.log.errors.length === 0, `renderer=${b.renderer} · ${hydrate} · errors=${page.log.errors.length}${page.log.errors[0] ? ' first=' + page.log.errors[0] : ''}`);
-  T('A2', 'all 5 scenes registered incl. SettingsScene; MenuScene active', b.scenes.includes('SettingsScene') && b.scenes.length === 5 && b.active.includes('MenuScene'), b.scenes.join(','));
+  T('A2', 'all 6 scenes registered incl. SettingsScene and TourScene; MenuScene active', b.scenes.includes('SettingsScene') && b.scenes.includes('TourScene') && b.scenes.length === 6 && b.active.includes('MenuScene'), b.scenes.join(','));
   const regMap = Object.fromEntries(b.reg);
   T('A3', 'settings defaults seeded (theme/timing/noFail/backdrop/juice/density/volumes/latency)', regMap.themeId === 'neonRush' && regMap.timingMode === 'normal' && regMap.noFail === false && regMap.backdropStyle === 'aurora' && regMap.juiceOn === true && regMap.particleDensity === 1 && regMap.musicVol === 0.4 && regMap.sfxVol === 0.5 && regMap.latencyOffsetMs === 0, JSON.stringify(regMap));
   T('A4', 'no 404s for the 45 referenced assets', served404.filter(p => p.startsWith('/assets')).length === 0, served404.length ? 'missing: ' + served404.slice(0, 5).join(',') : 'all 45 served');
@@ -230,6 +230,8 @@ if (want('A')) {
   const e0 = page.log.errors.length;
   const st = await page.evaluate(() => { const s = window.__game.scene.getScene('SettingsScene'); return { rows: s._rows.length, children: s.children.list.length, backdrop: s.backdrop && s.backdrop.kind, labels: s._rows.map(r => r.pill.labelText.text) }; });
   T('B1', 'SettingsScene builds: 12 rows on GlassUI over a live Backdrop', st.rows === 12 && st.backdrop === 'aurora' && st.children > 60, `rows=${st.rows} backdrop=${st.backdrop} children=${st.children} labels=${st.labels.slice(0, 4).join('|')}`);
+  const paint = await page.evaluate(() => { const g = window.__game, all = g.scene.getScene('SettingsScene').children.list.flatMap(o => o.list || [o]); return { curves: all.filter(o => o.type === 'Graphics').length, pictures: all.filter(o => o.type === 'Image' && /^glass-/.test(o.texture.key)).length, painted: Object.keys(g.textures.list).filter(k => /^glass-/.test(k)).length }; });
+  T('B1b', 'the glass buttons of SETTINGS are pictures, painted once per kind, so the page costs little on a phone', paint.curves <= 4 && paint.pictures > 30 && paint.painted < 12, JSON.stringify(paint));
   await shot(page, '02-settings-neonRush');
   await page.evaluate(() => window.__game.scene.getScene('SettingsScene')._cycleTheme(1));
   await page.waitForTimeout(600);
@@ -374,6 +376,13 @@ if (want('C')) {
     return r;
   });
   T('C9', 'powerups: TIME DILATOR widens windows ×1.4, defeat spawns an orb, a pause costs neither any time, GROOVE SHIELD absorbs a miss', pu.window === 1.4 && pu.drop && pu.orbAdded && pu.waits && pu.shieldAbsorbed, JSON.stringify(pu));
+  // v2.6: a star is caught with ENTER, says what it is, and what is at work stands under the score
+  const star = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'), rnd = Math.random; for (const x of s.powerups.stars) x.c.destroy(); s.powerups.stars.clear(); s.powerups.fx.shield = false; Math.random = () => 0.4; s.powerups.dropChance = 1; const id = s.powerups.onEnemyDefeated(768, 400); Math.random = rnd; s.powerups.dropChance = 0.35; return id; });
+  await page.waitForTimeout(700); await shot(page, '05b-powerup-star'); const offered = await words(page);
+  const note = await page.evaluate(async () => { const s = window.__game.scene.getScene('GameScene'), frame = () => new Promise(r => requestAnimationFrame(r)), due = () => s.beatMarkers.find(m => !m.hit && Math.abs(m.targetTime - s.rhythmSystem.nowMs()) < 150), t0 = performance.now(); while (!due() && performance.now() - t0 < 4000) await frame(); const m = due(), hits = s.totalHits; if (!m) return 'none came'; window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', key: 'Enter' })); await frame(); await frame(); return { left: !m.hit, hits: s.totalHits - hits }; });
+  await page.waitForTimeout(500); await shot(page, '05c-powerup-badge');
+  const caught = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { mult: s.powerups.scoreMult(), stars: s.powerups.stars.size, badges: [...s.badges.shown.keys()].join() }; }), now = await words(page);
+  T('C9b', 'a power-up star says what it is, ENTER catches it without the mouse and leaves the note alone that is due, and a badge shows that it is at work', note.left === true && note.hits === 0 && star === 'double_down' && offered.includes('DOUBLE DOWN') && offered.includes('ENTER') && caught.mult === 2 && caught.stars === 0 && /double_down/.test(caught.badges) && now.includes('DOUBLE DOWN') && !now.includes('ENTER'), JSON.stringify({ ...caught, note }));
   // juice + sfx routing
   const jz = await page.evaluate(async () => {
     const s = window.__game.scene.getScene('GameScene'); const r = {};
@@ -1552,6 +1561,9 @@ if (want('T')) {
   const outside = (key) => page.evaluate((key) => { const bad = [], walk = (list, dx = 0) => { for (const o of list) { if (!o.visible) continue; if (o.type === 'Container') walk(o.list, dx + o.x); else if (o.type === 'Text' && o.text && o.alpha > 0) { const b = o.getBounds(); if (b.left < -1 || b.right > 1025 || b.top < -1 || b.bottom > 769) bad.push(o.text.slice(0, 40)); } } }; walk(window.__game.scene.getScene(key).children.list); return bad; }, key);
   await page.evaluate(async () => { const L = await import('/LeaderboardService.js'), service = L.default || L.Leaderboard, old = service.submitScore; window.__sent = 0; service.submitScore = function (...a) { window.__sent++; return old.apply(this, a); }; });
 
+  await openHall(page); await press('Enter'); await press('KeyT'); await page.waitForTimeout(700); const quiet = await on('MenuScene'); await startScene(page, 'MenuScene'); await press('KeyT'); const byKey = await waitFor(page, () => window.__game.scene.isActive('TourScene'), 5000);
+  await startScene(page, 'MenuScene'); await press('Enter'); const byEnter = await waitFor(page, () => window.__game.scene.isActive('GameScene'), 5000), free0 = await look(); await startScene(page, 'MenuScene');
+  T('T0', 'on the menu ENTER starts the endless run and T opens the tour, but not behind an open window', quiet && byKey && byEnter && free0.stage === null && free0.board === 'endless', JSON.stringify({ quiet, byKey, byEnter, stage: free0.stage }));
   await clickWorld(page, 512, 768 * 0.65 + 70); await waitFor(page, () => window.__game.scene.isActive('TourScene'), 5000); await page.waitForTimeout(500); await shot(page, '34-tour-map');
   const map = await words(page, 'TourScene'), wide = await outside('TourScene'); await clickWorld(page, 512, 104 + 79); await page.waitForTimeout(700); const stayed = await on('TourScene');
   T('T1', 'the menu\'s TOUR button opens the map: nine stages, the first one open, and a closed one does not start', map.includes('GROOVE STARTER') && map.includes('FINAL RUSH') && map.filter(w => /^CLEAR STAGE \d FIRST$/.test(w)).length === 8 && stayed && !wide.length, JSON.stringify({ stayed, wide }));
@@ -1585,7 +1597,12 @@ if (want('T')) {
 
   await page.evaluate(() => { window.__game.registry.set('reducedMotion', true); }); await page.evaluate(() => { const g = window.__game; g.scene.getScenes(true).forEach(s => g.scene.stop(s.scene.key)); g.scene.start('GameScene', { stage: 6 }); });
   const calm = await page.evaluate(async () => { const g = window.__game, xs = new Set(), t0 = performance.now(); while (performance.now() - t0 < 2500) { const s = g.scene.getScene('GameScene'), c = s?.sys?.isActive() && s.children.list.find(o => o.type === 'Container' && o.list.some(t => t.type === 'Text' && t.text === 'SMOKE MACHINE')); if (c) xs.add(Math.round(c.x)); await new Promise(r => setTimeout(r, 25)); } return [...xs]; });
-  T('T9', 'REDUCED MOTION: the card of a stage does not slide, it only fades', calm.length === 1 && calm[0] === 0, calm.join()); await page.ctx.close();
+  T('T9', 'REDUCED MOTION: the card of a stage does not slide, it only fades', calm.length === 1 && calm[0] === 0, calm.join());
+
+  await startStage(2); await page.waitForTimeout(600); await press('Equal'); const held = await waitFor(page, () => window.__game.scene.getScene('GameScene').isPaused, 4000), pauseWords = await words(page); await clickWorld(page, 512, 768 * 0.70);
+  const onMap = await waitFor(page, () => window.__game.scene.isActive('TourScene'), 6000), own = await page.evaluate(async () => (await import('/ThemeManager.js')).default.currentId); await startStage(1);
+  const falls = await until(() => page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return !s.isPaused && s.beatMarkers.length > 0; }), 12000);
+  T('T10', 'the pause menu of a stage leads back to the map in the player\'s own colours, and the next stage starts unpaused', !!held && pauseWords.includes('TOUR MAP') && !pauseWords.includes('MAIN MENU') && !!onMap && own === at.theme && !!falls && page.log.errors.length === e0, JSON.stringify({ held: !!held, onMap: !!onMap, own, falls: !!falls })); await page.ctx.close();
 }
 
 await browser.close(); await browserGL.close(); server.close();

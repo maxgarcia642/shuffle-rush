@@ -8,7 +8,8 @@ import Enemy from './Enemy.js';
 import BeatDetector, { FALLBACK_GRID, UNSURE_BELOW } from './BeatDetector.js';
 import ThemeManager from './ThemeManager.js';
 import Juice from './Juice.js';
-import PowerupManager from './Powerups.js';
+import PowerupManager, { POWERUP_DEFS } from './Powerups.js';
+import { PowerupBadges } from './PowerupView.js';
 import MediaLibrary from './MediaLibrary.js';
 import VideoActor from './VideoActor.js';
 import { useStandIns } from './StandIns.js';
@@ -197,10 +198,11 @@ export default class GameScene extends Phaser.Scene {
       nowFn: () => this._runMs(),
       roll: (nth) => this.race?.on ? this.race.dice(-1 - this.enemiesDefeated, nth) : Math.random(),      // a race: the same star after the same defeat
       onApply: (id, def) => {
-        this.showFeedback(def.label + '!', def.color);
+        this.showFeedback(`${def.label}: ${def.desc}`.toUpperCase(), def.color, true);      // v2.6: and what it does
         if (id === 'double_down') this._recordFx('D');   // v2.3: the score check needs DOUBLE DOWN moments
       }
     });
+    this.badges = new PowerupBadges(this, POWERUP_DEFS);
     ThemeManager.applyToGameScene(this);
     // v2.1 accessibility + feel settings
     const { timingMode, noFail } = this._rules();
@@ -290,7 +292,7 @@ export default class GameScene extends Phaser.Scene {
     });
     
     // Keyboard shortcuts hint
-    const shortcutsHint = this.add.text(width / 2, height - 17, (this.race ? '' : '[–] next song   [;] playlist   ') + '[=] pause   [`] give up', { ...outline, fontSize: '15px', color: '#cfcfe6' })
+    const shortcutsHint = this.add.text(width / 2, height - 17, (this.race ? '' : '[–] next song   [;] playlist   ') + '[=] pause   [`] give up   [enter] catch a power-up', { ...outline, fontSize: '15px', color: '#cfcfe6' })
       .setOrigin(0.5).setAlpha(0.7).setDepth(20).setVisible(!this.isMobile);
     shortcutsHint.setInteractive({ useHandCursor: true });
     shortcutsHint.on('pointerover', () => {
@@ -321,6 +323,7 @@ export default class GameScene extends Phaser.Scene {
     this.input.keyboard.on('keydown', (event) => {
         // a held key repeats by itself: without this check, holding one down hit every note of a streak
         if (this.isDying || event.repeat) return;
+        if (this._catchStar(event)) return;
         this.onHitInput(event);
     });
     this.input.on('pointerdown', (pointer) => {
@@ -660,6 +663,9 @@ export default class GameScene extends Phaser.Scene {
   }
   
   /** Maps a keyboard event to the game's key IDs ('A', '7', 'UP', 'SPACE', …); 'WILDCARD' for taps. */
+  /** v2.6: a star without the mouse. A key without a letter hits any note, so ENTER that takes a star must not go on to one. → true: it took a star */
+  _catchStar(event) { return (event.code === 'Enter' || event.code === 'NumpadEnter') && !this.isPaused && !!this.powerups?.catchOldest(); }
+
   _inputKeyOf(event) {
     let inputKey = 'WILDCARD'; // Default for pointer/touch
     if (event) {
@@ -2390,7 +2396,7 @@ celebrateHighScore() {
     this.race?.step();
     if (this.isPaused || !this.stage) return;
     this._enemyArrives();
-    this.powerups?.update();
+    this.powerups?.update(); this.badges?.update();
     if (this.speedWatch?.frame(performance.now())) this._useLiteShow();
     const slow = this.tweens.timeScale;                // hit-stop
     this.stage.update(delta, slow * (this.isDying ? 0.35 : 1));

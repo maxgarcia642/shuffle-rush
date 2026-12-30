@@ -4,6 +4,7 @@ import GameScene from './GameScene.js';
 import CreditsScene from './CreditsScene.js';
 import ImageUploadScene from './ImageUploadScene.js';
 import SettingsScene from './SettingsScene.js';
+import TourScene from './TourScene.js';
 import LZString from 'https://cdn.jsdelivr.net/npm/lz-string@1.5.0/+esm';
 import MediaLibrary, { base64ToBlob } from './MediaLibrary.js';
 import ThemeManager from './ThemeManager.js';
@@ -142,7 +143,7 @@ const config = {
     default: 'arcade',
     arcade: { gravity: { y: 0 }, debug: false }
   },
-  scene: [MenuScene, GameScene, CreditsScene, ImageUploadScene, SettingsScene],
+  scene: [MenuScene, GameScene, CreditsScene, ImageUploadScene, SettingsScene, TourScene],
   callbacks: {
     preBoot: (game) => {
       console.log('=== SHUFFLE RUSH v2: Seeding registry ===');

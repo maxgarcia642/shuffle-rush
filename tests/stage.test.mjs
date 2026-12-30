@@ -25,7 +25,7 @@ console.log('── equalizer and colours ──');
   t('bass moves the left side, not the right', sum(b.slice(0, half)) > 1 && sum(b.slice(half)) === 0);
   t('colours mix channel by channel', mix(0x000000, 0xffffff, 0.5) === 0x808080 && mix(0xff0000, 0x0000ff, 0) === 0xff0000 && mix(0xff0000, 0x0000ff, 1) === 0x0000ff && hex(rgb(0x12ab9f)) === 0x12ab9f);
   t('the stage changes colour at most three times a second, at any tempo', 1 / MIN_COLOUR_S <= 3 && /this\.sinceColour >= MIN_COLOUR_S/.test(src('StageFX.js')));
-  t('lanes can be told apart without their colours: each has its own shape, for the notes and for the targets', NOTE_SHAPES.length === 3 && new Set(NOTE_SHAPES).size === 3 && /shape = NOTE_SHAPES\[laneIdx % NOTE_SHAPES\.length\]/.test(src('StageFX.js')) && /const shape = NOTE_SHAPES\[i % NOTE_SHAPES\.length\]/.test(src('StageFX.js')), NOTE_SHAPES.join());
+  t('lanes can be told apart without their colours: each has its own shape, for the notes and for the targets', NOTE_SHAPES.length === 3 && new Set(NOTE_SHAPES).size === 3 && /this\.notes = NoteSkin\.get\(\)\.shapes/.test(src('StageFX.js')) && /shape = this\.notes\[laneIdx % this\.notes\.length\]/.test(src('StageFX.js')) && /const shape = this\.notes\[i % this\.notes\.length\]/.test(src('StageFX.js')), NOTE_SHAPES.join());
 }
 
 console.log('── flashes: one budget for the camera and the lanes; the lights on the beat ──');

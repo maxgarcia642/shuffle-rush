@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import ThemeManager from './ThemeManager.js';
-import { ensureStageArt, inColour, keyTexture, rgb, hex, mix, SPEAKER_RINGS, RING_RADIUS, SHAPE_COUNT, NOTE_SHAPES, NOTE_RADIUS } from './StageArt.js';
+import { ensureStageArt, inColour, keyTexture, rgb, hex, mix, SPEAKER_RINGS, RING_RADIUS, SHAPE_COUNT, bakeNotes, NOTE_RADIUS } from './StageArt.js';
+import { NoteSkin } from './Tour.js';
 import { lightning } from './Lightning.js';
 import { liteShow } from './Quality.js';
 
@@ -43,7 +44,7 @@ export default class StageFX {
     Object.assign(this, { scene, w: width, h: height, cx: width / 2, cy: height / 2, density: Number.isFinite(d) ? d : 1 });
     this.calm = scene.registry.get('reducedMotion') === true;
     this.time = 0; this.sinceBeat = 9; this.sinceStep = 9; this.sinceColour = 9; this.beats = 0; this.pulses = 0; this.colour = 0; this.lanes = [];
-    ensureStageArt(scene);
+    ensureStageArt(scene); this.notes = NoteSkin.get().shapes; bakeNotes(scene, this.notes);      // v2.6: the notes the player has chosen
     this._dots(); this._speakers(); this._shapes(); this._light(); this._sparkles(); this._rings(); this._equalizer(); this._frame();
     this.recolour(true);
     if (liteShow(scene)) this.goLite();
@@ -166,7 +167,7 @@ export default class StageFX {
   buildLanes(laneConfig, topY, targetY) {
     const s = this.scene, len = targetY - topY + 90, y = topY + len / 2 - 20;
     this.lanes = laneConfig.map((lane, i) => {
-      const shape = NOTE_SHAPES[i % NOTE_SHAPES.length];
+      const shape = this.notes[i % this.notes.length];
       s.add.image(lane.x, y, 'sr-lane').setDisplaySize(104, len).setTint(0x000000).setAlpha(0.6).setDepth(2);
       const light = this._img('sr-lane', lane.x, y, 2.1, { alpha: 0.12 }).setDisplaySize(104, len).setTint(lane.color);
       for (const side of [-52, 52]) this._img('sr-lane', lane.x + side, y, 2.2, { alpha: 0.5 }).setDisplaySize(2, len).setTint(lane.color);
@@ -194,7 +195,7 @@ export default class StageFX {
 
   /** A falling note: colour, shine, letter. → a container that GameScene moves. */
   note(x, y, laneIdx, colour, key, fever) {
-    const s = this.scene, shape = NOTE_SHAPES[laneIdx % NOTE_SHAPES.length], k = (fever ? 48 : 40) / NOTE_RADIUS;
+    const s = this.scene, shape = this.notes[laneIdx % this.notes.length], k = (fever ? 48 : 40) / NOTE_RADIUS;
     const part = (key) => s.add.image(0, 0, key).setScale(k);
     const halo = s.add.image(0, 0, 'sr-glow').setScale(k * 0.66).setTint(colour).setAlpha(0.7).setBlendMode(Phaser.BlendModes.ADD);
     return s.add.container(x, y, [halo, part('sr-note-' + shape).setTint(colour), part('sr-gloss-' + shape), s.add.image(0, 1, keyTexture(s, key)).setScale(k * 0.95)]).setDepth(10);

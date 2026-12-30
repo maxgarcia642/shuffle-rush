@@ -62,7 +62,7 @@ export default class GameScene extends Phaser.Scene {
     this.race = race ? new RaceRun(this, race, BUILT_IN_SONGS) : null;
     // v2.6: a stage of the tour comes along the same way. Without one everything below plays the endless run.
     const stage = race ? 0 : data?.stage || 0; if (data?.stage) data.stage = null;
-    this.tour = STAGES[stage - 1] ? new TourRun(stage) : null; this._stageEnded = false;
+    this.tour = STAGES[stage - 1] ? new TourRun(stage) : null; this._stageEnded = false; this._stageKept = null;
   }
 
   preload() {
@@ -153,6 +153,7 @@ export default class GameScene extends Phaser.Scene {
     // chart (no random markers meanwhile) · false = none, random markers · object = playing one.
     this.chartMode = this.race || this.tour ? 'off' : this.registry.get('chartMode') || 'off';     // no charts in a live race: both get the same notes
     this.chartRun = null;
+    this._chartToken = this._ghostToken = null;      // the chart or the ghost that the run before had asked for may still come: it is not for this one
     this.chartRecorder = null;
     this.chartIndex = [];
     this.runBoard = 'endless';
@@ -2290,18 +2291,23 @@ celebrateHighScore() {
   _defeatLine() { return this.tour ? this.tour.title(this.enemiesDefeated) : `ENEMIES DEFEATED: ${this.enemiesDefeated}`; }
   /** The boss is beaten: no more notes, the lights go up, the music goes out, and then the stars. */
   _stageClear() {
-    this.isDying = true; this._clearMarkers(); this._cornerButtons.forEach(b => b.setVisible(false)); this.setLowHealthState(false);
+    this.isDying = true; this._stageKept = this._keepStage(true); this._clearMarkers(); this._cornerButtons.forEach(b => b.setVisible(false)); this.setLowHealthState(false);
     this.showFeedback('STAGE CLEAR!', 0x7dffa6, true); this.sound.play('healing', { volume: 0.5 * this._sfx() });
     const { width, height } = this.scale; for (let i = 0; i < 6; i++) this.time.delayedCall(i * 200, () => this.juice?.burst(width * (0.12 + 0.152 * i), height * (i % 2 ? 0.26 : 0.4), this.neonColors[i % this.neonColors.length], 20, { reach: 280, ms: 1100, size: 0.4 }));
     if (this.currentTrack) this.tweens.add({ targets: this.currentTrack, volume: 0, duration: 1600 });
     this.time.delayedCall(1800, () => this._stageOver(true));
   }
+  /** What a go at a stage leaves behind. A win is kept the moment the boss falls: who closes the page before the stars are shown has won all the same. */
+  _keepStage(won) {
+    if (won) store.set('shuffleRushTotalEnemies', store.int('shuffleRushTotalEnemies') + this.enemiesDefeated);
+    const result = this.tour.result({ won, score: this.score, noFail: this.noFail }); return { result, kept: Tour.save(this.tour.n, result) };
+  }
   /** The stars, and where to go from here. */
   _stageOver(won) {
     if (this._stageEnded) return; this._stageEnded = true; this.rhythmSystem.stop(); if (this.currentTrack?.isPlaying) this.currentTrack.stop(); this._cornerButtons.forEach(b => b.setVisible(false));
-    if (won) store.set('shuffleRushTotalEnemies', store.int('shuffleRushTotalEnemies') + this.enemiesDefeated); else this.sound.play('game-over', { volume: 0.5 * this._sfx() });
-    const { n } = this.tour, result = this.tour.result({ won, score: this.score, noFail: this.noFail }), out = (act) => () => { this.cameras.main.fadeOut(250, 0, 0, 0); this.time.delayedCall(260, act); };
-    showStageEnd(this, this.tour, result, Tour.save(n, result), { again: out(() => this.scene.restart({ stage: n })), next: n < STAGES.length ? out(() => this.scene.restart({ stage: n + 1 })) : null, map: out(() => this.scene.start('TourScene')) });
+    if (!won) this.sound.play('game-over', { volume: 0.5 * this._sfx() });
+    const { n } = this.tour, { result, kept } = this._stageKept || this._keepStage(won), out = (act) => () => { this.cameras.main.fadeOut(250, 0, 0, 0); this.time.delayedCall(260, act); };
+    showStageEnd(this, this.tour, result, kept, { again: out(() => this.scene.restart({ stage: n })), next: n < STAGES.length ? out(() => this.scene.restart({ stage: n + 1 })) : null, map: out(() => this.scene.start('TourScene')) });
   }
 
   increaseTempo() {
@@ -2358,7 +2364,7 @@ celebrateHighScore() {
   }
 
   _recordJudgment(marker, judgment) {
-    this.tour?.count(judgment);
+    this.tour?.count(judgment, this.combo);
     if (!this.replay || !marker) return;
     let lane = this.laneConfig ? this.laneConfig.findIndex(l => l.x === marker.laneX) : 0;
     if (lane < 0) lane = 0;

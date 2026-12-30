@@ -12,6 +12,7 @@ import Leaderboard from './LeaderboardService.js';
 import { SUPABASE_CONFIG } from './LeaderboardConfig.js';
 import { adoptOldBoards, chartKvKey, storeChart, validateChart, CHART_INDEX_KEY } from './Charts.js';
 import { prefersReducedMotion } from './SafetyFX.js';
+import { turnHint } from './TouchPads.js';
 
 /**
  * SHUFFLE RUSH v2 boot.
@@ -181,6 +182,7 @@ class Game extends Phaser.Game {
   }
 }
 const game = new Game(config);
+turnHint(game);
 
 // ── Write-through persistence: registry → IndexedDB (+ small localStorage cache)
 /** What IndexedDB holds: 'audio:<key>' or 'image:<key>' → the data URL stored there. */

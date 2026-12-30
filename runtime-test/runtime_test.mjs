@@ -590,8 +590,9 @@ if (want('F')) {
   await boot(mob, true);
   await mob.waitForTimeout(800);
   await shot(mob, '09-mobile-menu');
+  const turn = () => mob.evaluate(() => { const l = document.querySelector('[data-sr-turn]'), c = window.__game.canvas.getBoundingClientRect(), b = l && l.getBoundingClientRect(); return !l ? 'missing' : getComputedStyle(l).display === 'none' ? 'hidden' : b.top >= c.bottom && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth ? 'below' : 'astray'; }), turned = [await turn()];
   await mob.touchscreen.tap(195, 500);
-  await startScene(mob, 'GameScene'); await mob.waitForTimeout(2500);
+  await startScene(mob, 'GameScene'); await mob.waitForTimeout(2500); turned.push(await turn());
   const mi = await mob.evaluate(async () => { const s = window.__game.scene.getScene('GameScene'); const tw = performance.now(); while (!s.beatMarkers.length && performance.now() - tw < 3000) await new Promise(r => setTimeout(r, 30)); const m = s.beatMarkers[0]; return { isMobile: s.isMobile, ratio: m ? +(m.travelTime / s.rhythmSystem.beatInterval / (s.powerups.travelScale())).toFixed(2) : null, markers: s.beatMarkers.length }; });
   await shot(mob, '10-mobile-gameplay');
   // a TOUCH tap in the target zone (bottom 15%) must be judged as WILDCARD input and not throw
@@ -616,6 +617,8 @@ if (want('F')) {
   await mob.evaluate(() => { window.__game.scene.getScene('GameScene').togglePause(); }); const hidden = await mob.evaluate(() => getComputedStyle(document.querySelector('[data-sr-pads]')).display === 'none');
   await startScene(mob, 'MenuScene'); const leftOver = await mob.evaluate(() => document.querySelectorAll('[data-sr-pads]').length);
   T('F6', 'upright phone: three big pads under the stage; a tap on one hits the note in its lane; hidden while paused, gone after the run', pads && pads.shown && pads.below && pads.tall >= 110 && pads.n === 3 && onPad && onPad.after > onPad.before && hidden && leftOver === 0, JSON.stringify({ pads, onPad, hidden, leftOver }));
+  await mob.waitForTimeout(300); turned.push(await turn()); await mob.setViewportSize({ width: 844, height: 390 }); await mob.waitForTimeout(700); turned.push(await turn());
+  T('F6b', 'upright phone: below every page stands how to get a larger picture; not during a run, where the pads are, and not once the phone is turned', turned.join() === 'below,hidden,below,hidden', turned.join());
   await mob.ctx.close();
 }
 
@@ -1578,13 +1581,13 @@ if (want('T')) {
   await installBot(page); const played = await page.evaluate(async () => {
     const s = window.__game.scene.getScene('GameScene'), t0 = performance.now(), names = new Set(), seen = { crown: false, up: false, big: 1 }, judged = [];
     const eye = setInterval(() => { names.add(s.enemy?.nameText?.active ? s.enemy.nameText.text : ''); if (s.enemy?.crown) { seen.crown = true; seen.big = s.enemy.big; } if (s.tour.up && s.enemy?.raging) seen.up = true; }, 40);
-    while (!s.isDying && performance.now() - t0 < 150000) judged.push(...await window.__rtBot.hit(1)); clearInterval(eye); return { ...seen, names: [...names].filter(Boolean), hits: judged.filter(Boolean).length, defeated: s.enemiesDefeated, won: s.tour.won(s.enemiesDefeated), s: Math.round((performance.now() - t0) / 1000) };
+    while (!s.isDying && performance.now() - t0 < 150000) judged.push(...await window.__rtBot.hit(1)); clearInterval(eye); const atOnce = s._stageEnded ? 'too late to tell' : JSON.parse(localStorage.getItem('shuffleRushTour') || 'null')?.stages[0].stars ?? 0; return { ...seen, atOnce, names: [...names].filter(Boolean), hits: judged.filter(Boolean).length, defeated: s.enemiesDefeated, won: s.tour.won(s.enemiesDefeated), s: Math.round((performance.now() - t0) / 1000) };
   });
   T('T3', 'a whole stage, note by note: three rivals, the last one a boss with a crown who turns it up', played.won && played.defeated === 3 && played.crown && played.big > 1 && played.up && played.names.join() === 'COAT CHECK,PLUS ONE,DJ WARM-UP', JSON.stringify(played));
 
   await reads(page, /^NEXT STAGE$/, 'GameScene', 6000); await page.waitForTimeout(1900); await shot(page, '36-stage-clear'); const end = await words(page), saved = await kept(), after = await page.evaluate(() => Object.fromEntries(Object.entries(localStorage))), sent = await page.evaluate(() => window.__sent);
   const changed = Object.keys({ ...before, ...after }).filter(k => before[k] !== after[k]).sort();
-  T('T4', 'the end: stars and score are kept, the next stage is open, and neither the high score nor any board hears of it', end.includes('STAGE CLEAR!') && end.some(w => /STAGE 2 IS OPEN/.test(w)) && saved.stages[0].stars >= 1 && saved.stages[0].score > 0 && sent === 0 && !changed.some(k => /HighScore|board|scores|replay|ghost/i.test(k)) && !(await outside('GameScene')).length, JSON.stringify({ first: saved.stages[0], sent, changed }));
+  T('T4', 'the end: stars and score are kept, and already when the boss falls; the next stage is open, and neither the high score nor any board hears of it', played.atOnce === saved.stages[0].stars && end.includes('STAGE CLEAR!') && end.some(w => /STAGE 2 IS OPEN/.test(w)) && saved.stages[0].stars >= 1 && saved.stages[0].score > 0 && sent === 0 && !changed.some(k => /HighScore|board|scores|replay|ghost/i.test(k)) && !(await outside('GameScene')).length, JSON.stringify({ first: saved.stages[0], atOnce: played.atOnce, sent, changed }));
 
   await press('Enter'); await until(async () => (await look()).stage === 2, 8000); await page.waitForTimeout(900); const two = await look();
   await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); s.player._hpTo(1); }); const failed = await reads(page, /^STAGE FAILED$/, 'GameScene', 30000); await page.waitForTimeout(1500); await shot(page, '37-stage-failed'); const wayOut = await words(page); await press('Escape'); await waitFor(page, () => window.__game.scene.isActive('TourScene'), 6000); await page.waitForTimeout(400); const home = await page.evaluate(async () => (await import('/ThemeManager.js')).default.currentId);
@@ -1605,7 +1608,18 @@ if (want('T')) {
   await startStage(2); await page.waitForTimeout(600); await press('Equal'); const held = await waitFor(page, () => window.__game.scene.getScene('GameScene').isPaused, 4000), pauseWords = await words(page); await clickWorld(page, 512, 768 * 0.70);
   const onMap = await waitFor(page, () => window.__game.scene.isActive('TourScene'), 6000), own = await page.evaluate(async () => (await import('/ThemeManager.js')).default.currentId); await startStage(1);
   const falls = await until(() => page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return !s.isPaused && s.beatMarkers.length > 0; }), 12000);
-  T('T10', 'the pause menu of a stage leads back to the map in the player\'s own colours, and the next stage starts unpaused', !!held && pauseWords.includes('TOUR MAP') && !pauseWords.includes('MAIN MENU') && !!onMap && own === at.theme && !!falls && page.log.errors.length === e0, JSON.stringify({ held: !!held, onMap: !!onMap, own, falls: !!falls })); await page.ctx.close();
+  T('T10', 'the pause menu of a stage leads back to the map in the player\'s own colours, and the next stage starts unpaused', !!held && pauseWords.includes('TOUR MAP') && !pauseWords.includes('MAIN MENU') && !!onMap && own === at.theme && !!falls && page.log.errors.length === e0, JSON.stringify({ held: !!held, onMap: !!onMap, own, falls: !!falls }));
+
+  // the endless run before it has asked for its ghost and for the chart of its song, and both answers come while a stage is on
+  const late = await page.evaluate(async () => {
+    const g = window.__game, board = (await import('/LeaderboardService.js')).default, media = (await import('/MediaLibrary.js')).default, { getKV } = media, asked = {}, wait = (ms) => new Promise(r => setTimeout(r, ms));
+    const run = async (data) => { g.scene.getScenes(true).forEach(s => g.scene.stop(s.scene.key)); g.scene.start('GameScene', data); await wait(1500); return g.scene.getScene('GameScene'); };
+    board.ghost = () => new Promise(r => { asked.ghost = r; }); media.getKV = function (key, ...rest) { return key === 'chart:late' ? new Promise(r => { asked.chart = r; }) : getKV.call(this, key, ...rest); };
+    const free = await run(); free.chartMode = 'play'; free.chartRun = null; free._onTrackStarted({ key: 'late', title: 'LATE', artist: '' }); const both = !!asked.ghost && !!asked.chart;
+    const s = await run({ stage: 1 }); asked.ghost?.({ advance: () => 500, lead: () => -500, name: 'LATE' }); asked.chart?.(null); await wait(300);
+    delete board.ghost; media.getKV = getKV; return { both, stage: s.tour?.n, board: s.runBoard, chart: s.chartRun, ghost: !!(s.ghost || s.ghostText) };
+  });
+  T('T11', 'a ghost and a chart that the endless run before it had asked for come too late for a stage', late.both && late.stage === 1 && late.board === 'tour:1' && late.chart === null && !late.ghost, JSON.stringify(late)); await page.ctx.close();
 }
 
 await browser.close(); await browserGL.close(); server.close();

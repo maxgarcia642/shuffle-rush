@@ -69,7 +69,7 @@ const ramp = (p, from, to) => Math.max(0, Math.min(1, (p - from) / (to - from)))
 
 /** One go at a stage: what it asks of the game, and what the player has done so far. */
 export class TourRun {
-  constructor(n) { this.n = n; this.stage = STAGES[n - 1]; this.hits = this.perfects = this.misses = this.combo = this.bestCombo = 0; this.up = false; }
+  constructor(n) { this.n = n; this.stage = STAGES[n - 1]; this.hits = this.perfects = this.misses = this.bestCombo = 0; this.up = false; }
   has(twist) { return this.stage.twists.includes(twist); }
   get size() { return this.stage.crew.length; }
   /** The rival with that number, from 0. */
@@ -94,10 +94,10 @@ export class TourRun {
     if (this.has('smoke')) return Math.max(1 - ramp(p, 0.3, 0.4), ramp(p, 0.62, 0.72));
     return 1;
   }
-  /** Every note that was judged: PERFECT!, GOOD!, HIT! or MISS. */
-  count(judgment) {
-    if (judgment === 'MISS') { this.misses++; this.combo = 0; return; }
-    this.hits++; if (judgment === 'PERFECT!') this.perfects++; this.bestCombo = Math.max(this.bestCombo, ++this.combo);
+  /** Every note that was judged: PERFECT!, GOOD!, HIT! or MISS. combo: the game's own count after it, which a COMBO KEEPER saves from a miss. */
+  count(judgment, combo) {
+    this.bestCombo = Math.max(this.bestCombo, combo); if (judgment === 'MISS') { this.misses++; return; }
+    this.hits++; if (judgment === 'PERFECT!') this.perfects++;
   }
   /** noFail: nobody can lose, so there is one star and not more. */
   result({ won, score = 0, noFail = false }) {

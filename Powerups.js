@@ -30,7 +30,7 @@ export default class PowerupManager {
     this.fx = { windowScaleUntil: 0, scoreMultUntil: 0, slowUntil: 0, shield: false, comboKeeper: false };
     this.nowFn = opts.nowFn || (() => Date.now());      // ms: the run's own clock
     this.roll = opts.roll || (() => Math.random());     // (nth) => 0..1; in a live race both players get the same throws
-    this.stars = new Set();                             // on the stage: { c, until }
+    this.stars = new Set();                             // on the stage: { c, id, calm, until }
     this.onApply = opts.onApply || null;                // (id, def) => void  (feedback hook)
   }
 
@@ -64,7 +64,7 @@ export default class PowerupManager {
     for (const star of this.stars) {
       const left = star.until - this.nowFn();
       if (left <= 0) { this.stars.delete(star); star.c.destroy(); }
-      else if (left < 1500) star.c.setAlpha(0.65 + 0.35 * Math.cos(left / 600 * 2 * Math.PI));      // about to go: it blinks, less than twice a second
+      else if (left < 1500) star.c.setAlpha(star.calm ? 0.5 : 0.65 + 0.35 * Math.cos(left / 600 * 2 * Math.PI));      // about to go: it blinks, less than twice a second; with REDUCED MOTION it turns pale
     }
   }
   /** v2.6: the hands are on the keys, so ENTER catches the star that has waited longest. → what it was, or null */
@@ -89,10 +89,14 @@ export default class PowerupManager {
     const c = this.scene.add.container(x, y).setDepth(940);
     dressStar(this.scene, c, id, def);
     c.setSize(132, 144).setInteractive({ useHandCursor: true });
-    // it floats to the side, out of the way of the next rival
-    this.scene.tweens.add({ targets: c, x: x + 162, duration: 450, ease: 'Back.easeOut' });
-    this.scene.tweens.add({ targets: c, y: y - 14, yoyo: true, repeat: -1, duration: 600, ease: 'Sine.easeInOut' });
-    const star = { c, id, until: this.nowFn() + STAR_MS };
+    // it floats to the side, out of the way of the next rival; with REDUCED MOTION it stands there from the start
+    const calm = this.scene.registry?.get('reducedMotion') === true;
+    if (calm) c.setX(x + 162);
+    else {
+      this.scene.tweens.add({ targets: c, x: x + 162, duration: 450, ease: 'Back.easeOut' });
+      this.scene.tweens.add({ targets: c, y: y - 14, yoyo: true, repeat: -1, duration: 600, ease: 'Sine.easeInOut' });
+    }
+    const star = { c, id, calm, until: this.nowFn() + STAR_MS };
     this.stars.add(star);
     c.once('pointerdown', () => this._take(star));
     return id;

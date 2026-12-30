@@ -4,7 +4,7 @@
  */
 import { bakeNotes, ensureStageArt } from './StageArt.js';
 
-/** Each one has a shape and a sign of its own, so that it is known without its colour. */
+/** Each one has a shape of its own, and all but the shield a sign on it, so that it is known without its colour. */
 export const LOOKS = {
   time_dilator: ['circle', '↔'],
   groove_shield: ['shield', ''],

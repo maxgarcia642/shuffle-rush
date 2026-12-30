@@ -37,11 +37,11 @@ console.log('── the nine stages ──');
 
 console.log('── stars ──');
 {
-  const run = (hits, perfects, misses, over = {}) => { const r = new TourRun(1); for (let i = 0; i < misses; i++) r.count('MISS'); for (let i = 0; i < hits; i++) r.count(i < perfects ? 'PERFECT!' : i % 2 ? 'GOOD!' : 'HIT!'); return r.result({ won: true, score: 1, ...over }); };
+  const run = (hits, perfects, misses, over = {}) => { const r = new TourRun(1); for (let i = 0; i < misses; i++) r.count('MISS', 0); for (let i = 0; i < hits; i++) r.count(i < perfects ? 'PERFECT!' : i % 2 ? 'GOOD!' : 'HIT!', i + 1); return r.result({ won: true, score: 1, ...over }); };
   t(`one star for clearing it, the second from ${CLEAN * 100} % of the notes, the third from ${EXACT * 100} % of the hits PERFECT`, run(84, 84, 16).stars === 1 && run(85, 50, 15).stars === 2 && run(85, 51, 15).stars === 3 && run(100, 59, 0).stars === 2 && run(100, 60, 0).stars === 3);
   t('a lost stage has none, NO-FAIL never more than one', run(100, 100, 0, { won: false }).stars === 0 && run(100, 100, 0, { noFail: true }).stars === 1);
   t('no note at all is no division by zero', JSON.stringify(new TourRun(1).result({ won: false })) === JSON.stringify({ won: false, score: 0, clean: 0, exact: 0, bestCombo: 0, noFail: false, stars: 0 }));
-  const r = new TourRun(1); for (const w of ['HIT!', 'GOOD!', 'PERFECT!', 'MISS', 'HIT!', 'HIT!']) r.count(w); t('the best combo ends at a miss', r.bestCombo === 3 && r.combo === 2 && r.hits === 5 && r.misses === 1);
+  const r = new TourRun(1); for (const [word, combo] of [['HIT!', 1], ['GOOD!', 2], ['PERFECT!', 3], ['MISS', 0], ['HIT!', 1], ['HIT!', 2]]) r.count(word, combo); t('the best combo is the longest one the game has counted', r.bestCombo === 3 && r.hits === 5 && r.perfects === 1 && r.misses === 1);
 }
 
 t('no rival has the name of a power-up', STAGES.every(s => s.crew.every(([name]) => !src('Powerups.js').includes(`label: '${name}'`))));
@@ -80,8 +80,8 @@ console.log('── how hard it is ──');
   const play = (n, skill, roll) => {
     const r = new TourRun(n), at = { hp: r.startHealth, i: 0, hits: 0, misses: 0 }; let foe = { health: r.health(0), maxHealth: r.health(0) };
     while (at.hp > 0) {
-      if (roll() < skill) { at.hits++; if (at.hits % 40 === 0) at.hp = Math.min(FULL, at.hp + 10); const x = roll(), word = x < skill * 0.7 ? 'PERFECT!' : x < 0.9 ? 'GOOD!' : 'HIT!'; r.count(word); foe.health -= { 'PERFECT!': 30, 'GOOD!': 25, 'HIT!': 20 }[word]; r.turnsUp(at.i, foe); if (foe.health <= 0) { if (r.won(++at.i)) return true; foe = { health: r.health(at.i), maxHealth: r.health(at.i) }; } }
-      else { r.count('MISS'); at.misses++; at.hp -= r.stage.miss + (at.misses % 10 ? 0 : 5); foe.health = Math.min(foe.maxHealth, foe.health + r.feed); }
+      if (roll() < skill) { at.hits++; if (at.hits % 40 === 0) at.hp = Math.min(FULL, at.hp + 10); const x = roll(), word = x < skill * 0.7 ? 'PERFECT!' : x < 0.9 ? 'GOOD!' : 'HIT!'; r.count(word, 0); foe.health -= { 'PERFECT!': 30, 'GOOD!': 25, 'HIT!': 20 }[word]; r.turnsUp(at.i, foe); if (foe.health <= 0) { if (r.won(++at.i)) return true; foe = { health: r.health(at.i), maxHealth: r.health(at.i) }; } }
+      else { r.count('MISS', 0); at.misses++; at.hp -= r.stage.miss + (at.misses % 10 ? 0 : 5); foe.health = Math.min(foe.maxHealth, foe.health + r.feed); }
     }
     return false;
   };
@@ -125,17 +125,22 @@ await quiet(async () => {
   const mark = () => ({ sprite: any, targetTime: 0, travelTime: 1, lane: 0, laneX: 0, laneColor: 0, requiredKey: 'A' });
   const m = scene({ tour: new TourRun(4) }); m.handleMiss(mark()); const n = scene(); n.handleMiss(mark());
   tell('a miss costs what the stage says and heals the rival where the card says so; in the endless run it costs 1 and heals nobody', m.hurt[0] === STAGES[3].miss && m.enemy.health === 112 && m.tour.misses === 1 && n.hurt[0] === 1 && n.enemy.health === 100, JSON.stringify([m.hurt, m.enemy.health, m.tour.misses, n.hurt, n.enemy.health]));
+  const saver = scene({ tour: new TourRun(1), powerups: { consumeShield: () => false, consumeComboKeeper: () => true } }), hit = (at, word) => { at.combo++; at._recordJudgment(mark(), word); }; for (let i = 0; i < 3; i++) hit(saver, 'HIT!'); saver.handleMiss(mark()); hit(saver, 'HIT!');
+  tell('a combo that COMBO KEEPER saves goes on for the stage too, and the miss counts all the same', saver.combo === 4 && saver.tour.bestCombo === 4 && saver.tour.hits === 4 && saver.tour.misses === 1, JSON.stringify([saver.combo, saver.tour]));
+  const stars = (perfects, others, misses) => { const at = scene({ tour: new TourRun(1) }); for (let i = 0; i < perfects; i++) hit(at, 'PERFECT!'); for (let i = 0; i < others; i++) hit(at, 'GOOD!'); for (let i = 0; i < misses; i++) at.handleMiss(mark()); return at.tour.result({ won: true }).stars; };
+  tell('the stars come from what the game itself has judged', stars(84, 0, 16) === 1 && stars(50, 35, 15) === 2 && stars(51, 34, 15) === 3, [stars(84, 0, 16), stars(50, 35, 15), stars(51, 34, 15)].join());
 
   clean(); const over = scene({ tour: new TourRun(2), score: 5000, enemiesDefeated: 1 }); over._saveHighScore(); over.gameOver(); const lost = { high: disk.shuffleRushHighScore, tour: disk.shuffleRushTour, total: disk.shuffleRushTotalEnemies, ended: over._stageEnded };
   tell('a lost stage ends on its own panel: no high score, no stars, and the rivals that were beaten count', lost.high === undefined && lost.tour === undefined && lost.total === '1' && lost.ended === true, JSON.stringify(lost));
-  clean(); const won = scene({ tour: new TourRun(1), score: 7000, enemiesDefeated: 3 }); won.tour.hits = 40; won.tour.perfects = 30; won._stageOver(true); won._stageOver(true); const kept = JSON.parse(disk.shuffleRushTour).stages[0];
+  clean(); const won = scene({ tour: new TourRun(1), score: 7000, enemiesDefeated: 3 }); won.tour.hits = 40; won.tour.perfects = 30; won._stageClear(); const atOnce = disk.shuffleRushTour, early2 = !won._stageEnded; won.timers.find(x => x.ms === 1800).fn(); won._stageOver(true); const kept = JSON.parse(disk.shuffleRushTour).stages[0];
+  tell('a stage is won the moment its boss falls, not only when the stars are shown', early2 && won._stageEnded && !!atOnce && atOnce === disk.shuffleRushTour, atOnce);
   tell('a cleared one keeps its stars and its score, once, and touches no high score', kept.stars === 3 && kept.score === 7000 && disk.shuffleRushTotalEnemies === '3' && disk.shuffleRushHighScore === undefined, JSON.stringify(disk));
   const looks = scene({ tour: new TourRun(3), registry: { get: () => 'metro' } }), off = scene({ tour: new TourRun(3), registry: { get: () => 'off' } }), own = scene({ registry: { get: () => 'metro' } }); tell('a stage brings its backdrop, except to who has turned backdrops off', looks._backdropStyle() === 'grid' && off._backdropStyle() === 'off' && own._backdropStyle() === 'metro');
 });
 console.log('── power-ups ──');
 await quiet(async () => {
   const tell = (...a) => { console.log = say; t(...a); console.log = () => {}; }; const { default: PowerupManager, POWERUP_DEFS } = await import('../Powerups.js'), { LOOKS } = await import('../PowerupView.js');
-  tell('every power-up has a shape and a sign of its own', Object.keys(LOOKS).join() === Object.keys(POWERUP_DEFS).join() && new Set(Object.values(LOOKS).map(l => l.join())).size === 6 && new Set(Object.values(LOOKS).map(l => l[0])).size === 6);
+  tell('every power-up has a shape of its own, and all but the shield a sign on it', Object.keys(LOOKS).join() === Object.keys(POWERUP_DEFS).join() && new Set(Object.values(LOOKS).map(l => l[1])).size === 6 && new Set(Object.values(LOOKS).map(l => l[0])).size === 6 && Object.entries(LOOKS).every(([id, l]) => !l[1] === (id === 'groove_shield')));
   let now = 0, th = 0; const got = [], gone = [], c = (n) => new Proxy({}, { get: (_, k) => (k === 'destroy' ? () => gone.push(n) : (...a) => c(n)), set: () => true }); let made = 0;
   const p = new PowerupManager({ isMobile: false, textures: any, tweens: any, scale: { width: 1024 }, player: { heal() {} }, add: new Proxy({}, { get: (_, k) => (k === 'container' ? () => c(++made) : () => any) }) }, { nowFn: () => now, roll: (n) => (n ? [0.2, 0.4][th++ % 2] : 0), onApply: (id) => got.push(id) });
   tell('ENTER without a star does nothing', p.catchOldest() === null && !got.length);
@@ -143,6 +148,14 @@ await quiet(async () => {
   tell('ENTER catches the star that has waited longest, then the next, each one once', first === 'groove_shield' && second === 'double_down' && got.join() === 'groove_shield,double_down' && gone.join() === '1,2' && p.stars.size === 0 && p.catchOldest() === null, JSON.stringify({ first, second, got, gone }));
   const at = (ms) => { now = ms; return p.active().map(a => a.id + ' ' + a.left.toFixed(2)).join(); };
   tell('what is at work is told with the time it has left; a shield stays until it is used', at(1000) === 'double_down 1.00,groove_shield 1.00' && at(10000) === 'double_down 0.25,groove_shield 1.00' && at(13000) === 'groove_shield 1.00' && p.consumeShield() && at(13001) === '', at(10000));
+  const star = (calm) => {
+    const alphas = new Set(); let moves = 0, at = null, clock = 0; const c = new Proxy({}, { get: (_, k) => (k === 'setX' ? (x) => { at = x; return c; } : k === 'setAlpha' ? (a) => { alphas.add(a.toFixed(2)); return c; } : () => c) });
+    const q = new PowerupManager({ isMobile: false, textures: any, registry: { get: (k) => k === 'reducedMotion' && calm }, tweens: { add() { moves++; } }, add: new Proxy({}, { get: (_, k) => (k === 'container' ? () => c : () => any) }) }, { nowFn: () => clock, roll: (n) => (n ? 0.2 : 0) });
+    q.onEnemyDefeated(768, 400); for (clock = 4600; clock < 6000; clock += 50) q.update(); return { moves, at, alphas: alphas.size };
+  }, still = star(true), usual = star(false);
+  tell('REDUCED MOTION: a star stands still beside the rival and turns pale before it goes; otherwise it floats there and blinks', still.moves === 0 && still.at === 930 && still.alphas === 1 && usual.moves === 2 && usual.at === null && usual.alphas > 5, JSON.stringify([still, usual]));
+  const { default: Enemy } = await import('../Enemy.js'), crown = (calm) => { const did = []; let y = null; Enemy.prototype.die.call({ calm, baseY: 400, _leave() {}, crown: { setY(v) { y = v; return this; }, setAlpha() { return this; } }, scene: { sound: { play() {} }, tweens: { add: (o) => did.push(['x', 'y', 'angle', 'alpha'].filter(k => k in o).join('+')) } } }); return did.join() + ' ' + y; };
+  tell('…and the crown of a beaten boss does not tumble, it fades in where it would have come to rest', crown(true) === 'alpha 472' && crown(false) === 'y+angle null', crown(true) + ' / ' + crown(false));
   let stars = 1; const k = scene({ powerups: { catchOldest: () => (stars > 0 ? (stars--, 'second_wind') : null) } }), press = (code) => k._catchStar({ code });
   tell('ENTER takes a star and is then no key for a note; without a star, in a pause and for every other key nothing changes', press('KeyA') === false && stars === 1 && press('Enter') === true && press('Enter') === false && (stars = 1, k.isPaused = true, press('NumpadEnter')) === false && stars === 1 && /if \(this\._catchStar\(event\)\) return;\n\s*this\.onHitInput\(event\);/.test(src('GameScene.js')));
 });

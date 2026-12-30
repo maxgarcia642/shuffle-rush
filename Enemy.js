@@ -28,6 +28,8 @@ export default class Enemy extends Dancer {
   die() {
     this.scene.sound.play('enemy-death', { volume: 0.6 * (this.scene._sfx ? this.scene._sfx() : 1) });
     this._leave();
-    if (this.crown) this.scene.tweens.add({ targets: this.crown, y: this.baseY + 72, angle: this.calm ? 0 : 340, duration: 900, ease: 'Bounce.easeOut' });      // the crown stays behind
+    if (!this.crown) return;                                                                  // the crown stays behind
+    if (this.calm) { this.crown.setY(this.baseY + 72).setAlpha(0); this.scene.tweens.add({ targets: this.crown, alpha: 1, duration: 500 }); }
+    else this.scene.tweens.add({ targets: this.crown, y: this.baseY + 72, angle: 340, duration: 900, ease: 'Bounce.easeOut' });
   }
 }

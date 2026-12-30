@@ -36,12 +36,12 @@ A stage takes 40 to 80 seconds. The table says how forgiving the health is. It d
 
 ## v2.6.0 — how it was tested
 - **In Node:** nine suites with 497 checks (`node tests/all.mjs`; `tour.test.mjs` is new, with 60), and 29 for the online board's adapter. The endless run is compared with its old numbers there: the same dice, the same health of the rivals, the same price of a miss.
-- **In Chromium:** 133 checks (`runtime-test/`). Group T is new: the map with mouse and keyboard, the whole first stage played note by note up to its boss and its stars, a lost stage, all nine stages, an endless run after a stage.
+- **In Chromium:** 133 checks (`runtime-test/`). Group T is new: the map with mouse and keyboard, the whole first stage played note by note up to its boss and its stars, a lost stage, all nine stages, an endless run after a stage. Group W runs only when it is asked for (`ONLY=W`): a script plays the whole tour, from the map to the last boss, which takes about ten minutes.
 - **Deliberate mistakes:** twenty-five put into a copy one at a time, among them a stage that writes the high score, notes that fall over the card, and an ENTER that also hits a note. All were noticed.
 - **Work per frame** (median, on one fast computer): the endless run 1.8 ms (v2.5.1: 1.9), stage 9 about 2, the menu 1.1 (1.1), the map 0.6, the settings page 1.6 (11).
 
 ## v2.6.0 — honest limits
-- **Nobody has played the tour from beginning to end.** One stage was played by a script, the others were started and looked at. Whether the late notes of stage 8 are fun is for players to say.
+- **No person has played the tour from beginning to end.** A script has: nine stages in a row in about nine minutes of playing, with one note in twelve let go and three stars everywhere. It hits like a machine, so whether the smoke and the late notes are fun is for players to say.
 - **Not tried:** a real phone, Safari, Firefox. The words on the map are small on an upright phone.
 - **The songs and pictures are not in this repository,** so all of this ran with stand-ins for them.
 - **Stars live in this browser only.** Who edits the storage can give themselves stars; that opens notes to look at and touches no leaderboard.

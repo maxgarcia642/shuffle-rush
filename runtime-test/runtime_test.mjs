@@ -46,7 +46,7 @@ const url = (canvas) => base + 'index.html' + (canvas ? '?forceCanvas=1' : '');
 const results = [];
 const S = (id, name, reason) => { results.push({ id, name, ok: null, evidence: String(reason).slice(0, 240) }); console.log(`SKIP  ${id} ${name} — ${reason}`); };
 // ONLY=G,H,G10 node runtime_test.mjs app → run just those groups (B is part of A, G11 of G10). Full evidence goes to results.json.
-const GROUPS = ['A', 'C', 'D', 'E', 'F', 'G', 'G10', 'H', 'L', 'U', 'N', 'T'];
+const GROUPS = ['A', 'C', 'D', 'E', 'F', 'G', 'G10', 'H', 'L', 'U', 'N', 'T', 'W'];      // W takes about ten minutes and runs only when it is asked for
 const ONLY = process.env.ONLY ? new Set(process.env.ONLY.toUpperCase().split(',').map(x => x.trim()).filter(Boolean).map(x => ({ B: 'A', G11: 'G10' })[x] || x)) : null;
 if (ONLY && (!ONLY.size || [...ONLY].some(g => !GROUPS.includes(g)))) { console.error(`ONLY=${process.env.ONLY}: the groups are ${GROUPS.join(', ')}`); process.exit(2); }   // it used to run nothing and pass
 const want = (g) => !ONLY || ONLY.has(g);
@@ -1620,6 +1620,30 @@ if (want('T')) {
     delete board.ghost; media.getKV = getKV; return { both, stage: s.tour?.n, board: s.runBoard, chart: s.chartRun, ghost: !!(s.ghost || s.ghostText) };
   });
   T('T11', 'a ghost and a chart that the endless run before it had asked for come too late for a stage', late.both && late.stage === 1 && late.board === 'tour:1' && late.chart === null && !late.ghost, JSON.stringify(late)); await page.ctx.close();
+}
+
+// ═══════════════════ W. THE WHOLE TOUR, only when asked for (ONLY=W) ════════════════════
+if (ONLY?.has('W')) {
+  const page = await newPage({ viewport: { width: 1024, height: 768 } }); await boot(page, true); await waitFor(page, () => window.__game.scene.isActive('MenuScene'), 15000); await page.waitForTimeout(700); await installBot(page);
+  await page.keyboard.press('KeyT'); await waitFor(page, () => window.__game.scene.isActive('TourScene'), 5000); await page.waitForTimeout(700); await page.keyboard.press('Enter');
+  const rows = []; let card = [], cleared = 0;
+  for (let n = 1; n <= 9 && cleared === n - 1; n++) {
+    if (!await until(() => page.evaluate((n) => { const g = window.__game, s = g.scene.getScene('GameScene'); return g.scene.isActive('GameScene') && s.tour?.n === n && !s.isDying; }, n), 12000)) { rows.push(n + ': did not start'); break; }
+    const played = await page.evaluate(async () => {
+      const s = window.__game.scene.getScene('GameScene'), t0 = performance.now(), sleep = (ms) => new Promise(r => setTimeout(r, ms)); let notes = 0, stars = 0, low = s.player.health;
+      while (!s.isDying && performance.now() - t0 < 240000) {
+        if (s.powerups.stars.size) { window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', key: 'Enter', bubbles: true })); stars++; await sleep(20); }
+        if (++notes % 12) await window.__rtBot.hit(1); else { const { misses } = s.tour, t1 = performance.now(); while (!s.isDying && s.tour.misses === misses && performance.now() - t1 < 5000) await sleep(10); }      // one in twelve goes by
+        low = Math.min(low, s.player.health);
+      }
+      return { s: Math.round((performance.now() - t0) / 1000), hits: s.tour.hits, misses: s.tour.misses, low, stars, up: s.tour.up };
+    });
+    await reads(page, /^AGAIN$/, 'GameScene', 9000); await page.waitForTimeout(2000); card = await words(page); await shot(page, '40-tour-end-' + n);
+    const kept = await page.evaluate((n) => JSON.parse(localStorage.getItem('shuffleRushTour') || 'null')?.stages[n - 1], n); if (card.includes('STAGE CLEAR!') && kept?.stars >= 1 && played.up) cleared = n;
+    rows.push(`${n}: ${cleared === n ? kept.stars + ' stars' : 'LOST'}, ${played.s} s, ${played.hits} hits, ${played.misses} misses, health down to ${played.low}, ${played.stars} power-ups`); console.log('      ' + rows.at(-1));
+    if (n < 9) await page.keyboard.press('Enter');
+  }
+  T('W1', 'a script plays the tour from the map to the last boss and lets one note in twelve go by: all nine stages can be cleared one after the other, every boss turns it up, and the last card says so', cleared === 9 && card.some(w => /^THE WHOLE TOUR IS CLEARED/.test(w)) && page.log.errors.length === 0, rows.join(' | ') + ' ' + page.log.errors.slice(0, 2).join(' | ')); await page.ctx.close();
 }
 
 await browser.close(); await browserGL.close(); server.close();

@@ -6,6 +6,7 @@
  * one is the same as a tap on the lane's own target. Held sideways there is no room, and no pads.
  *
  * Plain DOM elements, so that they can lie outside the canvas; destroy() takes them away again.
+ * v2.6: on all other pages a line stands there that says how to get a larger picture (turnHint).
  */
 const LEAST = 110;                                       // px of free height that make pads worth showing
 const css = (c) => '#' + (c >>> 0).toString(16).padStart(6, '0').slice(-6);
@@ -15,6 +16,20 @@ const SHAPES = ['border-radius:50%', 'transform:rotate(45deg) scale(0.8);border-
 export function padArea(canvas, view) {
   const top = Math.max(0, Math.round(canvas.bottom)) + 10, height = Math.round(view.height - top - 14);
   return height >= LEAST && view.height > view.width ? { left: 8, top, width: view.width - 16, height: Math.min(height, 300) } : null;
+}
+
+/** Once for the whole game: while no run is on, an upright phone shows below the stage what helps. During a run the pads have that room. */
+export function turnHint(game) {
+  const line = document.createElement('div'); let run = null;
+  line.dataset.srTurn = '1'; line.textContent = 'Turn the phone sideways for a larger picture';
+  line.style.cssText = 'position:fixed;left:16px;right:16px;display:none;z-index:4;text-align:center;color:#c9b8ea;font:600 17px Arial,sans-serif;pointer-events:none';
+  document.body.appendChild(line);
+  const place = () => {
+    const a = !run && game.canvas && window.matchMedia('(pointer: coarse)').matches ? padArea(game.canvas.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }) : null;
+    line.style.display = a ? 'block' : 'none'; if (a) line.style.top = a.top + 22 + 'px';
+  };
+  game.scale.on('resize', place); window.addEventListener('resize', place);
+  game.events.on('poststep', () => { const on = game.scene.isActive('GameScene'); if (on !== run) { run = on; place(); } });
 }
 
 export default class TouchPads {

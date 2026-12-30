@@ -4,6 +4,7 @@ import GameScene from './GameScene.js';
 import CreditsScene from './CreditsScene.js';
 import ImageUploadScene from './ImageUploadScene.js';
 import SettingsScene from './SettingsScene.js';
+import TourScene from './TourScene.js';
 import LZString from 'https://cdn.jsdelivr.net/npm/lz-string@1.5.0/+esm';
 import MediaLibrary, { base64ToBlob } from './MediaLibrary.js';
 import ThemeManager from './ThemeManager.js';
@@ -11,6 +12,7 @@ import Leaderboard from './LeaderboardService.js';
 import { SUPABASE_CONFIG } from './LeaderboardConfig.js';
 import { adoptOldBoards, chartKvKey, storeChart, validateChart, CHART_INDEX_KEY } from './Charts.js';
 import { prefersReducedMotion } from './SafetyFX.js';
+import { turnHint } from './TouchPads.js';
 
 /**
  * SHUFFLE RUSH v2 boot.
@@ -142,7 +144,7 @@ const config = {
     default: 'arcade',
     arcade: { gravity: { y: 0 }, debug: false }
   },
-  scene: [MenuScene, GameScene, CreditsScene, ImageUploadScene, SettingsScene],
+  scene: [MenuScene, GameScene, CreditsScene, ImageUploadScene, SettingsScene, TourScene],
   callbacks: {
     preBoot: (game) => {
       console.log('=== SHUFFLE RUSH v2: Seeding registry ===');
@@ -180,6 +182,7 @@ class Game extends Phaser.Game {
   }
 }
 const game = new Game(config);
+turnHint(game);
 
 // ── Write-through persistence: registry → IndexedDB (+ small localStorage cache)
 /** What IndexedDB holds: 'audio:<key>' or 'image:<key>' → the data URL stored there. */

@@ -1,4 +1,6 @@
 import Phaser from 'phaser';
+import { TourRun, Tour, STAGES } from './Tour.js';
+import { showStageCard, showStageEnd } from './TourView.js';
 import RhythmSystem from './RhythmSystem.js';
 import { ConductorMath, inputAge } from './Conductor.js';
 import Player from './Player.js';
@@ -6,7 +8,8 @@ import Enemy from './Enemy.js';
 import BeatDetector, { FALLBACK_GRID, UNSURE_BELOW } from './BeatDetector.js';
 import ThemeManager from './ThemeManager.js';
 import Juice from './Juice.js';
-import PowerupManager from './Powerups.js';
+import PowerupManager, { POWERUP_DEFS } from './Powerups.js';
+import { PowerupBadges } from './PowerupView.js';
 import MediaLibrary from './MediaLibrary.js';
 import VideoActor from './VideoActor.js';
 import { useStandIns } from './StandIns.js';
@@ -57,6 +60,9 @@ export default class GameScene extends Phaser.Scene {
     // v2.5: a live race comes along with one start. Phaser hands the same data over again on a restart, so it is taken out.
     const race = data?.race; if (race) data.race = null;
     this.race = race ? new RaceRun(this, race, BUILT_IN_SONGS) : null;
+    // v2.6: a stage of the tour comes along the same way. Without one everything below plays the endless run.
+    const stage = race ? 0 : data?.stage || 0; if (data?.stage) data.stage = null;
+    this.tour = STAGES[stage - 1] ? new TourRun(stage) : null; this._stageEnded = false; this._stageKept = null;
   }
 
   preload() {
@@ -145,8 +151,9 @@ export default class GameScene extends Phaser.Scene {
     // v2.3 charts — 'off': random markers (default) · 'play': a saved chart drives the markers ·
     // 'record': tap along to a song to make its chart. chartRun: null = looking for this song's
     // chart (no random markers meanwhile) · false = none, random markers · object = playing one.
-    this.chartMode = this.race ? 'off' : this.registry.get('chartMode') || 'off';     // no charts in a live race: both get the same notes
+    this.chartMode = this.race || this.tour ? 'off' : this.registry.get('chartMode') || 'off';     // no charts in a live race: both get the same notes
     this.chartRun = null;
+    this._chartToken = this._ghostToken = null;      // the chart or the ghost that the run before had asked for may still come: it is not for this one
     this.chartRecorder = null;
     this.chartIndex = [];
     this.runBoard = 'endless';
@@ -154,7 +161,7 @@ export default class GameScene extends Phaser.Scene {
     this.events.once('shutdown', () => this._saveChartRecording());
     this.isPaused = false;
     this.highScoreCelebrated = false; // Track if we've celebrated this session
-    this._bestBefore = store.int('shuffleRushHighScore');   // the score to beat: the best from BEFORE this run
+    this._bestBefore = this.tour ? 0 : store.int('shuffleRushHighScore');   // the score to beat: the best from BEFORE this run
     this.time.addEvent({ delay: 3000, loop: true, callback: () => this._saveHighScore() });
 
     // Ensure all sounds stop when leaving scene (fixes persistent low health alarm bug)
@@ -185,23 +192,25 @@ export default class GameScene extends Phaser.Scene {
     this.rhythmSystem = new RhythmSystem(this, 120);
     // ── v2 systems: theme, juice, powerups, video layers ──
     ThemeManager.init(this.registry);
+    if (this.tour) { const own = ThemeManager.currentId; ThemeManager.currentId = this.tour.stage.theme; this.events.once('shutdown', () => { ThemeManager.currentId = own; }); }      // a stage has its own colours; the player's come back after it
     this.juice = new Juice(this);
     this.juice.startFloaters();
     this.powerups = new PowerupManager(this, {
       nowFn: () => this._runMs(),
       roll: (nth) => this.race?.on ? this.race.dice(-1 - this.enemiesDefeated, nth) : Math.random(),      // a race: the same star after the same defeat
       onApply: (id, def) => {
-        this.showFeedback(def.label + '!', def.color);
+        this.showFeedback(`${def.label}: ${def.desc}`.toUpperCase(), def.color, true);      // v2.6: and what it does
         if (id === 'double_down') this._recordFx('D');   // v2.3: the score check needs DOUBLE DOWN moments
       }
     });
+    this.badges = new PowerupBadges(this, POWERUP_DEFS);
     ThemeManager.applyToGameScene(this);
     // v2.1 accessibility + feel settings
     const { timingMode, noFail } = this._rules();
     this.timingScale = ({ relaxed: 1.3, normal: 1, strict: 0.7 })[timingMode] || 1;
     this.noFail = noFail;
     this._sfx = () => ((this.registry.get('sfxVol') ?? 0.5) / 0.5);
-    this.backdrop = Backdrop.create(this, this.registry.get('backdropStyle'));
+    this.backdrop = Backdrop.create(this, this._backdropStyle());
     this._setupVideoLayers();
     this.events.once('shutdown', () => {
       // v2.1 fix: the Conductor runs on raw setInterval/setTimeout (not Phaser timers), so it
@@ -229,7 +238,8 @@ export default class GameScene extends Phaser.Scene {
     
     // Player and Enemy with fixed health
     this.player = new Player(this, width * 0.25, height * 0.52);
-    this.enemy = new Enemy(this, width * 0.75, height * 0.52, 100);
+    this.enemy = new Enemy(this, width * 0.75, height * 0.52, this.tour ? this.tour.health(0) : 100);
+    if (this.tour) { this.player._hpTo(this.tour.startHealth); this.player._colourBar(); }
     // normally the menu has loaded these already
     // recast() knows pictures only: a video that was ready first has to be put back on both dancers
     ensureDancers(this.game).then(() => { if (this.sys.isActive() && !this.isDying) { this.player?.recast(); this.enemy?.recast(); this._dressRival(true); } });
@@ -265,7 +275,7 @@ export default class GameScene extends Phaser.Scene {
     });
     
     // Enemy count display
-    this.enemyCountText = this.add.text(width / 2, 60, 'ENEMIES DEFEATED: 0', {
+    this.enemyCountText = this.add.text(width / 2, 60, this._defeatLine(), {
       fontSize: '24px',
       fontFamily: 'Arial',
       color: '#ffffff',
@@ -283,7 +293,7 @@ export default class GameScene extends Phaser.Scene {
     });
     
     // Keyboard shortcuts hint
-    const shortcutsHint = this.add.text(width / 2, height - 17, (this.race ? '' : '[–] next song   [;] playlist   ') + '[=] pause   [`] give up', { ...outline, fontSize: '15px', color: '#cfcfe6' })
+    const shortcutsHint = this.add.text(width / 2, height - 17, (this.race ? '' : '[–] next song   [;] playlist   ') + '[=] pause   [`] give up   [enter] catch a power-up', { ...outline, fontSize: '15px', color: '#cfcfe6' })
       .setOrigin(0.5).setAlpha(0.7).setDepth(20).setVisible(!this.isMobile);
     shortcutsHint.setInteractive({ useHandCursor: true });
     shortcutsHint.on('pointerover', () => {
@@ -314,6 +324,7 @@ export default class GameScene extends Phaser.Scene {
     this.input.keyboard.on('keydown', (event) => {
         // a held key repeats by itself: without this check, holding one down hit every note of a streak
         if (this.isDying || event.repeat) return;
+        if (this._catchStar(event)) return;
         this.onHitInput(event);
     });
     this.input.on('pointerdown', (pointer) => {
@@ -443,6 +454,7 @@ export default class GameScene extends Phaser.Scene {
     this.rhythmSystem.start();
     this.rhythmSystem.on('beat', (info) => this.onBeat(info));
     this._startReplayAndGhost();
+    if (this.tour) showStageCard(this, this.tour);
     
     // Music Playlist System - Setup and start music AFTER rhythm system is initialized
     this.setupMusicPlaylist();
@@ -453,7 +465,7 @@ export default class GameScene extends Phaser.Scene {
   /** This song's beat is known. The run's tempo starts again at the song's own. */
   _useGrid(grid) {
     this.songGrid = grid;
-    this.currentBPM = grid.bpm;
+    this.currentBPM = grid.bpm + (this.tour ? this.tour.stage.push : 0);
     this._gridReady = true;
     this._applyTempo();
     console.log(`🥁 ${this.currentTrackKey}: ${grid.bpm} BPM, first beat at ${grid.offset.toFixed(3)} s, confidence ${grid.confidence.toFixed(2)}${grid.tapped ? ' (tapped by the player)' : ''}`);
@@ -496,7 +508,7 @@ export default class GameScene extends Phaser.Scene {
   /** +10 BPM for the run, 300 at most. → { bpm, doubleTime } when the player will hear it, else null. */
   _raiseTempo() {
     const heard = this.rhythmSystem.bpm, notes = this.subdivide;
-    this.currentBPM = Math.min(this.currentBPM + 10, 300);
+    this.currentBPM = Math.min(this.currentBPM + (this.tour ? this.tour.step : 10), 300);
     this._applyTempo();
     const now = this.rhythmSystem.bpm;
     return now > heard + 0.5 ? { bpm: Math.round(now), doubleTime: this.subdivide > notes } : null;
@@ -517,7 +529,7 @@ export default class GameScene extends Phaser.Scene {
   /** This device can't keep up: fewer lights for the rest of the visit (see Quality.js). */
   _useLiteShow() {
     this.registry.set('liteShow', true); this.speedWatch = null; this.stage.goLite();
-    this.backdrop?.destroy(); this.backdrop = Backdrop.create(this, this.registry.get('backdropStyle'));
+    this.backdrop?.destroy(); this.backdrop = Backdrop.create(this, this._backdropStyle());
     console.log('slow device: fewer lights from now on');
   }
   /** Everything on stage that moves with the beat. */
@@ -545,6 +557,7 @@ export default class GameScene extends Phaser.Scene {
   _spawnOnBeat() {
     // v2.3: while recording a chart, or playing one (or still looking for it), no random markers
     if (this._playsAsWritten()) return;
+    if (this.tour && (this.isDying || this.tour.reading(this._runMs()))) return;      // v2.6: the boss is beaten, or the card of the stage is still being read
     if (!this._gridReady) return;                      // v2.4: no notes until we know where the beat is
         
     // Dynamic Spawn Logic: vary the gap between beats
@@ -585,7 +598,7 @@ export default class GameScene extends Phaser.Scene {
   _rollNote(run, dice) {
     // Determine gap to next beat (Randomize for variety)
     let gap = 3; // Default comfortable gap
-    const chance = dice(0);
+    const chance = dice(0) * (this.tour ? this.tour.crowd : 1);
     
     // Fever Mode = Higher density / Faster pace feel
     if (run.feverMode) {
@@ -604,7 +617,7 @@ export default class GameScene extends Phaser.Scene {
     let selectedKey;
     const maxStreak = 8; // Increased streak limit significantly
     // Try to repeat the previous key and lane (80% chance if within streak limit)
-    if (run.lastLaneIdx !== undefined && run.lastSelectedKey && run.streakCount < maxStreak && dice(1) < 0.8) {
+    if (run.lastLaneIdx !== undefined && run.lastSelectedKey && run.streakCount < maxStreak && dice(1) < (this.tour ? this.tour.stay : 0.8)) {
         laneIdx = run.lastLaneIdx;
         selectedKey = run.lastSelectedKey;
         run.streakCount++;
@@ -650,6 +663,9 @@ export default class GameScene extends Phaser.Scene {
     return markerData;
   }
   
+  /** v2.6: a star without the mouse. A key without a letter hits any note, so ENTER that takes a star must not go on to one. → true: it took a star */
+  _catchStar(event) { return (event.code === 'Enter' || event.code === 'NumpadEnter') && !this.isPaused && !!this.powerups?.catchOldest(); }
+
   /** Maps a keyboard event to the game's key IDs ('A', '7', 'UP', 'SPACE', …); 'WILDCARD' for taps. */
   _inputKeyOf(event) {
     let inputKey = 'WILDCARD'; // Default for pointer/touch
@@ -795,9 +811,10 @@ export default class GameScene extends Phaser.Scene {
       this._enemyArrives();                            // the gap may be over and no frame has come since
       if (!this._enemyRespawning) {
         this.enemy.takeDamage(damage);
+        if (this.tour?.turnsUp(this.enemiesDefeated, this.enemy)) { this.enemy.rage(); this.showFeedback(`${this.tour.rival(this.enemiesDefeated)} TURNS IT UP!`, 0xff8a5c, true); this.juice?.shake(0.008, 260); }
         // Check if enemy defeated - spawn new one for endless mode
         if (this.enemy.health <= 0) {
-          if (this.enemy.sprite) this.powerups?.onEnemyDefeated(this.enemy.sprite.x, this.enemy.sprite.y);
+          if (this.enemy.sprite && !this.tour?.won(this.enemiesDefeated + 1)) this.powerups?.onEnemyDefeated(this.enemy.sprite.x, this.enemy.sprite.y);
           this.spawnNewEnemy();
         }
       }
@@ -821,6 +838,7 @@ export default class GameScene extends Phaser.Scene {
       this.callouts?.judge(markerData.laneX, markerData.targetY - 74, 'MISS');
       this.stage?.flashLane(markerData.lane, true);
       this._recordJudgment(markerData, 'MISS');
+      if (this.tour?.feed && this.enemy && !this._enemyRespawning) { this.enemy._hpTo(this.enemy.health + this.tour.feed); this.enemy._floatText(`+${this.tour.feed}`, '#ff9c8a'); }
       
       // Play miss sound
       this.sound.play('missed-hit', { volume: 0.8 * this._sfx() });
@@ -854,7 +872,7 @@ export default class GameScene extends Phaser.Scene {
       
       // Apply penalty: Player loses 1/100th of health (1 point)
       if (this.player && !this.noFail) {
-          this.player.takeDamage(1);
+          this.player.takeDamage(this.tour ? this.tour.stage.miss : 1);
           // Check for game over
           if (this.player.health <= 0 && !this.isDying) {
               this.playPlayerDeath();
@@ -878,7 +896,8 @@ export default class GameScene extends Phaser.Scene {
   spawnNewEnemy() {
     this._enemyRespawning = true;    // v2.3: cleared when the next enemy appears
     this.enemiesDefeated++;
-    this.enemyCountText.setText(`ENEMIES DEFEATED: ${this.enemiesDefeated}`);
+    this.enemyCountText.setText(this._defeatLine());
+    if (this.tour?.won(this.enemiesDefeated)) { this._stageClear(); return; }
     
     // Flash effect with NEON color
     const flashColor = Phaser.Display.Color.ValueToColor(this.neonColors[this.currentColorIndex]);
@@ -890,7 +909,7 @@ export default class GameScene extends Phaser.Scene {
     const tempo = this._raiseTempo();
     
     // Every enemy has more health than the one before, and comes half a second after it
-    this._nextEnemy = { at: this._runMs() + 500, health: 100 + (this.enemiesDefeated * 20), tempo };
+    this._nextEnemy = { at: this._runMs() + 500, health: this.tour ? this.tour.health(this.enemiesDefeated) : 100 + (this.enemiesDefeated * 20), tempo };
   }
 
   /** How long this run has been played, pauses left out: the clock of the replay, so of the score check too. */
@@ -921,6 +940,7 @@ export default class GameScene extends Phaser.Scene {
     // Update color to match current theme
     this.enemy.setThemeColor(Phaser.Utils.Array.GetRandom(this.neonColors.filter((_, i) => i !== this.currentColorIndex)));
 
+    if (this.tour?.boss(this.enemiesDefeated) && !this.isDying) { this.showFeedback(`BOSS: ${this.tour.rival(this.enemiesDefeated)}`, 0xffd84a, true); return; }
     if (!next.tempo || this.isDying) return;           // already as fast as this song goes
     this.showFeedback(`${next.tempo.doubleTime ? 'DOUBLE TIME' : 'TEMPO UP'}!  ${next.tempo.bpm} BPM`, 0xff66ff, true);
   }
@@ -1446,7 +1466,7 @@ export default class GameScene extends Phaser.Scene {
     });
     restartButton.on('pointerdown', () => {
       this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
-      this.scene.restart();
+      this.scene.restart(this.tour ? { stage: this.tour.n } : undefined);
     });
     
     // Main Menu button
@@ -1454,7 +1474,7 @@ export default class GameScene extends Phaser.Scene {
     menuButton.setInteractive({ useHandCursor: true });
     menuButton.setDepth(1501);
     
-    const menuText = this.add.text(width / 2, height * 0.70, 'MAIN MENU', {
+    const menuText = this.add.text(width / 2, height * 0.70, this.tour ? 'TOUR MAP' : 'MAIN MENU', {
       fontSize: '36px',
       fontFamily: 'Impact, Arial',
       color: '#ffffff',
@@ -1478,7 +1498,7 @@ export default class GameScene extends Phaser.Scene {
       
       this.cameras.main.fadeOut(400, 0, 0, 0);
       this.time.delayedCall(400, () => {
-        this.scene.start('MenuScene');
+        this.scene.start(this.tour ? 'TourScene' : 'MenuScene');
       });
     });
     
@@ -1940,6 +1960,7 @@ export default class GameScene extends Phaser.Scene {
       // Save high score and total enemies
       this._saveHighScore();
       store.set('shuffleRushTotalEnemies', store.int('shuffleRushTotalEnemies') + this.enemiesDefeated);
+      if (this.tour) { this._stageOver(false); return; }
       
       const { width, height } = this.scale;
       
@@ -2028,7 +2049,7 @@ export default class GameScene extends Phaser.Scene {
       
     restartButton.on('pointerdown', () => {
       this.sound.play('menu-click', { volume: 0.3 * this._sfx() });
-      this.scene.restart();
+      this.scene.restart(this.tour ? { stage: this.tour.n } : undefined);
       });
       const menuButton = this.add.ellipse(width / 2, height * 0.8, 280, 70, 0xff0066).setSmoothness(96);
       menuButton.setInteractive({ useHandCursor: true });
@@ -2264,6 +2285,31 @@ celebrateHighScore() {
       this.cameras.main.flash(300, 255, 255, 0);
   }
   
+  // ── v2.6: a stage of the tour ───────────────────────────────────────────────────
+  /** A stage has its own backdrop; a player who has turned backdrops off keeps them off. */
+  _backdropStyle() { const own = this.registry.get('backdropStyle'); return this.tour && own !== 'off' ? this.tour.stage.backdrop : own; }
+  _defeatLine() { return this.tour ? this.tour.title(this.enemiesDefeated) : `ENEMIES DEFEATED: ${this.enemiesDefeated}`; }
+  /** The boss is beaten: no more notes, the lights go up, the music goes out, and then the stars. */
+  _stageClear() {
+    this.isDying = true; this._stageKept = this._keepStage(true); this._clearMarkers(); this._cornerButtons.forEach(b => b.setVisible(false)); this.setLowHealthState(false);
+    this.showFeedback('STAGE CLEAR!', 0x7dffa6, true); this.sound.play('healing', { volume: 0.5 * this._sfx() });
+    const { width, height } = this.scale; for (let i = 0; i < 6; i++) this.time.delayedCall(i * 200, () => this.juice?.burst(width * (0.12 + 0.152 * i), height * (i % 2 ? 0.26 : 0.4), this.neonColors[i % this.neonColors.length], 20, { reach: 280, ms: 1100, size: 0.4 }));
+    if (this.currentTrack) this.tweens.add({ targets: this.currentTrack, volume: 0, duration: 1600 });
+    this.time.delayedCall(1800, () => this._stageOver(true));
+  }
+  /** What a go at a stage leaves behind. A win is kept the moment the boss falls: who closes the page before the stars are shown has won all the same. */
+  _keepStage(won) {
+    if (won) store.set('shuffleRushTotalEnemies', store.int('shuffleRushTotalEnemies') + this.enemiesDefeated);
+    const result = this.tour.result({ won, score: this.score, noFail: this.noFail }); return { result, kept: Tour.save(this.tour.n, result) };
+  }
+  /** The stars, and where to go from here. */
+  _stageOver(won) {
+    if (this._stageEnded) return; this._stageEnded = true; this.rhythmSystem.stop(); if (this.currentTrack?.isPlaying) this.currentTrack.stop(); this._cornerButtons.forEach(b => b.setVisible(false));
+    if (!won) this.sound.play('game-over', { volume: 0.5 * this._sfx() });
+    const { n } = this.tour, { result, kept } = this._stageKept || this._keepStage(won), out = (act) => () => { this.cameras.main.fadeOut(250, 0, 0, 0); this.time.delayedCall(260, act); };
+    showStageEnd(this, this.tour, result, kept, { again: out(() => this.scene.restart({ stage: n })), next: n < STAGES.length ? out(() => this.scene.restart({ stage: n + 1 })) : null, map: out(() => this.scene.start('TourScene')) });
+  }
+
   increaseTempo() {
       const tempo = this._raiseTempo();
       if (!tempo) return;
@@ -2274,6 +2320,7 @@ celebrateHighScore() {
       this.cameras.main.flash(200, 0, 255, 255);
   }
   _saveHighScore() {
+    if (this.tour) return;                             // the endless run's own; a stage keeps its score on the tour's map
     if (this.score > store.int('shuffleRushHighScore')) store.set('shuffleRushHighScore', this.score);
   }
   // ── v2.2: replay recording, ghost race, leaderboard submit ──────────────────────
@@ -2286,6 +2333,7 @@ celebrateHighScore() {
     this.replay.start(this.rhythmSystem.nowMs());
     this.ghost = null; this.ghostText = null; this._runSubmitted = false; this._overMs = null;   // the scene instance is reused across restarts
     this.runBoard = 'endless';
+    if (this.tour) { this.runBoard = this.replay.board = 'tour:' + this.tour.n; return; }      // no board and no ghost for a stage: nothing of it is sent or stored as a run
     this._loadGhost('endless');
   }
 
@@ -2316,6 +2364,7 @@ celebrateHighScore() {
   }
 
   _recordJudgment(marker, judgment) {
+    this.tour?.count(judgment, this.combo);
     if (!this.replay || !marker) return;
     let lane = this.laneConfig ? this.laneConfig.findIndex(l => l.x === marker.laneX) : 0;
     if (lane < 0) lane = 0;
@@ -2353,7 +2402,7 @@ celebrateHighScore() {
     this.race?.step();
     if (this.isPaused || !this.stage) return;
     this._enemyArrives();
-    this.powerups?.update();
+    this.powerups?.update(); this.badges?.update();
     if (this.speedWatch?.frame(performance.now())) this._useLiteShow();
     const slow = this.tweens.timeScale;                // hit-stop
     this.stage.update(delta, slow * (this.isDying ? 0.35 : 1));
@@ -2513,6 +2562,7 @@ celebrateHighScore() {
       m.sprite.setVisible(p > 0);                        // not on its way yet: see the landing beat in _spawnOnBeat
       m.sprite.setScale(Math.min(1, 0.55 + p * 4));      // pops in over the first tenth of the fall
       m.sprite.y = m.spawnY + (m.targetY - m.spawnY) * p;
+      if (this.tour) m.sprite.setAlpha(this.tour.alpha(p));
     }
   }
 }

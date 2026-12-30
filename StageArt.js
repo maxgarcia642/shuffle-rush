@@ -39,8 +39,21 @@ function neon(ctx, line, path) {
   ctx.globalAlpha = 1;
 }
 
+/** The notes of the tour (v2.6): corners in units of the radius. Every one is full in the middle, where the letter stands. */
+const CORNERS = {
+  crown: [[-0.98, 0.9], [-1.14, -0.62], [-0.52, -0.12], [0, -1.12], [0.52, -0.12], [1.14, -0.62], [0.98, 0.9]],
+  jewel: [[-0.62, -0.92], [0.62, -0.92], [1.18, -0.28], [0, 1.18], [-1.18, -0.28]],
+  hexagon: Array.from({ length: 6 }, (_, i) => [1.1 * Math.cos(i * TAU / 6), 1.1 * Math.sin(i * TAU / 6)]),
+  burst: Array.from({ length: 20 }, (_, i) => [Math.sin(i * TAU / 20) * (i % 2 ? 0.86 : 1.16), -Math.cos(i * TAU / 20) * (i % 2 ? 0.86 : 1.16)]),
+  flower: Array.from({ length: 72 }, (_, i) => { const a = i * TAU / 72, k = 0.98 + 0.15 * Math.cos(6 * a); return [Math.cos(a) * k, Math.sin(a) * k]; })
+};
 function notePath(ctx, shape, c, r) {
   if (shape === 'circle') { ctx.arc(c, c, r, 0, TAU); return; }
+  const at = (x, y) => [c + x * r, c + y * r], bend = (...p) => ctx.bezierCurveTo(...at(p[0], p[1]), ...at(p[2], p[3]), ...at(p[4], p[5]));
+  if (CORNERS[shape]) { CORNERS[shape].forEach((p, i) => (i ? ctx.lineTo(...at(...p)) : ctx.moveTo(...at(...p)))); ctx.closePath(); return; }
+  if (shape === 'heart') { ctx.moveTo(...at(0, 1.16)); bend(-1.9, -0.05, -0.98, -1.42, 0, -0.62); bend(0.98, -1.42, 1.9, -0.05, 0, 1.16); ctx.closePath(); return; }
+  if (shape === 'spade') { ctx.moveTo(...at(0, -1.2)); bend(1.95, 0.02, 0.95, 1.12, 0.24, 0.62); ctx.lineTo(...at(0.46, 1.16)); ctx.lineTo(...at(-0.46, 1.16)); ctx.lineTo(...at(-0.24, 0.62)); bend(-0.95, 1.12, -1.95, 0.02, 0, -1.2); ctx.closePath(); return; }
+  if (shape === 'shield') { ctx.moveTo(...at(-0.98, -0.92)); ctx.lineTo(...at(0.98, -0.92)); ctx.lineTo(...at(0.98, 0.12)); bend(0.98, 0.8, 0.42, 1.06, 0, 1.2); bend(-0.42, 1.06, -0.98, 0.8, -0.98, 0.12); ctx.closePath(); return; }
   const k = shape === 'diamond' ? r * 1.24 : r * 0.92, round = r * 0.3;
   const corners = shape === 'diamond' ? [[c, c - k], [c + k, c], [c, c + k], [c - k, c]] : [[c - k, c - k], [c + k, c - k], [c + k, c + k], [c - k, c + k]];
   const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
@@ -84,6 +97,27 @@ function tintWithoutWebGL() {
     if (key && key !== this.texture.key) this.setTexture(key);
     return plain.call(this, colour);
   };
+}
+
+/** The textures for these notes, where they are not there yet: the filled shape, its gloss, and the place where it lands. */
+export function bakeNotes(scene, shapes) {
+  const c = NOTE_SIZE / 2;
+  for (const shape of shapes) {
+    if (scene.textures.exists('sr-target-' + shape)) continue;
+    bake(scene, 'sr-note-' + shape, NOTE_SIZE, NOTE_SIZE, (ctx) => { ctx.fillStyle = '#ffffff'; ctx.beginPath(); notePath(ctx, shape, c, NOTE_RADIUS); ctx.fill(); });
+    // the wet gloss of the buttons, and a white rim
+    bake(scene, 'sr-gloss-' + shape, NOTE_SIZE, NOTE_SIZE, (ctx) => {
+      ctx.save(); ctx.beginPath(); notePath(ctx, shape, c, NOTE_RADIUS); ctx.clip();
+      const g = ctx.createLinearGradient(0, c - NOTE_RADIUS * 1.2, 0, c + 4);
+      g.addColorStop(0, 'rgba(255,255,255,0.75)'); g.addColorStop(1, 'rgba(255,255,255,0.08)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(c, c - NOTE_RADIUS * 0.62, NOTE_RADIUS * 1.05, NOTE_RADIUS * 0.62, 0, 0, TAU); ctx.fill(); ctx.restore();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 5; ctx.beginPath(); notePath(ctx, shape, c, NOTE_RADIUS); ctx.stroke();
+    });
+    bake(scene, 'sr-target-' + shape, NOTE_SIZE, NOTE_SIZE, (ctx) => {
+      ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.beginPath(); notePath(ctx, shape, c, NOTE_RADIUS); ctx.fill();
+      neon(ctx, 5, p => notePath(p, shape, c, NOTE_RADIUS));
+    });
+  }
 }
 
 /** Make whatever is missing. Textures belong to the game, so this does work only once. */
@@ -130,22 +164,7 @@ export function ensureStageArt(scene) {
     ctx.fillStyle = g; ctx.fillRect(0, 0, 4, 256);
   });
 
-  const c = NOTE_SIZE / 2;
-  for (const shape of NOTE_SHAPES) {
-    bake(scene, 'sr-note-' + shape, NOTE_SIZE, NOTE_SIZE, (ctx) => { ctx.fillStyle = '#ffffff'; ctx.beginPath(); notePath(ctx, shape, c, NOTE_RADIUS); ctx.fill(); });
-    // over the coloured note: a white rim, and light from above (this part is never tinted)
-    bake(scene, 'sr-gloss-' + shape, NOTE_SIZE, NOTE_SIZE, (ctx) => {
-      ctx.save(); ctx.beginPath(); notePath(ctx, shape, c, NOTE_RADIUS); ctx.clip();
-      const g = ctx.createLinearGradient(0, c - NOTE_RADIUS * 1.2, 0, c + 4);
-      g.addColorStop(0, 'rgba(255,255,255,0.75)'); g.addColorStop(1, 'rgba(255,255,255,0.08)');
-      ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(c, c - NOTE_RADIUS * 0.62, NOTE_RADIUS * 1.05, NOTE_RADIUS * 0.62, 0, 0, TAU); ctx.fill(); ctx.restore();
-      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 5; ctx.beginPath(); notePath(ctx, shape, c, NOTE_RADIUS); ctx.stroke();
-    });
-    bake(scene, 'sr-target-' + shape, NOTE_SIZE, NOTE_SIZE, (ctx) => {
-      ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.beginPath(); notePath(ctx, shape, c, NOTE_RADIUS); ctx.fill();
-      neon(ctx, 5, p => notePath(p, shape, c, NOTE_RADIUS));
-    });
-  }
+  bakeNotes(scene, NOTE_SHAPES);
   bake(scene, 'sr-ready', 1, 1, () => {});
 }
 

@@ -14,6 +14,7 @@ Anyone can read the board: the name, the score, the defeats, the rules and the d
 | GIF frames, lists of uploads, settings, beat grids, charts | IndexedDB (values) | `customAnimations`, `customVideos`, `settings`, `grid:<song>`, `chart:<song>` … |
 | Local top 10 with replays, runs waiting for the online board | IndexedDB (values) | `scores:<board>`, `scores:pending` |
 | High score, total defeats, player name | localStorage | `shuffleRushHighScore`, `shuffleRushTotalEnemies`, `shuffleRushPlayerName` |
+| Stars and best scores of the tour, the chosen notes | localStorage | `shuffleRushTour`, `shuffleRushNoteSkin` |
 | The made-up player id for the online board | localStorage | `sb-<project>-auth-token` (kept by supabase-js) |
 
 Code: `MediaLibrary.js` (IndexedDB), `SafeStorage.js` (localStorage that never throws), `main.js` (saves on every change of the Phaser registry and loads everything before the first scene starts).

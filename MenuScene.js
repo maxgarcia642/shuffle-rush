@@ -7,6 +7,8 @@ import { ensureDancers } from './Uploads.js';
 import Leaderboard from './LeaderboardService.js';
 import { BUILT_IN_SONGS } from './GameScene.js';
 import { openRaceRoom, RACE_COLOUR } from './RaceView.js';
+import GlassUI from './GlassUI.js';
+import { STAGES, Tour } from './Tour.js';
 export default class MenuScene extends Phaser.Scene {
   constructor() {
     super({ key: 'MenuScene' });
@@ -226,7 +228,7 @@ export default class MenuScene extends Phaser.Scene {
     const totalEnemies = store.int('shuffleRushTotalEnemies');
     
     const statsStyle = {
-      fontSize: '24px',
+      fontSize: '22px',
       fontFamily: '"Helvetica Neue", Arial, sans-serif',
       color: '#ffffff',
       align: 'center',
@@ -236,7 +238,7 @@ export default class MenuScene extends Phaser.Scene {
     
     this.statsText = this.add.text(
       width / 2,
-      height * 0.78,
+      height * 0.835,
       `HIGH SCORE: ${highScore}\nENEMIES DEFEATED: ${totalEnemies}`,
       statsStyle
     );
@@ -280,8 +282,8 @@ export default class MenuScene extends Phaser.Scene {
     
     this.instructions = this.add.text(
       width / 2,
-      height * 0.90,
-      'Press ANY KEY or TAP to hit the beat!',
+      height * 0.915,
+      'Press ANY KEY or TAP to hit the beat!' + (this.sys.game.device.os.desktop ? '\nENTER: start      T: the tour' : ''),
       instructionsStyle
     );
     this.instructions.setOrigin(0.5);
@@ -299,6 +301,13 @@ export default class MenuScene extends Phaser.Scene {
     // DANCER LAB Button (Bottom Left) - Redesigned Hexagon
     // Positions are where v1 VISIBLY drew these hexes (its polygon maths rendered them
     // 60×70 px up-left of the nominal point — see createHexButton). Layout unchanged.
+    // v2.6: the tour, under START
+    GlassUI.button(this, width / 2, height * 0.65 + 70, 270, 50, `THE TOUR  ${Tour.total()}/${STAGES.length * 3} ★`, { color: 0x5a2bd0, fontSize: '24px', onClick: () => this._openTour() });
+    // v2.6: the menu from the keyboard. Not while a window is open: those lie at depth 2000.
+    this.input.keyboard?.on('keydown', (e) => {
+      if (e.repeat || this.children.list.some(o => o.depth >= 2000)) return;
+      if (e.code === 'Enter' || e.code === 'NumpadEnter') { this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) }); this._startGame(); } else if (e.code === 'KeyT') this._openTour();
+    });
     this.createHexButton(90, height - 140, 'DANCER\nLAB', 0x00ffff, () => {
       this.cameras.main.fadeOut(400, 0, 255, 255);
       this.time.delayedCall(400, () => {
@@ -330,6 +339,11 @@ export default class MenuScene extends Phaser.Scene {
     this.cameras.main.fadeIn(500, 255, 0, 102); // Fade from pink
   }
   
+  _openTour() {
+    this.sound.play('menu-click', { volume: 0.3 * ((this.registry.get('sfxVol') ?? 0.5) / 0.5) });
+    this.cameras.main.fadeOut(300, 0, 0, 0); this.time.delayedCall(300, () => this.scene.start('TourScene'));
+  }
+
   /** Fades the menu and its music out and starts a run. data: { race } for a live race, nothing for a run alone. */
   _startGame(data) {
     this.cameras.main.fadeOut(400, 255, 0, 102); // Fade to pink
@@ -398,7 +412,7 @@ export default class MenuScene extends Phaser.Scene {
     const text = this.add.text(x, y, label, {
       fontSize: (label === 'DANCER\nLAB') ? '28px' : '20px',
       fontFamily: 'Impact, sans-serif',
-      color: '#' + color.toString(16).padStart(6, '0'),
+      color: '#ffffff', stroke: '#0b0616', strokeThickness: 4,      // v2.6: white on dark; in the colour of its frame it was hard to read
       fontStyle: 'bold',
       align: 'center',
       lineSpacing: -2
@@ -420,7 +434,7 @@ export default class MenuScene extends Phaser.Scene {
       this.tweens.add({ targets: glow, scale: 1.15, alpha: 0.4, duration: 200 });
       bg.setFillStyle(0x000000, 0.8);
       bg.setStrokeStyle(4, color, 1);
-      text.setColor('#' + color.toString(16).padStart(6, '0'));
+      text.setColor('#ffffff');
     });
     
     bg.on('pointerdown', () => {
@@ -432,7 +446,7 @@ export default class MenuScene extends Phaser.Scene {
   createLeaderboardButton(x, y, label = 'LEADERBOARD', color = 0xff00ff, onClick = () => this.showLeaderboard()) {
     const width = 140;
     const height = 80;
-    const textColor = '#' + color.toString(16).padStart(6, '0');
+    const textColor = '#ffffff';                       // v2.6: see createHexButton
     
     // Glow layer
     const glow = this.add.rectangle(x, y, width + 10, height + 10, color, 0.4);

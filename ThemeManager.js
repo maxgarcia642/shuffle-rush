@@ -95,6 +95,7 @@ const ThemeManager = {
   currentId: 'neonRush',
   get current() { return THEMES[this.currentId] || THEMES.neonRush; },
   ids() { return Object.keys(THEMES); },
+  get(id) { return THEMES[id] || THEMES.neonRush; },
 
   /** {main, dark} pairs for the Menu/Credits background cyclers (derived from theme.neon). */
   menuPalette() {

@@ -45,7 +45,7 @@ export default class Dancer {
     this.calm = scene.registry.get('reducedMotion') === true;
     this.pool = dancerPool(scene, role);
     this.combo = 0; this.beatSeen = null; this.stay = 2; this.moveIn = 3; this.move = null; this.loose = false;
-    this.entered = 0; this.gone = null; this.lunge = null; this.shake = 0; this.clock = 0; this.flash = null; this.half = 75;
+    this.entered = 0; this.gone = null; this.lunge = null; this.shake = 0; this.clock = 0; this.flash = null; this.half = 75; this.big = 1;
 
     const add = scene.add, light = Phaser.BlendModes.ADD;
     this.floor = add.image(x, y + 86, 'sr-glow').setBlendMode(light);
@@ -152,7 +152,7 @@ export default class Dancer {
     const p = Math.min(1, Math.max(0, beat.phase)), land = Math.exp(-p * 7), sway = Math.sin(Math.PI * (beat.n + p)), k = calm ? 0.25 : 1;
     // feet down ON the beat, in the air between beats, weight from one foot to the other
     if (this.dance) for (const part of [sprite, glow]) part.setFrame(Math.min(DANCE_FRAMES - 1, Math.floor(p * DANCE_FRAMES)), false, false).setFlipX(beat.n % 2 !== 0);
-    let x = 6 * sway * k, y = -(this.dance ? 5 + 14 * this.combo : 18 + 14 * this.combo) * Math.sin(Math.PI * p) * k, rot = 0.05 * sway * k, sx = 1 + 0.05 * land * k, sy = 1 - 0.07 * land * k, size = 1, alpha = 1;
+    let x = 6 * sway * k, y = -(this.dance ? 5 + 14 * this.combo : 18 + 14 * this.combo) * Math.sin(Math.PI * p) * k, rot = 0.05 * sway * k, sx = 1 + 0.05 * land * k, sy = 1 - 0.07 * land * k, size = this.big, alpha = 1;
 
     if (this.move) {
       const at = (beat.n - this.move.from + p) / this.move.beats;
@@ -167,7 +167,7 @@ export default class Dancer {
     const step = Math.min(1, dt * 14); this.tintNow = mix(this.tintNow, this.baseTint, step);
     let tint = this.own ? mix(0xffffff, this.tintNow, 0.35) : this.tintNow;                                          // a photo stays recognisable
     if (this.flash) { tint = mix(tint, this.flash.colour, Math.min(1, this.flash.left / this.flash.len * 1.4)); this.flash.left -= dt; if (this.flash.left <= 0) this.flash = null; }
-    const px = this.baseX + x, py = this.baseY + y, s = this.size * size;
+    const px = this.baseX + x, py = this.baseY + y - this.half * (this.big - 1), s = this.size * size;      // a big one stands on the same floor
     sprite.setPosition(px, py).setRotation(rot).setScale(s * sx, s * sy).setAlpha(alpha).setTint(tint);
     glow.setPosition(px, py).setRotation(rot).setScale(s * sx * 1.08 * (1 + 0.22 * this.combo * land), s * sy * 1.08 * (1 + 0.22 * this.combo * land)).setAlpha(alpha * Math.min(1, 0.25 + 0.4 * this.combo + 0.3 * land)).setTint(this.tintNow);
     // the light on the floor shrinks as the dancer leaves it

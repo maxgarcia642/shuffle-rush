@@ -46,7 +46,7 @@ const url = (canvas) => base + 'index.html' + (canvas ? '?forceCanvas=1' : '');
 const results = [];
 const S = (id, name, reason) => { results.push({ id, name, ok: null, evidence: String(reason).slice(0, 240) }); console.log(`SKIP  ${id} ${name} — ${reason}`); };
 // ONLY=G,H,G10 node runtime_test.mjs app → run just those groups (B is part of A, G11 of G10). Full evidence goes to results.json.
-const GROUPS = ['A', 'C', 'D', 'E', 'F', 'G', 'G10', 'H', 'L', 'U', 'N'];
+const GROUPS = ['A', 'C', 'D', 'E', 'F', 'G', 'G10', 'H', 'L', 'U', 'N', 'T', 'W'];      // W takes about ten minutes and runs only when it is asked for
 const ONLY = process.env.ONLY ? new Set(process.env.ONLY.toUpperCase().split(',').map(x => x.trim()).filter(Boolean).map(x => ({ B: 'A', G11: 'G10' })[x] || x)) : null;
 if (ONLY && (!ONLY.size || [...ONLY].some(g => !GROUPS.includes(g)))) { console.error(`ONLY=${process.env.ONLY}: the groups are ${GROUPS.join(', ')}`); process.exit(2); }   // it used to run nothing and pass
 const want = (g) => !ONLY || ONLY.has(g);
@@ -192,7 +192,7 @@ if (want('A')) {
   const bootLog = page.log.console.find(l => l.includes('SHUFFLE RUSH v2 boot complete'));
   const hydrate = page.log.console.find(l => l.includes('Hydrated:'));
   T('A1', 'boots in real Chromium (WebGL), boot line + hydrate line present, 0 page errors', booted && bootLog && hydrate && page.log.errors.length === 0, `renderer=${b.renderer} · ${hydrate} · errors=${page.log.errors.length}${page.log.errors[0] ? ' first=' + page.log.errors[0] : ''}`);
-  T('A2', 'all 5 scenes registered incl. SettingsScene; MenuScene active', b.scenes.includes('SettingsScene') && b.scenes.length === 5 && b.active.includes('MenuScene'), b.scenes.join(','));
+  T('A2', 'all 6 scenes registered incl. SettingsScene and TourScene; MenuScene active', b.scenes.includes('SettingsScene') && b.scenes.includes('TourScene') && b.scenes.length === 6 && b.active.includes('MenuScene'), b.scenes.join(','));
   const regMap = Object.fromEntries(b.reg);
   T('A3', 'settings defaults seeded (theme/timing/noFail/backdrop/juice/density/volumes/latency)', regMap.themeId === 'neonRush' && regMap.timingMode === 'normal' && regMap.noFail === false && regMap.backdropStyle === 'aurora' && regMap.juiceOn === true && regMap.particleDensity === 1 && regMap.musicVol === 0.4 && regMap.sfxVol === 0.5 && regMap.latencyOffsetMs === 0, JSON.stringify(regMap));
   T('A4', 'no 404s for the 45 referenced assets', served404.filter(p => p.startsWith('/assets')).length === 0, served404.length ? 'missing: ' + served404.slice(0, 5).join(',') : 'all 45 served');
@@ -230,6 +230,8 @@ if (want('A')) {
   const e0 = page.log.errors.length;
   const st = await page.evaluate(() => { const s = window.__game.scene.getScene('SettingsScene'); return { rows: s._rows.length, children: s.children.list.length, backdrop: s.backdrop && s.backdrop.kind, labels: s._rows.map(r => r.pill.labelText.text) }; });
   T('B1', 'SettingsScene builds: 12 rows on GlassUI over a live Backdrop', st.rows === 12 && st.backdrop === 'aurora' && st.children > 60, `rows=${st.rows} backdrop=${st.backdrop} children=${st.children} labels=${st.labels.slice(0, 4).join('|')}`);
+  const paint = await page.evaluate(() => { const g = window.__game, all = g.scene.getScene('SettingsScene').children.list.flatMap(o => o.list || [o]); return { curves: all.filter(o => o.type === 'Graphics').length, pictures: all.filter(o => o.type === 'Image' && /^glass-/.test(o.texture.key)).length, painted: Object.keys(g.textures.list).filter(k => /^glass-/.test(k)).length }; });
+  T('B1b', 'the glass buttons of SETTINGS are pictures, painted once per kind, so the page costs little on a phone', paint.curves <= 4 && paint.pictures > 30 && paint.painted < 12, JSON.stringify(paint));
   await shot(page, '02-settings-neonRush');
   await page.evaluate(() => window.__game.scene.getScene('SettingsScene')._cycleTheme(1));
   await page.waitForTimeout(600);
@@ -374,6 +376,13 @@ if (want('C')) {
     return r;
   });
   T('C9', 'powerups: TIME DILATOR widens windows ×1.4, defeat spawns an orb, a pause costs neither any time, GROOVE SHIELD absorbs a miss', pu.window === 1.4 && pu.drop && pu.orbAdded && pu.waits && pu.shieldAbsorbed, JSON.stringify(pu));
+  // v2.6: a star is caught with ENTER, says what it is, and what is at work stands under the score
+  const star = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'), rnd = Math.random; for (const x of s.powerups.stars) x.c.destroy(); s.powerups.stars.clear(); s.powerups.fx.shield = false; Math.random = () => 0.4; s.powerups.dropChance = 1; const id = s.powerups.onEnemyDefeated(768, 400); Math.random = rnd; s.powerups.dropChance = 0.35; return id; });
+  await page.waitForTimeout(700); await shot(page, '05b-powerup-star'); const offered = await words(page);
+  const note = await page.evaluate(async () => { const s = window.__game.scene.getScene('GameScene'), frame = () => new Promise(r => requestAnimationFrame(r)), due = () => s.beatMarkers.find(m => !m.hit && Math.abs(m.targetTime - s.rhythmSystem.nowMs()) < 150), t0 = performance.now(); while (!due() && performance.now() - t0 < 4000) await frame(); const m = due(), hits = s.totalHits; if (!m) return 'none came'; window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', key: 'Enter' })); await frame(); await frame(); return { left: !m.hit, hits: s.totalHits - hits }; });
+  await page.waitForTimeout(500); await shot(page, '05c-powerup-badge');
+  const caught = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { mult: s.powerups.scoreMult(), stars: s.powerups.stars.size, badges: [...s.badges.shown.keys()].join() }; }), now = await words(page);
+  T('C9b', 'a power-up star says what it is, ENTER catches it without the mouse and leaves the note alone that is due, and a badge shows that it is at work', note.left === true && note.hits === 0 && star === 'double_down' && offered.includes('DOUBLE DOWN') && offered.includes('ENTER') && caught.mult === 2 && caught.stars === 0 && /double_down/.test(caught.badges) && now.includes('DOUBLE DOWN') && !now.includes('ENTER'), JSON.stringify({ ...caught, note }));
   // juice + sfx routing
   const jz = await page.evaluate(async () => {
     const s = window.__game.scene.getScene('GameScene'); const r = {};
@@ -581,8 +590,9 @@ if (want('F')) {
   await boot(mob, true);
   await mob.waitForTimeout(800);
   await shot(mob, '09-mobile-menu');
+  const turn = () => mob.evaluate(() => { const l = document.querySelector('[data-sr-turn]'), c = window.__game.canvas.getBoundingClientRect(), b = l && l.getBoundingClientRect(); return !l ? 'missing' : getComputedStyle(l).display === 'none' ? 'hidden' : b.top >= c.bottom && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth ? 'below' : 'astray'; }), turned = [await turn()];
   await mob.touchscreen.tap(195, 500);
-  await startScene(mob, 'GameScene'); await mob.waitForTimeout(2500);
+  await startScene(mob, 'GameScene'); await mob.waitForTimeout(2500); turned.push(await turn());
   const mi = await mob.evaluate(async () => { const s = window.__game.scene.getScene('GameScene'); const tw = performance.now(); while (!s.beatMarkers.length && performance.now() - tw < 3000) await new Promise(r => setTimeout(r, 30)); const m = s.beatMarkers[0]; return { isMobile: s.isMobile, ratio: m ? +(m.travelTime / s.rhythmSystem.beatInterval / (s.powerups.travelScale())).toFixed(2) : null, markers: s.beatMarkers.length }; });
   await shot(mob, '10-mobile-gameplay');
   // a TOUCH tap in the target zone (bottom 15%) must be judged as WILDCARD input and not throw
@@ -607,6 +617,8 @@ if (want('F')) {
   await mob.evaluate(() => { window.__game.scene.getScene('GameScene').togglePause(); }); const hidden = await mob.evaluate(() => getComputedStyle(document.querySelector('[data-sr-pads]')).display === 'none');
   await startScene(mob, 'MenuScene'); const leftOver = await mob.evaluate(() => document.querySelectorAll('[data-sr-pads]').length);
   T('F6', 'upright phone: three big pads under the stage; a tap on one hits the note in its lane; hidden while paused, gone after the run', pads && pads.shown && pads.below && pads.tall >= 110 && pads.n === 3 && onPad && onPad.after > onPad.before && hidden && leftOver === 0, JSON.stringify({ pads, onPad, hidden, leftOver }));
+  await mob.waitForTimeout(300); turned.push(await turn()); await mob.setViewportSize({ width: 844, height: 390 }); await mob.waitForTimeout(700); turned.push(await turn());
+  T('F6b', 'upright phone: below every page stands how to get a larger picture; not during a run, where the pads are, and not once the phone is turned', turned.join() === 'below,hidden,below,hidden', turned.join());
   await mob.ctx.close();
 }
 
@@ -1542,9 +1554,101 @@ if (want('N')) {
   await page.ctx.close();
 }
 
+// ═══════════════════ T. THE TOUR (v2.6) ════════════════════
+if (want('T')) {
+  const page = await newPage({ viewport: { width: 1024, height: 768 } }); await boot(page, true); await waitFor(page, () => window.__game.scene.isActive('MenuScene'), 15000); await page.waitForTimeout(700);
+  const on = (key) => page.evaluate((k) => window.__game.scene.isActive(k), key), kept = () => page.evaluate(() => JSON.parse(localStorage.getItem('shuffleRushTour') || 'null')), press = (code) => page.keyboard.press(code);
+  const look = () => page.evaluate(async () => { const s = window.__game.scene.getScene('GameScene'), T = (await import('/ThemeManager.js')).default; return { stage: s.tour?.n ?? null, theme: T.currentId, chosen: window.__game.registry.get('themeId') ?? null, backdrop: s.backdrop?.kind, rival: s.enemy?.nameText?.text, health: s.enemy?.maxHealth, board: s.runBoard, line: s.enemyCountText?.text, mine: s.player?.health }; });
+  const startStage = async (n) => { await page.evaluate((n) => { const g = window.__game; g.scene.getScenes(true).forEach(s => g.scene.stop(s.scene.key)); g.scene.start('GameScene', { stage: n }); }, n); await waitFor(page, () => window.__game.scene.isActive('GameScene'), 15000); await page.waitForTimeout(900); };
+  /** Words that stand (partly) beside the screen. */
+  const outside = (key) => page.evaluate((key) => { const bad = [], walk = (list, dx = 0) => { for (const o of list) { if (!o.visible) continue; if (o.type === 'Container') walk(o.list, dx + o.x); else if (o.type === 'Text' && o.text && o.alpha > 0) { const b = o.getBounds(); if (b.left < -1 || b.right > 1025 || b.top < -1 || b.bottom > 769) bad.push(o.text.slice(0, 40)); } } }; walk(window.__game.scene.getScene(key).children.list); return bad; }, key);
+  await page.evaluate(async () => { const L = await import('/LeaderboardService.js'), service = L.default || L.Leaderboard, old = service.submitScore; window.__sent = 0; service.submitScore = function (...a) { window.__sent++; return old.apply(this, a); }; });
+
+  await openHall(page); await press('Enter'); await press('KeyT'); await page.waitForTimeout(700); const quiet = await on('MenuScene'); await startScene(page, 'MenuScene'); await press('KeyT'); const byKey = await waitFor(page, () => window.__game.scene.isActive('TourScene'), 5000);
+  await startScene(page, 'MenuScene'); await press('Enter'); const byEnter = await waitFor(page, () => window.__game.scene.isActive('GameScene'), 5000), free0 = await look(); await startScene(page, 'MenuScene');
+  T('T0', 'on the menu ENTER starts the endless run and T opens the tour, but not behind an open window', quiet && byKey && byEnter && free0.stage === null && free0.board === 'endless', JSON.stringify({ quiet, byKey, byEnter, stage: free0.stage }));
+  await clickWorld(page, 512, 768 * 0.65 + 70); await waitFor(page, () => window.__game.scene.isActive('TourScene'), 5000); await page.waitForTimeout(500); await shot(page, '34-tour-map');
+  const map = await words(page, 'TourScene'), wide = await outside('TourScene'); await clickWorld(page, 512, 104 + 79); await page.waitForTimeout(700); const stayed = await on('TourScene');
+  T('T1', 'the menu\'s TOUR button opens the map: nine stages, the first one open, and a closed one does not start', map.includes('GROOVE STARTER') && map.includes('FINAL RUSH') && map.filter(w => /^CLEAR STAGE \d FIRST$/.test(w)).length === 8 && stayed && !wide.length, JSON.stringify({ stayed, wide }));
+  await startScene(page, 'MenuScene'); const box = await page.evaluate(() => { const r = window.__game.canvas.getBoundingClientRect(); return { x: r.left, y: r.top, k: r.width / 1024 }; }); await page.mouse.move(box.x + 192 * box.k, box.y + 183 * box.k); await page.mouse.down(); await press('KeyT'); await waitFor(page, () => window.__game.scene.isActive('TourScene'), 5000); await page.waitForTimeout(500); await page.mouse.up();
+  await page.evaluate(() => { window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', repeat: true })); }); await page.waitForTimeout(800); const calmMap = await on('TourScene'); await clickWorld(page, 192, 183); const clicked = await waitFor(page, () => window.__game.scene.isActive('GameScene') && window.__game.scene.getScene('GameScene').tour?.n === 1, 5000);
+  T('T1b', 'a mouse button or an ESC still held from the page before chooses nothing on the map; a click on stage 1 starts it', calmMap && !!clicked, JSON.stringify({ calmMap, clicked: !!clicked })); await startScene(page, 'TourScene');
+
+  const before = await page.evaluate(() => Object.fromEntries(Object.entries(localStorage))); await press('ArrowLeft'); await press('Enter'); await waitFor(page, () => window.__game.scene.isActive('GameScene'), 8000); await page.waitForTimeout(1200); await shot(page, '35-stage-card');
+  const card = await words(page), at = await look(), early = await page.evaluate(async () => { const s = window.__game.scene.getScene('GameScene'); let most = 0, at = null; const t0 = performance.now(); while (performance.now() - t0 < 12000 && at === null) { if (s.beatMarkers.length) at = Math.round(s._runMs()); most = Math.max(most, s.beatMarkers.length); await new Promise(r => setTimeout(r, 20)); } return at; });
+  T('T2', 'arrows and ENTER start it: its card, its look, its first rival, and no note before the card is read', card.includes('STAGE 1 OF 9') && card.some(w => /BOSS IS DJ WARM-UP/.test(w)) && at.stage === 1 && at.theme === 'neonRush' && at.backdrop === 'aurora' && at.rival === 'COAT CHECK' && at.health === 200 && early >= 3400, JSON.stringify({ ...at, early }));
+
+  await installBot(page); const played = await page.evaluate(async () => {
+    const s = window.__game.scene.getScene('GameScene'), t0 = performance.now(), names = new Set(), seen = { crown: false, up: false, big: 1 }, judged = [];
+    const eye = setInterval(() => { names.add(s.enemy?.nameText?.active ? s.enemy.nameText.text : ''); if (s.enemy?.crown) { seen.crown = true; seen.big = s.enemy.big; } if (s.tour.up && s.enemy?.raging) seen.up = true; }, 40);
+    while (!s.isDying && performance.now() - t0 < 150000) judged.push(...await window.__rtBot.hit(1)); clearInterval(eye); const atOnce = s._stageEnded ? 'too late to tell' : JSON.parse(localStorage.getItem('shuffleRushTour') || 'null')?.stages[0].stars ?? 0; return { ...seen, atOnce, names: [...names].filter(Boolean), hits: judged.filter(Boolean).length, defeated: s.enemiesDefeated, won: s.tour.won(s.enemiesDefeated), s: Math.round((performance.now() - t0) / 1000) };
+  });
+  T('T3', 'a whole stage, note by note: three rivals, the last one a boss with a crown who turns it up', played.won && played.defeated === 3 && played.crown && played.big > 1 && played.up && played.names.join() === 'COAT CHECK,PLUS ONE,DJ WARM-UP', JSON.stringify(played));
+
+  await reads(page, /^NEXT STAGE$/, 'GameScene', 6000); await page.waitForTimeout(1900); await shot(page, '36-stage-clear'); const end = await words(page), saved = await kept(), after = await page.evaluate(() => Object.fromEntries(Object.entries(localStorage))), sent = await page.evaluate(() => window.__sent);
+  const changed = Object.keys({ ...before, ...after }).filter(k => before[k] !== after[k]).sort();
+  T('T4', 'the end: stars and score are kept, and already when the boss falls; the next stage is open, and neither the high score nor any board hears of it', played.atOnce === saved.stages[0].stars && end.includes('STAGE CLEAR!') && end.some(w => /STAGE 2 IS OPEN/.test(w)) && saved.stages[0].stars >= 1 && saved.stages[0].score > 0 && sent === 0 && !changed.some(k => /HighScore|board|scores|replay|ghost/i.test(k)) && !(await outside('GameScene')).length, JSON.stringify({ first: saved.stages[0], atOnce: played.atOnce, sent, changed }));
+
+  await press('Enter'); await until(async () => (await look()).stage === 2, 8000); await page.waitForTimeout(900); const two = await look();
+  await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); s.player._hpTo(1); }); const failed = await reads(page, /^STAGE FAILED$/, 'GameScene', 30000); await page.waitForTimeout(1500); await shot(page, '37-stage-failed'); const wayOut = await words(page); await press('Escape'); await waitFor(page, () => window.__game.scene.isActive('TourScene'), 6000); await page.waitForTimeout(400); const home = await page.evaluate(async () => (await import('/ThemeManager.js')).default.currentId);
+  T('T5', 'ENTER goes on to stage 2 in its own colours; who loses gets AGAIN and the map, and the player\'s own colours are back', two.stage === 2 && two.theme === 'sunsetDrive' && two.backdrop === 'vector' && two.chosen === at.chosen && !!failed && wayOut.includes('AGAIN') && !wayOut.includes('NEXT STAGE') && home === at.theme && (await kept()).stages[1].stars === 0, JSON.stringify({ two, failed, home }));
+
+  await page.evaluate(() => { localStorage.setItem('shuffleRushTour', JSON.stringify({ v: 1, stages: Array(9).fill({ stars: 3, score: 1000 }) })); }); await startScene(page, 'TourScene'); for (let i = 0; i < 3; i++) await press('ArrowDown'); await press('ArrowRight'); await press('Enter'); await page.waitForTimeout(700); await shot(page, '38-tour-map-full'); const skins = await words(page, 'TourScene'), wideFull = await outside('TourScene');
+  await startScene(page, 'GameScene'); const free = await look(), art = await page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return { targets: s.stage.lanes.map(l => l.target.texture.key).join(), note: s.stage.note(0, -99, 0, 0xffffff, 'A', false).list[1].texture.key }; });
+  T('T6', 'the stars bring new notes: chosen on the map with the keyboard, they are what falls', skins.some(w => /^[A-Z]+: ON$/.test(w) && w !== 'CLASSIC: ON') && !/circle/.test(art.targets) && /sr-note-(heart|flower|crown)/.test(art.note) && !wideFull.length, JSON.stringify({ on: skins.filter(w => / ON$/.test(w)), art, wideFull }));
+  T('T7', 'the endless run after a stage is the endless run: first rival with 100 health, its own words, its own board', free.stage === null && free.health === 100 && free.rival === 'RIVAL 1' && free.board === 'endless' && free.line === 'ENEMIES DEFEATED: 0', JSON.stringify(free));
+
+  const tours = [], e0 = page.log.errors.length; for (let n = 1; n <= 9; n++) { await startStage(n); const x = await look(), bad = await outside('GameScene'); tours.push(`${x.stage}:${x.theme}/${x.backdrop}/${x.rival}/${x.mine}${bad.length ? ' OUTSIDE ' + bad : ''}`); if (n === 5 || n === 9) await shot(page, '39-stage-' + n); }
+  T('T8', 'all nine stages start, each with its own theme, and their words stay on the screen', new Set(tours.map(x => x.split(/[:/]/)[1])).size === 9 && !tours.some(x => /OUTSIDE|null|undefined/.test(x)) && tours.every((x, i) => x.endsWith(i === 4 ? '/25' : '/50')) && page.log.errors.length === e0, tours.join(' ') + ' ' + page.log.errors.slice(e0, e0 + 2).join(' | '));
+
+  await page.evaluate(() => { window.__game.registry.set('reducedMotion', true); }); await page.evaluate(() => { const g = window.__game; g.scene.getScenes(true).forEach(s => g.scene.stop(s.scene.key)); g.scene.start('GameScene', { stage: 6 }); });
+  const calm = await page.evaluate(async () => { const g = window.__game, xs = new Set(), t0 = performance.now(); while (performance.now() - t0 < 2500) { const s = g.scene.getScene('GameScene'), c = s?.sys?.isActive() && s.children.list.find(o => o.type === 'Container' && o.list.some(t => t.type === 'Text' && t.text === 'SMOKE MACHINE')); if (c) xs.add(Math.round(c.x)); await new Promise(r => setTimeout(r, 25)); } return [...xs]; });
+  T('T9', 'REDUCED MOTION: the card of a stage does not slide, it only fades', calm.length === 1 && calm[0] === 0, calm.join());
+
+  await startStage(2); await page.waitForTimeout(600); await press('Equal'); const held = await waitFor(page, () => window.__game.scene.getScene('GameScene').isPaused, 4000), pauseWords = await words(page); await clickWorld(page, 512, 768 * 0.70);
+  const onMap = await waitFor(page, () => window.__game.scene.isActive('TourScene'), 6000), own = await page.evaluate(async () => (await import('/ThemeManager.js')).default.currentId); await startStage(1);
+  const falls = await until(() => page.evaluate(() => { const s = window.__game.scene.getScene('GameScene'); return !s.isPaused && s.beatMarkers.length > 0; }), 12000);
+  T('T10', 'the pause menu of a stage leads back to the map in the player\'s own colours, and the next stage starts unpaused', !!held && pauseWords.includes('TOUR MAP') && !pauseWords.includes('MAIN MENU') && !!onMap && own === at.theme && !!falls && page.log.errors.length === e0, JSON.stringify({ held: !!held, onMap: !!onMap, own, falls: !!falls }));
+
+  // the endless run before it has asked for its ghost and for the chart of its song, and both answers come while a stage is on
+  const late = await page.evaluate(async () => {
+    const g = window.__game, board = (await import('/LeaderboardService.js')).default, media = (await import('/MediaLibrary.js')).default, { getKV } = media, asked = {}, wait = (ms) => new Promise(r => setTimeout(r, ms));
+    const run = async (data) => { g.scene.getScenes(true).forEach(s => g.scene.stop(s.scene.key)); g.scene.start('GameScene', data); await wait(1500); return g.scene.getScene('GameScene'); };
+    board.ghost = () => new Promise(r => { asked.ghost = r; }); media.getKV = function (key, ...rest) { return key === 'chart:late' ? new Promise(r => { asked.chart = r; }) : getKV.call(this, key, ...rest); };
+    const free = await run(); free.chartMode = 'play'; free.chartRun = null; free._onTrackStarted({ key: 'late', title: 'LATE', artist: '' }); const both = !!asked.ghost && !!asked.chart;
+    const s = await run({ stage: 1 }); asked.ghost?.({ advance: () => 500, lead: () => -500, name: 'LATE' }); asked.chart?.(null); await wait(300);
+    delete board.ghost; media.getKV = getKV; return { both, stage: s.tour?.n, board: s.runBoard, chart: s.chartRun, ghost: !!(s.ghost || s.ghostText) };
+  });
+  T('T11', 'a ghost and a chart that the endless run before it had asked for come too late for a stage', late.both && late.stage === 1 && late.board === 'tour:1' && late.chart === null && !late.ghost, JSON.stringify(late)); await page.ctx.close();
+}
+
+// ═══════════════════ W. THE WHOLE TOUR, only when asked for (ONLY=W) ════════════════════
+if (ONLY?.has('W')) {
+  const page = await newPage({ viewport: { width: 1024, height: 768 } }); await boot(page, true); await waitFor(page, () => window.__game.scene.isActive('MenuScene'), 15000); await page.waitForTimeout(700); await installBot(page);
+  await page.keyboard.press('KeyT'); await waitFor(page, () => window.__game.scene.isActive('TourScene'), 5000); await page.waitForTimeout(700); await page.keyboard.press('Enter');
+  const rows = []; let card = [], cleared = 0;
+  for (let n = 1; n <= 9 && cleared === n - 1; n++) {
+    if (!await until(() => page.evaluate((n) => { const g = window.__game, s = g.scene.getScene('GameScene'); return g.scene.isActive('GameScene') && s.tour?.n === n && !s.isDying; }, n), 12000)) { rows.push(n + ': did not start'); break; }
+    const played = await page.evaluate(async () => {
+      const s = window.__game.scene.getScene('GameScene'), t0 = performance.now(), sleep = (ms) => new Promise(r => setTimeout(r, ms)); let notes = 0, stars = 0, low = s.player.health;
+      while (!s.isDying && performance.now() - t0 < 240000) {
+        if (s.powerups.stars.size) { window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', key: 'Enter', bubbles: true })); stars++; await sleep(20); }
+        if (++notes % 12) await window.__rtBot.hit(1); else { const { misses } = s.tour, t1 = performance.now(); while (!s.isDying && s.tour.misses === misses && performance.now() - t1 < 5000) await sleep(10); }      // one in twelve goes by
+        low = Math.min(low, s.player.health);
+      }
+      return { s: Math.round((performance.now() - t0) / 1000), hits: s.tour.hits, misses: s.tour.misses, low, stars, up: s.tour.up };
+    });
+    await reads(page, /^AGAIN$/, 'GameScene', 9000); await page.waitForTimeout(2000); card = await words(page); await shot(page, '40-tour-end-' + n);
+    const kept = await page.evaluate((n) => JSON.parse(localStorage.getItem('shuffleRushTour') || 'null')?.stages[n - 1], n); if (card.includes('STAGE CLEAR!') && kept?.stars >= 1 && played.up) cleared = n;
+    rows.push(`${n}: ${cleared === n ? kept.stars + ' stars' : 'LOST'}, ${played.s} s, ${played.hits} hits, ${played.misses} misses, health down to ${played.low}, ${played.stars} power-ups`); console.log('      ' + rows.at(-1));
+    if (n < 9) await page.keyboard.press('Enter');
+  }
+  T('W1', 'a script plays the tour from the map to the last boss and lets one note in twelve go by: all nine stages can be cleared one after the other, every boss turns it up, and the last card says so', cleared === 9 && card.some(w => /^THE WHOLE TOUR IS CLEARED/.test(w)) && page.log.errors.length === 0, rows.join(' | ') + ' ' + page.log.errors.slice(0, 2).join(' | ')); await page.ctx.close();
+}
+
 await browser.close(); await browserGL.close(); server.close();
 const passed = results.filter(r => r.ok === true).length, skipped = results.filter(r => r.ok === null).length, total = results.length - skipped;
-const md = [`# Shuffle Rush v2.5 — real-browser runtime test (headless Chromium, Phaser 3.70 vendored, placeholder assets)`, '', `**${passed}/${total} PASS** (${skipped} skipped for environment reasons — listed below)`, '', 'Groups A/B ran on WebGL (SwiftShader, the real look, slow); groups C–G ran on Phaser\'s Canvas renderer (`?forceCanvas=1`, test shim only — the game ships with `Phaser.AUTO`). Group G = the v2.2 additions; group H = v2.3 (score check on real play, kill guard, calibration, charts). G10 runs the real supabase-js client against the REAL submit-score handler, with the Supabase gateway, Auth and PostgREST faked by request interception. Group L (v2.5) races two pages against each other: the real supabase-js client, and a small WebSocket server in place of Supabase Realtime.', '', '| id | check | result | evidence |', '|---|---|---|---|', ...results.map(r => `| ${r.id} | ${r.name} | ${r.ok === null ? 'SKIP' : r.ok ? 'PASS' : 'FAIL'} | ${r.evidence.slice(0, 300).replace(/\|/g, '/')} |`), '', `Screenshots: ${fs.readdirSync(OUT).filter(f => f.endsWith('.png')).join(', ')}`];
+const md = [`# Shuffle Rush v2.6 — real-browser runtime test (headless Chromium, Phaser 3.70 vendored, placeholder assets)`, '', `**${passed}/${total} PASS** (${skipped} skipped for environment reasons — listed below)`, '', 'Groups A/B ran on WebGL (SwiftShader, the real look, slow); groups C–G ran on Phaser\'s Canvas renderer (`?forceCanvas=1`, test shim only — the game ships with `Phaser.AUTO`). Group G = the v2.2 additions; group H = v2.3 (score check on real play, kill guard, calibration, charts). G10 runs the real supabase-js client against the REAL submit-score handler, with the Supabase gateway, Auth and PostgREST faked by request interception. Group L (v2.5) races two pages against each other: the real supabase-js client, and a small WebSocket server in place of Supabase Realtime.', '', '| id | check | result | evidence |', '|---|---|---|---|', ...results.map(r => `| ${r.id} | ${r.name} | ${r.ok === null ? 'SKIP' : r.ok ? 'PASS' : 'FAIL'} | ${r.evidence.slice(0, 300).replace(/\|/g, '/')} |`), '', `Screenshots: ${fs.readdirSync(OUT).filter(f => f.endsWith('.png')).join(', ')}`];
 fs.writeFileSync(path.join(OUT, 'RUNTIME_REPORT.md'), md.join('\n'));
 fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify(results, null, 2));
 console.log(`\n${passed}/${total} PASS, ${skipped} skipped → ${OUT}/RUNTIME_REPORT.md`);
